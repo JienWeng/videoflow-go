@@ -1500,17 +1500,28 @@
     await refreshChips();
     // Approving is the last gate before the final video: carry on with the edit,
     // captions and music (Full auto by itself, otherwise as a one-click offer).
-    const done = _result as { approved?: boolean; script_id?: string; skipped?: number } | undefined;
-    if (done?.approved && done.script_id) {
-      if (mode === 'full') void startAutopilot(done.script_id);
-      else
+    const done = _result as { approved?: boolean; script_ids?: string[]; count?: number; skipped?: number } | undefined;
+    if (done?.approved) {
+      const stories = done.script_ids ?? [];
+      const several = stories.length > 1;
+      if (!stories.length && !done.count) return; // nothing was approved: the card already says why
+      if (!stories.length)
         messages.push({
           role: 'assistant',
-          text: done.skipped
-            ? 'The finished clips are approved. I can make the missing ones, then join everything, add the captions and music, and export the final video.'
-            : 'All clips are approved. I can now join them, add the captions and music, and export the final video.',
-          intent: { action: 'finish_video', script_id: done.script_id }
+          text: 'The clips are approved, but they belong to no story, so I can\'t tell which video to finish. Tell me which story to finish, or export it from Edit video.'
         });
+      else if (mode === 'full') for (const id of stories) void startAutopilot(id);
+      else
+        for (const [n, id] of stories.entries())
+          messages.push({
+            role: 'assistant',
+            text:
+              (several ? `Story ${n + 1} of ${stories.length}: ` : '') +
+              (done.skipped
+                ? 'The finished clips are approved. I can make the missing ones, then join everything, add the captions and music, and export the final video.'
+                : 'All clips are approved. I can now join them, add the captions and music, and export the final video.'),
+            intent: { action: 'finish_video', script_id: id }
+          });
       return;
     }
     if (!ctx) return;
