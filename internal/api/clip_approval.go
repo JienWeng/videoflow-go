@@ -62,6 +62,9 @@ type clipApprovalReport struct {
 	Overridden []clipApprovalEntry `json:"overridden,omitempty"`
 	// ScriptID is the one story every chosen clip belongs to, or "" when they span stories.
 	ScriptID string `json:"script_id,omitempty"`
+	// ScriptIDs are the stories the chosen clips belong to, in scene order, so the
+	// final video can follow for each of them.
+	ScriptIDs []string `json:"script_ids,omitempty"`
 }
 
 // approvedCount is every clip that is now approved.
@@ -208,17 +211,18 @@ func (s *Server) approveClips(project string, body approveClipsRequest, by strin
 		}
 	}
 	stories := map[string]bool{}
-	for _, sc := range all {
+	ordered := append([]models.Scene(nil), all...)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].SceneOrder < ordered[j].SceneOrder })
+	for _, sc := range ordered {
 		for _, c := range candidates {
-			if c.job.SceneID != nil && *c.job.SceneID == sc.ID && sc.ScriptID != nil {
+			if c.job.SceneID != nil && *c.job.SceneID == sc.ID && sc.ScriptID != nil && !stories[*sc.ScriptID] {
 				stories[*sc.ScriptID] = true
+				report.ScriptIDs = append(report.ScriptIDs, *sc.ScriptID)
 			}
 		}
 	}
-	if len(stories) == 1 {
-		for id := range stories {
-			report.ScriptID = id
-		}
+	if len(report.ScriptIDs) == 1 {
+		report.ScriptID = report.ScriptIDs[0]
 	}
 	now := time.Now().UTC()
 	for _, c := range candidates {
@@ -284,7 +288,7 @@ func (s *Server) handleApproveClips(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"approved": report.Approved, "already_approved": report.AlreadyApproved, "skipped": report.Skipped, "unchecked": report.Unchecked, "overridden": report.Overridden, "script_id": report.ScriptID, "message": report.message()})
+	writeJSON(w, 200, map[string]any{"approved": report.Approved, "already_approved": report.AlreadyApproved, "skipped": report.Skipped, "unchecked": report.Unchecked, "overridden": report.Overridden, "script_id": report.ScriptID, "script_ids": report.ScriptIDs, "message": report.message()})
 }
 
 // compositionUnapproved lists the scene clips an edit uses that are not approved, in

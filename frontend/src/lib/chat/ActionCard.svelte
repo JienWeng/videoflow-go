@@ -495,7 +495,7 @@
       case 'approve_clips': {
         busy = true;
         try {
-          const r = await apiPost<{ message: string; script_id?: string; skipped: { label: string; reason: string }[] }>('/clips/approve-all', {
+          const r = await apiPost<{ message: string; script_id?: string; script_ids?: string[]; approved?: unknown[]; already_approved?: unknown[]; skipped: { label: string; reason: string }[] }>('/clips/approve-all', {
             // The user asked in words to approve the videos: that includes flagged ones.
             include_flagged: true,
             ...(intent.script_id ? { script_id: intent.script_id } : {})
@@ -503,7 +503,9 @@
           approvalResult = r.message;
           if (r.skipped?.length) toast.warning(r.message);
           else toast.success(r.message);
-          await onran?.({ approved: true, script_id: r.script_id ?? intent.script_id, skipped: r.skipped?.length ?? 0 }, ctx);
+          // Every story whose clips were approved gets its final video.
+          const stories = r.script_ids?.length ? r.script_ids : [r.script_id || intent.script_id].filter((id): id is string => !!id);
+          await onran?.({ approved: true, script_ids: stories, count: (r.approved?.length ?? 0) + (r.already_approved?.length ?? 0), skipped: r.skipped?.length ?? 0 }, ctx);
         } catch (e) {
           toast.error(errorMessage(e));
         } finally {

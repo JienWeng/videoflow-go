@@ -319,3 +319,23 @@ func TestApproveAllOnTheUsersWordApprovesFlaggedClipsToo(t *testing.T) {
 		t.Fatal("the flagged clip must be approved and its finding settled")
 	}
 }
+
+// Clips of two stories approved at once: the reply names both, so each one's final video can follow.
+func TestApproveAllNamesEveryStoryItApprovedClipsOf(t *testing.T) {
+	s := routerServer(t, nil)
+	project, _ := s.database.GetActiveProjectID()
+	a, b := "story-1", "story-2"
+	approvalScene(t, s, project, "Night", 2, passClip, &b)
+	approvalScene(t, s, project, "Noon", 1, failClip, &a)
+	w := call(t, s, "POST", "/clips/approve-all", `{"include_flagged":true}`)
+	var got struct {
+		ScriptID  string   `json:"script_id"`
+		ScriptIDs []string `json:"script_ids"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if got.ScriptID != "" || len(got.ScriptIDs) != 2 || got.ScriptIDs[0] != a || got.ScriptIDs[1] != b {
+		t.Fatal(w.Body.String())
+	}
+}
