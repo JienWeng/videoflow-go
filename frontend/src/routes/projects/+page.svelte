@@ -5,7 +5,7 @@
   import { page } from '$app/state';
   import { onMount } from 'svelte';
   import { goto, invalidateAll, replaceState } from '$app/navigation';
-  import { get, post, patch, mediaUrl } from '$lib/api';
+  import { get, post, patch, mediaUrl, thumbUrl } from '$lib/api';
   import { protectDraft } from '$lib/protect-draft';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
@@ -276,7 +276,7 @@
    class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">{#each filtered as p (p.id)}<article
      class="group relative flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card transition hover:border-foreground/30 {p.is_active?'ring-1 ring-primary/50':''}"><div
      class="relative aspect-[16/9] bg-muted">{#if p.cover}<img
-   src={mediaUrl(p.cover)??''}
+   src={thumbUrl(p.cover,480)??mediaUrl(p.cover)??''}
    alt=""
    class="absolute inset-0 size-full object-cover"
    loading="lazy"/>{:else}<div

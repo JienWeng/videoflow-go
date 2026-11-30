@@ -1,7 +1,7 @@
 <script lang="ts">
   import { errorMessage } from '$lib/errors';
   import CreativeBriefEditor from '$lib/brief/CreativeBriefEditor.svelte';
-  import { normalizeBrief, confirmedBriefRequest, missingBriefFields } from '$lib/brief/brief.mjs';
+  import { normalizeBrief, confirmedBriefRequest, missingBriefFields } from '$lib/brief/brief';
   let creativeBrief = $state(normalizeBrief()),
     briefConfirmed = $state(false);
   function syncBrief(brief: ReturnType<typeof normalizeBrief>) {
@@ -23,7 +23,7 @@
   import { ArrowRight, Clapperboard, Sparkles } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import GenerationProgress from '$lib/create/GenerationProgress.svelte';
-  import { get, post, mediaUrl } from '$lib/api';
+  import { get, post, mediaUrl, thumbUrl } from '$lib/api';
   import type { Op } from '$lib/ops';
   import type {
     Asset,
@@ -45,6 +45,7 @@
       idea.trim() ||
       instruction.trim() ||
       selectedCharacters.length ||
+      selectedLocations.length ||
       style !== defaultStyle ||
       aspectRatio !== '9:16' ||
       sceneCount !== 1 ||
@@ -83,6 +84,8 @@
   const conversationMode = 'dialogue';
   let characters: Character[] = $state([]);
   let selectedCharacters: string[] = $state([]);
+  let locations: Asset[] = $state([]);
+  let selectedLocations: string[] = $state([]);
   let createCharacters = $state(true);
   let instruction = $state('');
   let busy = $state(false);
@@ -271,7 +274,7 @@
     try {
       const ensured = await post<{ session: unknown; switched_from?: string } | null>('/director/sessions/ensure', {});
       if (!ensured?.session) {
-        sessionError = 'Connect Claude Code or Codex first (Settings → AI setup).';
+        sessionError = 'Connect Claude Code, Codex or Gemini (AGY) first (Settings → AI setup).';
         return;
       }
       await loadPreflight(aspectRatio, style);
@@ -356,6 +359,16 @@
     get<Character[]>('/characters')
       .then(result => (characters = result))
       .catch(() => {});
+    get<Asset[]>('/assets')
+      .then(
+        result =>
+          (locations = result.filter(
+            a =>
+              (a.type === 'location' || a.type === 'background') &&
+              a.metadata_json?.consistency_review !== 'rejected'
+          ))
+      )
+      .catch(() => {});
   });
 
   $effect(() => {
@@ -387,6 +400,7 @@
         ...confirmedBriefRequest({ ...creativeBrief, idea: idea.trim() }, briefConfirmed),
         review_before_render: true,
         character_ids: selectedCharacters,
+        ...(selectedLocations.length ? { location_ids: selectedLocations } : {}),
         create_characters: createCharacters
       });
       submitted = true;
@@ -435,7 +449,7 @@
               class="inline-flex min-h-11 items-center gap-3 underline underline-offset-4"
               href={`/library?tab=media&asset_id=${encodeURIComponent(id)}`}>{#if asset?.file_path}<img
               class="size-12 rounded-md object-cover"
-              src={mediaUrl(asset.file_path)??''}
+              src={thumbUrl(asset.file_path,240)??mediaUrl(asset.file_path)??''}
               alt=""/>{/if}View {character?.name??asset?.name??'reference image'}</a>{#if decision}<span
               class="text-xs text-muted-foreground"
               title={decision.reason}>{decision.reuse?'Reused from Library':'Generated'}{#if decision.reason}<span
@@ -569,6 +583,27 @@
        <p class="text-xs text-muted-foreground">Select existing characters to reuse them. Their saved identities stay unchanged.</p>
        {/if}
       </fieldset>
+
+      {#if locations.length}
+      <fieldset class="space-y-2 rounded-lg border p-3"><legend class="text-sm font-medium">Backgrounds in this story</legend>
+       <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {#each locations as loc (loc.id)}
+         {@const checked = selectedLocations.includes(loc.id)}
+         <label class="flex items-center gap-2 rounded-md border border-border p-1.5 text-sm {checked ? 'border-primary bg-muted/40' : ''}">
+          <input
+           type="checkbox"
+           bind:group={selectedLocations}
+           disabled={!checked && selectedLocations.length >= 4}
+           onchange={()=>briefConfirmed=false}
+           value={loc.id}/>
+          {#if mediaUrl(loc.file_path)}<img src={thumbUrl(loc.file_path,160)??mediaUrl(loc.file_path)??''} alt="" class="h-8 w-12 shrink-0 rounded object-cover"/>{/if}
+          <span class="min-w-0 truncate">{loc.name}</span>
+         </label>
+        {/each}
+       </div>
+       <p class="text-xs text-muted-foreground">Optional (up to 4). Selected backgrounds are attached to your scenes and preserved instead of generating new places.</p>
+      </fieldset>
+      {/if}
       {#if styleOptions.find(p=>p.id===style)}{@const selected=styleOptions.find(p=>p.id===style)!}<details
         class="text-sm"><summary
         class="cursor-pointer text-muted-foreground">About {selected.name}</summary><p

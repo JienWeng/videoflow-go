@@ -89,7 +89,7 @@ func (s *Server) handleIngestStyle(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		AssetIDs []string `json:"asset_ids"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = decodeOptionalJSON(w, r, &body, 0)
 	s.operation(w, r, &models.Op{Kind: "style_ingest", ProjectID: &projectID}, func(ctx context.Context) (any, error) {
 		ids := body.AssetIDs
 		if len(ids) == 0 {
@@ -132,7 +132,7 @@ func (s *Server) handleIngestStyle(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		if style.StylePrompt == "" {
-			return nil, fmt.Errorf("OpenRouter returned no style prompt")
+			return nil, fmt.Errorf("AI session returned no style prompt")
 		}
 		style.ProjectID = &projectID
 		if err = s.database.UpsertStyleGuide(&style); err != nil {

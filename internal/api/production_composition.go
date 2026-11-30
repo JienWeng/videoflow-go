@@ -7,7 +7,6 @@ import (
 	"math"
 	"net/http"
 	"sort"
-	"strings"
 	"videoflow-go/internal/composition"
 	"videoflow-go/internal/models"
 )
@@ -143,21 +142,17 @@ func latestCompleteScenePlan(jobs []models.RenderJob, sceneID string) []struct {
 	plans := map[string][]item{}
 	order := []string{}
 	for _, job := range jobs {
-		if job.SceneID == nil || *job.SceneID != sceneID || job.ShotID != nil || job.Status != models.StatusSucceeded {
+		if job.SceneID == nil || *job.SceneID != sceneID {
 			continue
 		}
-		r := renderRequestRef(job.RequestJSON)
-		if r.Unit.Key == "" || r.Unit.Count < 1 {
+		plan, unit, single, ok := scenePlanUnit(job)
+		if !ok || single {
 			continue
-		}
-		plan := r.Plan
-		if plan == "" {
-			plan = strings.SplitN(r.Unit.Key, ":", 2)[0]
 		}
 		if _, seen := plans[plan]; !seen {
 			order = append(order, plan)
 		}
-		plans[plan] = append(plans[plan], item{job, r.Unit})
+		plans[plan] = append(plans[plan], item{job, unit})
 	}
 	for _, plan := range order {
 		items, byIndex := plans[plan], map[int]item{}
@@ -197,30 +192,23 @@ func (s *Server) handleSceneCompositionDraft(w http.ResponseWriter, r *http.Requ
 	}
 	writeJSON(w, 200, draft)
 }
-func (s *Server) handleScriptCompositionDraft(w http.ResponseWriter, r *http.Request) {
-	project, err := s.activeProjectID(r.Context())
-	if err != nil {
-		http.Error(w, "no active project", 400)
-		return
-	}
+func (s *Server) buildScriptCompositionDraft(ctx context.Context, project, scriptID string) (composition.Manifest, int, error) {
 	scripts, e := s.database.ListScripts(project)
 	var script *models.Script
 	if e == nil {
 		for i := range scripts {
-			if scripts[i].ID == chi.URLParam(r, "id") {
+			if scripts[i].ID == scriptID {
 				script = &scripts[i]
 				break
 			}
 		}
 	}
 	if script == nil {
-		http.Error(w, "story is not in the active project", 404)
-		return
+		return composition.Manifest{}, 404, fmt.Errorf("story is not in the active project")
 	}
 	scenes, err := s.database.ListScenes(project)
 	if err != nil {
-		http.Error(w, err.Error(), 500)
-		return
+		return composition.Manifest{}, 500, err
 	}
 	sort.SliceStable(scenes, func(i, j int) bool { return scenes[i].SceneOrder < scenes[j].SceneOrder })
 	var result composition.Manifest
@@ -229,31 +217,46 @@ func (s *Server) handleScriptCompositionDraft(w http.ResponseWriter, r *http.Req
 		if scene.ScriptID == nil || *scene.ScriptID != script.ID {
 			continue
 		}
-		draft, e := s.sceneCompositionDraft(r.Context(), scene)
+		draft, e := s.sceneCompositionDraft(ctx, scene)
 		if e != nil {
-			http.Error(w, scene.Title+": "+e.Error(), 409)
-			return
+			return composition.Manifest{}, 409, fmt.Errorf("%s: %s", scene.Title, e.Error())
 		}
 		if result.Version == 0 {
 			result = draft
 			continue
 		}
 		if result.Width != draft.Width || result.Height != draft.Height {
-			http.Error(w, "scene formats differ; match scene formats before assembling the story", 409)
-			return
+			return composition.Manifest{}, 409, fmt.Errorf("scene formats differ; match scene formats before assembling the story")
 		}
 		for _, clip := range draft.Clips {
 			clip.Start += result.Duration
 			result.Clips = append(result.Clips, clip)
 		}
+		for _, audio := range draft.Audio {
+			audio.Start += result.Duration
+			result.Audio = append(result.Audio, audio)
+		}
 		result.Duration += draft.Duration
 	}
 	if result.Version == 0 || result.Duration > 600 {
-		http.Error(w, "story has no completed scenes or exceeds the 600-second editor limit", 409)
-		return
+		return composition.Manifest{}, 409, fmt.Errorf("story has no completed scenes or exceeds the 600-second editor limit")
 	}
 	// One music bed under the whole story, lowered under speech, and fades at the cuts
 	// (soundtrack.go). Reading a draft makes no music: only a track already there plays.
-	result, _ = s.scoreStory(r.Context(), project, script.ID, result)
+	result, _ = s.scoreStory(ctx, project, script.ID, result)
+	return result, 0, nil
+}
+
+func (s *Server) handleScriptCompositionDraft(w http.ResponseWriter, r *http.Request) {
+	project, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", 400)
+		return
+	}
+	result, code, err := s.buildScriptCompositionDraft(r.Context(), project, chi.URLParam(r, "id"))
+	if err != nil {
+		http.Error(w, err.Error(), code)
+		return
+	}
 	writeJSON(w, 200, result)
 }

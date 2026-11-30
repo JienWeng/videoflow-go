@@ -48,9 +48,6 @@ func (d *DB) CreateRenderRetry(original string, fresh *models.RenderJob) (bool, 
 		return false, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS render_retries(original_job_id TEXT PRIMARY KEY,child_job_id TEXT NOT NULL)`); err != nil {
-		return false, err
-	}
 	var child, status string
 	err = tx.QueryRow(`SELECT j.id,j.status FROM render_retries r JOIN render_jobs j ON j.id=r.child_job_id WHERE original_job_id=?`, original).Scan(&child, &status)
 	if err == nil && (status == models.StatusPending || status == models.StatusRunning || status == models.StatusReconciliationRequired) {

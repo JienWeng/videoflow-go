@@ -3,7 +3,9 @@ package providers
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,10 +32,59 @@ const FalImageModel = "fal-ai/nano-banana-2"
 const FalVideoModel = "bytedance/seedance-2.0/fast/image-to-video"
 const BytePlusVideoModel = "dreamina-seedance-2-0-260128"
 
+var (
+	errInvalidBase64         = errors.New("invalid base64 data")
+	errUnsupportedRasterType = errors.New("unsupported raster image type")
+)
+
+func redactSecret(text, secret string) string {
+	if secret == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, secret, "[redacted]")
+}
+
+// parseBase64DataURL extracts the MIME type and base64 payload from a data URL whose
+// MIME type starts with prefix (e.g. "image/" or "audio/").
+func parseBase64DataURL(raw, prefix string) (mimeType, encoded string, ok bool) {
+	if !strings.HasPrefix(raw, "data:") {
+		return "", "", false
+	}
+	header, payload, found := strings.Cut(strings.TrimPrefix(raw, "data:"), ",")
+	if !found || !strings.HasSuffix(header, ";base64") {
+		return "", "", false
+	}
+	mimeType = strings.TrimSuffix(header, ";base64")
+	if !strings.HasPrefix(mimeType, prefix) {
+		return "", "", false
+	}
+	return mimeType, payload, true
+}
+
+func exceedsBase64Bytes(encoded string, maxRawBytes int) bool {
+	return len(encoded) > base64.StdEncoding.EncodedLen(maxRawBytes)
+}
+
+func decodeRasterBase64(encoded string) (string, []byte, error) {
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(data) == 0 {
+		return "", nil, errInvalidBase64
+	}
+	kind := http.DetectContentType(data)
+	switch kind {
+	case "image/png", "image/jpeg", "image/webp":
+		return kind, data, nil
+	default:
+		return kind, nil, errUnsupportedRasterType
+	}
+}
+
 type mediaHTTP struct {
 	key, base, provider, auth string
 	// header, when set, carries the bare key instead of Authorization (Google's x-goog-api-key).
 	header string
+	// headers carries optional static request headers (e.g. OpenRouter app headers).
+	headers map[string]string
 	// limit caps a response body; zero means 8 MiB.
 	limit int64
 	// errorLimit caps the error body kept in an HTTPError; zero means 1000 bytes.
@@ -69,9 +120,12 @@ func (c *mediaHTTP) requestBody(ctx context.Context, method, path, contentType s
 		req.Header.Set("Authorization", c.auth+c.key)
 	}
 	req.Header.Set("Content-Type", contentType)
+	for k, v := range c.headers {
+		req.Header.Set(k, v)
+	}
 	res, err := c.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s request failed: %w", c.provider, err)
+		return nil, fmt.Errorf("%s request failed: %s", c.provider, redactSecret(err.Error(), c.key))
 	}
 	defer res.Body.Close()
 	limit := c.limit
@@ -86,10 +140,7 @@ func (c *mediaHTTP) requestBody(ctx context.Context, method, path, contentType s
 		return nil, fmt.Errorf("%s response too large", c.provider)
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		message := string(data)
-		if c.key != "" {
-			message = strings.ReplaceAll(message, c.key, "[redacted]")
-		}
+		message := redactSecret(string(data), c.key)
 		keep := c.errorLimit
 		if keep <= 0 {
 			keep = 1000

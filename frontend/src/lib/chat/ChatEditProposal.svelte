@@ -1,0 +1,55 @@
+<script lang="ts">
+  import { errorMessage } from '$lib/errors';
+  import { applyEditProposal } from '$lib/composition/proposals';
+  import type { CompositionManifest } from '$lib/composition/types';
+  import { Button } from '$lib/components/ui/button';
+
+  export interface EditProposalState {
+    base: string;
+    manifest: CompositionManifest;
+    changes: string[];
+    applied?: boolean;
+    error?: string;
+  }
+
+  let {
+    proposal = $bindable<EditProposalState>(),
+    editing
+  }: {
+    proposal: EditProposalState;
+    editing?: { draft: CompositionManifest; selected: string; apply: (draft: CompositionManifest) => void };
+  } = $props();
+</script>
+
+<section class="mt-3 space-y-3 rounded-md border border-border p-3" aria-label="Proposed edit changes">
+  <h3 class="text-sm font-medium">Proposed changes</h3>
+  <ul class="list-inside list-disc text-xs">
+    {#each proposal.changes as change}
+      <li>{change}</li>
+    {/each}
+  </ul>
+  {#if !proposal.changes.length}
+    <p class="text-xs text-muted-foreground">No changes proposed.</p>
+  {/if}
+  {#if editing}
+    <Button
+      size="sm"
+      disabled={!!proposal.applied || !proposal.changes.length}
+      onclick={() => {
+        try {
+          editing.apply(applyEditProposal(editing.draft, proposal));
+          proposal.applied = true;
+        } catch (e) {
+          proposal.error = errorMessage(e);
+        }
+      }}
+    >
+      {proposal.applied ? 'Applied · Undo in editor' : 'Apply edit changes'}
+    </Button>
+  {:else}
+    <a class="text-xs underline" href="/?view=edit">Open editing workspace</a>
+  {/if}
+  {#if proposal.error}
+    <p role="alert" class="text-xs text-destructive">{proposal.error}</p>
+  {/if}
+</section>

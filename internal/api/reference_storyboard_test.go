@@ -84,7 +84,7 @@ print(json.dumps({'type':'turn.completed'}))
 		return n
 	}
 
-	// (a) The story is created with its two character sheets and no storyboard.
+	// (a) Photo-first default: the story creates two character sheets AND the opening scene storyboard.
 	w := call(t, s, "POST", "/videos/generate", `{"idea":"A puppy finds his mother","scene_count":1,"target_duration":4,"aspect_ratio":"16:9","create_characters":true,"character_ids":[]}`)
 	if w.Code != 202 {
 		t.Fatal(w.Code, w.Body.String())
@@ -99,11 +99,11 @@ print(json.dumps({'type':'turn.completed'}))
 		Scenes      []string `json:"scene_ids"`
 		Storyboards *int     `json:"storyboards_made"`
 	}
-	if op := finished(started.ID); json.Unmarshal(op.ResultJSON, &story) != nil || story.Status != "ready_to_render" || len(story.Scenes) != 1 || story.Storyboards == nil || *story.Storyboards != 0 || story.Stages[len(story.Stages)-1] != "visuals" {
+	if op := finished(started.ID); json.Unmarshal(op.ResultJSON, &story) != nil || story.Status != "ready_to_render" || len(story.Scenes) != 1 || story.Storyboards == nil || *story.Storyboards != 1 || story.Stages[len(story.Stages)-1] != "visuals" {
 		t.Fatalf("story result: %s", op.ResultJSON)
 	}
-	if images.Load() != 2 || storyboards() != 0 {
-		t.Fatalf("reference-mode story paid for %d pictures and has %d storyboards; want the 2 character sheets only", images.Load(), storyboards())
+	if images.Load() != 3 || storyboards() != 1 {
+		t.Fatalf("photo-first story paid for %d pictures and has %d storyboards; want 2 character sheets + 1 storyboard", images.Load(), storyboards())
 	}
 	sceneID := story.Scenes[0]
 	scene, _ := s.database.GetScene(sceneID)
@@ -111,12 +111,12 @@ print(json.dumps({'type':'turn.completed'}))
 		t.Fatalf("the scene's brief was not saved with its cast's pictures: %+v", sceneBrief(scene))
 	}
 
-	// (b) Nothing waits on a storyboard: the scene is ready, quotes none, and renders without one.
+	// (b) By default the scene has its storyboard ready (`first_frame`) and quotes 0 extra storyboard calls.
 	var progress projectProgress
 	if w = call(t, s, "GET", "/production/progress", ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &progress) != nil || len(progress.Scenes) != 1 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if p := progress.Scenes[0]; p.Stage != "ready_to_render" || !p.ReferenceMode || p.Next.Action != "render_scene" || strings.Contains(strings.ToLower(p.Detail), "storyboard all match") {
+	if p := progress.Scenes[0]; p.Stage != "ready_to_render" || p.ReferenceMode || p.Next.Action != "render_scene" {
 		t.Fatalf("scene progress: %+v", p)
 	}
 	plan := func() productionPlan {
@@ -140,8 +140,21 @@ print(json.dumps({'type':'turn.completed'}))
 		json.Unmarshal(w.Body.Bytes(), &a)
 		return finished(a.ID)
 	}
-	references := plan()
-	if spend := productionSpend(references, false); references.VideoInput != inputReferences || len(references.Pictures) != 2 || references.StoryboardReady || spend.Calls != 1 || spend.Storyboards != 0 {
+	firstFrame := plan()
+	if spend := productionSpend(firstFrame, false); firstFrame.VideoInput != inputFirstFrame || !firstFrame.StoryboardReady || spend.Calls != 1 || spend.Storyboards != 0 {
+		t.Fatalf("photo-first plan: %s ready=%v spend=%+v", firstFrame.VideoInput, firstFrame.StoryboardReady, spend)
+	}
+
+	// (c) Switching explicitly to references mode uses connected pictures and quotes no storyboard.
+	settings := firstFrame.Settings
+	settings.VideoInput = inputReferences
+	scene, _ = s.database.GetScene(sceneID)
+	refBody, _ := json.Marshal(map[string]any{"updated_at": scene.UpdatedAt, "settings": settings})
+	var references productionPlan
+	if w = call(t, s, "PUT", "/scenes/"+sceneID+"/production", string(refBody)); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &references) != nil {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if spend := productionSpend(references, false); references.VideoInput != inputReferences || len(references.Pictures) != 2 || spend.Calls != 1 || spend.Storyboards != 0 {
 		t.Fatalf("reference plan: %s pictures=%d spend=%+v", references.VideoInput, len(references.Pictures), spend)
 	}
 	render(references, 0)
@@ -154,44 +167,59 @@ print(json.dumps({'type':'turn.completed'}))
 	if len(jobs) != 1 || json.Unmarshal(jobs[0].RequestJSON, &request) != nil || request.Input != inputReferences || len(request.Images) != 2 || request.Frames != nil {
 		t.Fatalf("reference clip request: %d jobs %+v", len(jobs), request)
 	}
-	if images.Load() != 2 || storyboards() != 0 {
-		t.Fatalf("rendering a reference-mode scene made a storyboard: %d pictures, %d storyboards", images.Load(), storyboards())
+	if images.Load() != 3 || storyboards() != 1 {
+		t.Fatalf("rendering a reference-mode scene made an extra storyboard: %d pictures, %d storyboards", images.Load(), storyboards())
 	}
 
-	// (c) The owner switches the scene to first frame: one storyboard is quoted, must be
-	// confirmed, and is made by the render.
+	// (d) Switching back to first frame after a scene edit blocks rendering until the
+	// scene image is refreshed and reviewed first.
 	jobs[0].Status = "succeeded"
 	if e := s.database.UpdateRenderJob(&jobs[0]); e != nil {
 		t.Fatal(e)
 	}
-	settings := references.Settings
-	settings.VideoInput = inputFirstFrame
 	scene, _ = s.database.GetScene(sceneID)
+	scene.Summary = "Updated puppy summary"
+	_ = s.database.UpdateScene(scene)
+	scene, _ = s.database.GetScene(sceneID)
+	settings.VideoInput = inputFirstFrame
 	body, _ := json.Marshal(map[string]any{"updated_at": scene.UpdatedAt, "settings": settings})
 	var frames productionPlan
 	if w = call(t, s, "PUT", "/scenes/"+sceneID+"/production", string(body)); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &frames) != nil {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	spend := productionSpend(frames, false)
-	if frames.VideoInput != inputFirstFrame || frames.StoryboardReady || spend.Calls != 1 || spend.Storyboards != 1 {
-		t.Fatalf("first-frame plan: %s spend=%+v", frames.VideoInput, spend)
+	if frames.VideoInput != inputFirstFrame || frames.StoryboardReady || !frames.StoryboardRequired || frames.StoryboardMessage == "" || spend.Calls != 1 || spend.Storyboards != 0 {
+		t.Fatalf("stale first-frame plan: %+v spend=%+v", frames, spend)
 	}
 	progress = projectProgress{}
 	if w = call(t, s, "GET", "/production/progress", ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &progress) != nil || progress.Scenes[0].ReferenceMode {
 		t.Fatalf("first-frame scene still shown as reference mode: %s", w.Body.String())
 	}
-	unconfirmed := call(t, s, "POST", "/scenes/"+sceneID+"/render?background=true", fmt.Sprintf(`{"confirmed_plan_id":%q,"confirmed_calls":1,"confirmed_seconds":%d,"confirmed_storyboard_calls":0}`, frames.ID, spend.Seconds))
-	if unconfirmed.Code != 409 || images.Load() != 2 {
-		t.Fatal("a storyboard that was not quoted was accepted", unconfirmed.Code, unconfirmed.Body.String())
+	blocked := call(t, s, "POST", "/scenes/"+sceneID+"/render?background=true", fmt.Sprintf(`{"prepare_storyboard":true,"confirmed_plan_id":%q,"confirmed_calls":1,"confirmed_seconds":%d,"confirmed_storyboard_calls":0}`, frames.ID, spend.Seconds))
+	if blocked.Code != 409 || images.Load() != 3 {
+		t.Fatal("render without current scene image was allowed", blocked.Code, blocked.Body.String())
 	}
-	op := render(frames, 1)
-	if images.Load() != 3 || storyboards() != 1 || !strings.Contains(string(op.ResultJSON), `"storyboard_updated":true`) {
-		t.Fatalf("first-frame render: %d pictures, %d storyboards, %s", images.Load(), storyboards(), op.ResultJSON)
+	sbCall := call(t, s, "POST", "/scenes/"+sceneID+"/storyboard?background=true", `{}`)
+	if sbCall.Code != 202 {
+		t.Fatalf("storyboard refresh failed: %d %s", sbCall.Code, sbCall.Body.String())
+	}
+	var sbStarted struct {
+		ID string `json:"op_id"`
+	}
+	json.Unmarshal(sbCall.Body.Bytes(), &sbStarted)
+	finished(sbStarted.ID)
+	if images.Load() != 4 || storyboards() != 2 {
+		t.Fatalf("explicit storyboard refresh: %d pictures, %d storyboards", images.Load(), storyboards())
+	}
+	ready := plan()
+	if !ready.StoryboardReady || ready.StoryboardRequired || ready.StoryboardMessage != "" || ready.Blocked != "" || ready.VideoInput != inputFirstFrame {
+		t.Fatalf("refreshed storyboard is not ready: %+v", ready)
+	}
+	op := render(ready, 0)
+	if op.Status != "succeeded" || images.Load() != 4 || storyboards() != 2 {
+		t.Fatalf("first-frame render: %s %d pictures, %d storyboards, %s", op.Status, images.Load(), storyboards(), op.ResultJSON)
 	}
 	if jobs, _ = s.database.ListRenderJobs(project); len(jobs) != 2 {
 		t.Fatalf("jobs after first-frame render: %d", len(jobs))
-	}
-	if ready := plan(); !ready.StoryboardReady || ready.VideoInput != inputFirstFrame {
-		t.Fatalf("storyboard made by the render is not current: %+v", ready)
 	}
 }

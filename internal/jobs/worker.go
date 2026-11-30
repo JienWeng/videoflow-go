@@ -192,7 +192,7 @@ func (w *WorkerPool) recordJobOutcome(job *models.RenderJob, resultErr error) {
 func (w *WorkerPool) resolveJobClient(job *models.RenderJob, resolver routing.Resolver) (providers.MediaClient, error) {
 	provider := job.Provider
 	if provider == "" {
-		provider = "openrouter"
+		provider = "fal"
 	}
 	job.Provider = provider
 	if job.Model == "" {
@@ -280,12 +280,34 @@ func (w *WorkerPool) buildRenderPayload(ctx context.Context, job *models.RenderJ
 		}
 	}
 	// Only fields in the provider contract are forwarded. Local IDs never leave the app.
-	allowed := map[string]bool{"final_prompt": true, "prompt": true, "duration": true, "aspect_ratio": true, "resolution": true, "generate_audio": true, "seed": true, "frame_images": true, "input_references": true, "provider": true, "director_context": true, "director_keyframe": true, "voice_policy": true, "request_fingerprint": true, "audio_mode": true, "music_prompt": true, "render_unit": true, "render_plan_id": true, "scene_input_revision": true, "image_urls": true, "video_input": true, "reference_pictures": true, "audio_urls": true, "reference_voices": true}
+	allowed := map[string]bool{"final_prompt": true, "prompt": true, "duration": true, "aspect_ratio": true, "resolution": true, "generate_audio": true, "seed": true, "frame_images": true, "input_references": true, "provider": true, "director_context": true, "director_keyframe": true, "director_end_frame": true, "end_frame_asset_id": true, "end_frame_label": true, "visual_correction": true, "voice_policy": true, "request_fingerprint": true, "audio_mode": true, "music_prompt": true, "render_unit": true, "render_plan_id": true, "scene_input_revision": true, "image_urls": true, "video_input": true, "reference_pictures": true, "audio_urls": true, "reference_voices": true}
 	for key := range payload {
 		if !allowed[key] {
 			delete(payload, key)
 		}
 	}
+	var cachedScene *models.Scene
+	sceneLoaded := false
+	getScene := func() *models.Scene {
+		if !sceneLoaded && job.SceneID != nil {
+			cachedScene, _ = w.database.GetScene(*job.SceneID)
+			sceneLoaded = true
+		}
+		return cachedScene
+	}
+	var cachedModel *providers.Model
+	getModel := func() (*providers.Model, error) {
+		if cachedModel != nil {
+			return cachedModel, nil
+		}
+		model, err := client.Model(ctx, job.Model, "video")
+		if err != nil {
+			return nil, err
+		}
+		cachedModel = model
+		return cachedModel, nil
+	}
+
 	nativeAudio := false
 	if policy, ok := payload["voice_policy"].(map[string]any); ok {
 		nativeAudio = policy["mode"] == "native"
@@ -296,7 +318,7 @@ func (w *WorkerPool) buildRenderPayload(ctx context.Context, job *models.RenderJ
 	prompt, _ := payload["final_prompt"].(string)
 	if strings.TrimSpace(prompt) == "" {
 		var err error
-		if prompt, err = w.assembledPrompt(job, payload, resolver, nativeAudio); err != nil {
+		if prompt, err = w.assembledPrompt(job, getScene(), payload, resolver, nativeAudio); err != nil {
 			return nil, err
 		}
 	}
@@ -308,22 +330,28 @@ func (w *WorkerPool) buildRenderPayload(ctx context.Context, job *models.RenderJ
 	payload["model"] = job.Model
 	// Local durations may be storyboard timings. Only explicitly supplied generation durations are sent unchanged.
 	if _, ok := payload["duration"]; !ok {
-		if err := w.applyPlannedDuration(ctx, job, client, payload); err != nil {
+		model, err := getModel()
+		if err != nil {
+			return nil, err
+		}
+		if err := w.applyPlannedDuration(job, getScene(), model, payload); err != nil {
 			return nil, err
 		}
 	}
 	if _, ok := payload["aspect_ratio"]; !ok {
 		aspect := resolver.Setting("default_aspect_ratio", "9:16")
-		if job.SceneID != nil {
-			if scene, e := w.database.GetScene(*job.SceneID); e == nil && scene.AspectRatio != "" {
-				aspect = scene.AspectRatio
-			}
+		if scene := getScene(); scene != nil && scene.AspectRatio != "" {
+			aspect = scene.AspectRatio
 		}
 		payload["aspect_ratio"] = aspect
 	}
 	// Use a generated storyboard as the first frame only when the selected model supports it.
 	if _, explicit := payload["frame_images"]; !explicit && payload["input_references"] == nil && payload["video_input"] != "references" && job.SceneID != nil && job.ProjectID != nil {
-		if err := w.attachStoryboardFirstFrame(ctx, job, client, payload); err != nil {
+		model, err := getModel()
+		if err != nil {
+			return nil, err
+		}
+		if err := w.attachStoryboardFirstFrame(job, getScene(), model, payload); err != nil {
 			return nil, err
 		}
 	}
@@ -332,16 +360,10 @@ func (w *WorkerPool) buildRenderPayload(ctx context.Context, job *models.RenderJ
 
 // applyPlannedDuration picks the shortest duration the model supports that covers the
 // shot's or scene's planned length.
-func (w *WorkerPool) applyPlannedDuration(ctx context.Context, job *models.RenderJob, client providers.MediaClient, payload map[string]any) error {
-	model, e := client.Model(ctx, job.Model, "video")
-	if e != nil {
-		return e
-	}
+func (w *WorkerPool) applyPlannedDuration(job *models.RenderJob, scene *models.Scene, model *providers.Model, payload map[string]any) error {
 	target := 4
-	if job.SceneID != nil {
-		if scene, e := w.database.GetScene(*job.SceneID); e == nil {
-			target = scene.Duration
-		}
+	if scene != nil {
+		target = scene.Duration
 	}
 	if job.ShotID != nil {
 		if shot, e := w.database.GetShot(*job.ShotID); e == nil {
@@ -365,11 +387,7 @@ func (w *WorkerPool) applyPlannedDuration(ctx context.Context, job *models.Rende
 
 // attachStoryboardFirstFrame sends the scene's approved storyboard as the first frame
 // when the model accepts one.
-func (w *WorkerPool) attachStoryboardFirstFrame(ctx context.Context, job *models.RenderJob, client providers.MediaClient, payload map[string]any) error {
-	model, e := client.Model(ctx, job.Model, "video")
-	if e != nil {
-		return e
-	}
+func (w *WorkerPool) attachStoryboardFirstFrame(job *models.RenderJob, scene *models.Scene, model *providers.Model, payload map[string]any) error {
 	supports := false
 	for _, frame := range model.FrameImages {
 		if frame == "first_frame" {
@@ -377,7 +395,7 @@ func (w *WorkerPool) attachStoryboardFirstFrame(ctx context.Context, job *models
 		}
 	}
 	if !supports {
-		if scene, e := w.database.GetScene(*job.SceneID); e == nil {
+		if scene != nil {
 			var brief map[string]map[string]json.RawMessage
 			_ = json.Unmarshal(scene.SceneJSON, &brief) // unreadable scene metadata has no references
 			if refs := models.IDList(brief["generation_brief"]["reference_asset_ids"]); len(refs) > 0 {
@@ -391,7 +409,7 @@ func (w *WorkerPool) attachStoryboardFirstFrame(ctx context.Context, job *models
 			return e
 		}
 		approved := map[string]bool{}
-		if scene, e := w.database.GetScene(*job.SceneID); e == nil {
+		if scene != nil {
 			ids := models.IDList(scene.AssetIDsJSON)
 			for _, id := range ids {
 				approved[id] = true
@@ -527,10 +545,10 @@ func (w *WorkerPool) pollRender(ctx context.Context, job *models.RenderJob, clie
 		switch status {
 		case "completed":
 			return w.saveRenderOutputs(ctx, job, client, len(urls))
-		case models.StatusFailed, "cancelled", "canceled", "expired":
+		case models.StatusFailed:
 			job.Status = models.StatusFailed
 			return fmt.Errorf("Provider video job %s", status)
-		case models.StatusPending, "queued", "in_progress", "processing", models.StatusRunning:
+		case models.StatusPending, models.StatusRunning:
 		default:
 			return fmt.Errorf("unknown provider video status %q", status)
 		}
@@ -586,7 +604,15 @@ func (w *WorkerPool) saveRenderOutputs(ctx context.Context, job *models.RenderJo
 			return e
 		}
 		output := &models.RenderOutput{RenderJobID: job.ID, VideoPath: filepath.ToSlash(filepath.Join("storage", "outputs", filename)), CaptionsJSON: json.RawMessage(`[]`), QAJSON: json.RawMessage(`{"status":"not_run"}`), Selected: index == 0}
-		if e = w.database.CreateRenderOutput(output); e != nil {
+		if w.media != nil && w.media.Available() {
+			thumbFile := fmt.Sprintf("%s-%d.jpg", job.ID, index)
+			thumbFull := filepath.Join(w.cfg.StorageRoot, "outputs", thumbFile)
+			if thumbErr := w.media.ExtractVideoThumbnail(ctx, path, thumbFull, 640); thumbErr == nil {
+				thumbRel := filepath.ToSlash(filepath.Join("storage", "outputs", thumbFile))
+				output.ThumbnailPath = &thumbRel
+			}
+		}
+		if e = w.database.CreateRenderOutputAndSelect(output); e != nil {
 			return e
 		}
 		w.broker.Publish(map[string]any{"type": "job_updated", "job_id": job.ID, "status": models.StatusRunning, "output_id": output.ID, "project_id": job.ProjectID})
@@ -597,7 +623,7 @@ func (w *WorkerPool) saveRenderOutputs(ctx context.Context, job *models.RenderJo
 // assembledPrompt builds the prompt of a clip that has no finished prompt of its own:
 // the request's text, or the shot's or scene's, followed by the project's standing
 // directions.
-func (w *WorkerPool) assembledPrompt(job *models.RenderJob, payload map[string]any, resolver routing.Resolver, nativeAudio bool) (string, error) {
+func (w *WorkerPool) assembledPrompt(job *models.RenderJob, scene *models.Scene, payload map[string]any, resolver routing.Resolver, nativeAudio bool) (string, error) {
 	prompt, _ := payload["prompt"].(string)
 	if strings.TrimSpace(prompt) == "" && job.ShotID != nil {
 		shot, err := w.database.GetShot(*job.ShotID)
@@ -605,10 +631,6 @@ func (w *WorkerPool) assembledPrompt(job *models.RenderJob, payload map[string]a
 			return "", err
 		}
 		prompt = shot.Prompt
-	}
-	var scene *models.Scene
-	if job.SceneID != nil {
-		scene, _ = w.database.GetScene(*job.SceneID)
 	}
 	if strings.TrimSpace(prompt) == "" && job.SceneID != nil {
 		if scene == nil {

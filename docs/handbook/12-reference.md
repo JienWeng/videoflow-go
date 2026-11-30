@@ -22,24 +22,24 @@
 
 | Variable | Role |
 |---|---|
-| `OPENCODE_GO_API_KEY` | Current default text-agent connection credential |
-| `OPENROUTER_API_KEY` | Built-in OpenRouter credential; fixed endpoint https://openrouter.ai/api/v1 |
-| `OPENROUTER_TEXT_MODEL` | OpenRouter text model default |
-| `OPENROUTER_IMAGE_MODEL`, `OPENROUTER_VIDEO_MODEL` | OpenRouter media defaults, used when no saved model override exists |
-| `DEFAULT_IMAGE_PROVIDER`, `DEFAULT_VIDEO_PROVIDER` | Initial media defaults; saved settings may override them, so confirm the effective route in the Create preflight panel |
-| `DATABASE_URL`, `STORAGE_ROOT` | Local database and media locations |
-| `POLL_INTERVAL_S`, `POLL_TIMEOUT_S` | Render polling timing |
-| `LLM_TIMEOUT_S`, `LLM_MAX_RETRIES` | Text request timeout and validation retries |
-| `OPENROUTER_VISION_MODEL` | Vision model default; timed transcription model is saved in Settings |
+| `PORT` | HTTP bind port (default `8000`) |
+| `DATABASE_PATH`, `STORAGE_ROOT` | Local SQLite database and media storage directory (`db.sqlite`, `storage`) |
+| `VIDEOFLOW_CODEX_BIN`, `VIDEOFLOW_CLAUDE_BIN`, `VIDEOFLOW_AGY_BIN` | Optional overrides for Codex / Claude Code / Gemini (AGY) executables |
+| `VIDEOFLOW_DISABLE_CODEX_IMAGES` | Set `1` to disable native Codex `image_gen` and use the configured image API |
+| `FAL_KEY`, `GEMINI_API_KEY`, `BYTEPLUS_API_KEY`, `ARGOLINK_API_KEY` | Video / image / Gemini speech & listening API credentials |
+| `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_IMAGE_MODEL` | OpenAI Images & Whisper audio listening credentials/overrides |
+| `FISH_API_KEY`, `ELEVENLABS_API_KEY` | Optional TTS voice provider credentials |
+| `OPENROUTER_API_KEY`, `OPENROUTER_TEXT_MODEL`, `OPENROUTER_IMAGE_MODEL`, `OPENROUTER_VIDEO_MODEL` | OpenRouter credential and default models |
+| `VIDEOFLOW_HYPERFRAMES_BIN`, `HYPERFRAMES_BROWSER_PATH`, `VIDEOFLOW_EARSHOT_BIN` | Optional composition / Chromium / earshot binary overrides |
 | `VITE_API_BASE` | Frontend API base override; configured for the frontend process/build |
 
-Configuration is read from environment variables (the `environment:` block of `compose.yml` shows the ones the app uses). Saved database settings can override environment defaults.
+Configuration is read from environment variables (`compose.yml` passes common provider keys through). Saved database settings override environment defaults.
 
 ## Navigation and API
 
 | Screen | Route | Main API areas |
 |---|---|---|
-| Studio (story, scenes, editor) | `/` (the editor is `/?view=edit`) | `/graph`, `/chat`, `/scenes`, `/compositions` |
+| Studio (story, scenes, editor) | `/` (`/?view=story`, `/?view=edit`, `/?view=overview`) | `/graph`, `/chat`, `/a2ui`, `/scenes`, `/compositions` |
 | My videos | `/render` | `/render-jobs`, `/outputs` |
 | Library (characters, assets) | `/library` | `/characters`, `/assets`, `/style` |
 | Voices | `/voices` | `/voice/state`, `/voice/profiles`, `/voice/samples` |

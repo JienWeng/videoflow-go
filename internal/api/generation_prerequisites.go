@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"videoflow-go/internal/director"
 	"videoflow-go/internal/models"
 )
 
@@ -115,11 +116,7 @@ func (s *Server) localTextProblem(ctx context.Context, task string) string {
 		return err.Error()
 	}
 	if s.authManager().Status(ctx, session.Engine).SignedOut {
-		name := "Codex"
-		if session.Engine == "claude" {
-			name = "Claude Code"
-		}
-		return name + " is signed out, so it can't " + task + ". Switch to a connected AI, or sign in again."
+		return director.EngineLabel(session.Engine) + " is signed out, so it can't " + task + ". Switch to a connected AI, or sign in again."
 	}
 	if session.Status != "ready" {
 		return "The AI session is busy with another request. Wait for it to finish, or stop it."

@@ -11,11 +11,6 @@ import (
 // canvas and the Videos list in two ways: a newer attempt at the same clip replaces
 // them by itself, and the owner or the assistant can clear whatever failed ones are left.
 
-func (d *DB) ensureRenderCleanup() error {
-	_, err := d.conn.Exec(`CREATE TABLE IF NOT EXISTS cleared_renders(job_id TEXT PRIMARY KEY)`)
-	return err
-}
-
 func failedRender(status string) bool { return status == models.StatusFailed || status == "canceled" }
 
 // ShownRenderJobs lists a project's render jobs, newest first, without the failed
@@ -25,7 +20,7 @@ func (d *DB) ShownRenderJobs(project string) ([]models.RenderJob, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.conn.Query(`SELECT job_id FROM cleared_renders`)
+	rows, err := d.reader().Query(`SELECT job_id FROM cleared_renders`)
 	if err != nil {
 		return nil, err
 	}

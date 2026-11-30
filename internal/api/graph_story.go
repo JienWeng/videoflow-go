@@ -19,9 +19,30 @@ func (s *Server) storyGraph(project string, g *models.GraphResponse) {
 		episodes[e.ScriptID] = e
 	}
 	scenes := map[string]models.Scene{}
+	scenePos := map[string]int{}
+	epCounts := map[string]int{}
 	all, _ := s.database.ListScenes(project)
 	for _, scene := range all {
 		scenes[scene.ID] = scene
+		key := ""
+		if scene.ScriptID != nil {
+			key = *scene.ScriptID
+		}
+		epCounts[key]++
+		scenePos[scene.ID] = epCounts[key]
+	}
+	jobs, _ := s.database.ListRenderJobs(project)
+	latestJobs := map[string]bool{}
+	for _, unitJobs := range currentSceneClipJobs(jobs) {
+		for _, job := range unitJobs {
+			latestJobs[job.ID] = true
+		}
+	}
+	for _, job := range jobs {
+		switch strings.ToLower(strings.TrimSpace(job.Status)) {
+		case models.StatusPending, models.StatusRunning, models.StatusReconciliationRequired, "queued", "waiting":
+			latestJobs[job.ID] = true
+		}
 	}
 	episodeOf := func(sceneID string) (seriesEpisode, bool) {
 		scene, ok := scenes[sceneID]
@@ -47,11 +68,17 @@ func (s *Server) storyGraph(project string, g *models.GraphResponse) {
 		n := &g.Nodes[i]
 		switch n.Type {
 		case "scene":
+			if pos := scenePos[n.ID]; pos > 0 {
+				n.Data["scene_order"] = pos
+			}
 			if e, ok := episodeOf(n.ID); ok {
 				n.Data["script_id"], n.Data["episode_number"], n.Data["episode_title"] = e.ScriptID, e.Number, e.Title
 			}
 		case "render_job":
 			jobScene[n.ID] = text(n.Data["scene_id"])
+			if latestJobs[n.ID] {
+				n.Data["is_latest"] = true
+			}
 		}
 	}
 	for i := range g.Nodes {
@@ -59,7 +86,11 @@ func (s *Server) storyGraph(project string, g *models.GraphResponse) {
 		if n.Type != "output" {
 			continue
 		}
-		sceneID := jobScene[text(n.Data["render_job_id"])]
+		jobID := text(n.Data["render_job_id"])
+		if latestJobs[jobID] {
+			n.Data["is_latest"] = true
+		}
+		sceneID := jobScene[jobID]
 		if scene, ok := scenes[sceneID]; ok {
 			outputScene[n.ID] = sceneID
 			n.Label = scene.Title + " · video"

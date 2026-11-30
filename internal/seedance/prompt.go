@@ -15,6 +15,8 @@ import (
 // given to the AI that plans a scene's shots.
 const ShotRules = `Write each shot for the Seedance video model:
 - prompt: what is seen, in this order: who (by name, as already described), doing what, where, light and colour. Describe the scene's look once in shot 1 and do not repeat the style or the frame shape in later shots.
+- Keep every character's hair, face and clothing faithful to their cast profile (do not invent conflicting outfits or slip real people's names into prompts or camera notes).
+- Keep each shot visually achievable for AI video: focus on one clear main beat per shot, avoid asking for readable text, numbers, equations or tiny phone UI, and avoid intricate fine-finger mechanical interactions.
 - Actions are specific and small: name the body part and the speed or force ("slowly raises his right hand", "turns her head a little"). Prefer slow, gentle, continuous movement; avoid sprints, jumps and violent motion. Say how one action flows into the next.
 - Show feelings through the body, not adjectives: "shoulders drop, eyes redden, fingers grip the railing" instead of "very sad". Keep emotional words mild ("amazed", not "extremely shocked").
 - camera: shot size and angle only (wide shot, medium shot, close-up, low angle, over-the-shoulder).
@@ -91,6 +93,12 @@ type Clip struct {
 	Things    []Thing // places and props connected to the scene
 	// References are pictures sent instead of a first frame, in the order they are sent.
 	References []Reference
+	// ChainedFrom names the previous scene when this clip starts directly from its final frame.
+	ChainedFrom string
+	// EndFrame labels the closing target image when sent as last_frame.
+	EndFrame string
+	// VisualCorrection carries a reviewer's visual fix when Full auto retries a flagged clip.
+	VisualCorrection string
 	// Voices are the characters whose voice recording is sent with the clip, in the order
 	// they are sent: the first is @Audio 1.
 	Voices []string
@@ -139,6 +147,15 @@ func Compose(c Clip) string {
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
 
 	line("%s", sentence(join(". ", c.Style, c.Summary)))
+	if c.ChainedFrom != "" {
+		line("Continue seamlessly in continuous motion from the exact opening frame (the final frame of %s): preserve the exact camera angle, lighting, framing, character positions, wardrobe, and environment with no jump cut or reset.", c.ChainedFrom)
+	}
+	if c.EndFrame != "" {
+		line("End seamlessly in continuous motion on the exact provided closing frame (%s): arrive naturally at its framing, lighting, character positions, and setting with no abrupt jump.", c.EndFrame)
+	}
+	if c.VisualCorrection != "" {
+		line("Visual fix from prior review: %s.", strings.TrimRight(strings.TrimSpace(c.VisualCorrection), "."))
+	}
 	for i, ref := range c.References {
 		line("%s", ref.binding(i))
 	}
@@ -156,8 +173,15 @@ func Compose(c Clip) string {
 		used += " " + strings.ToLower(l.Speaker)
 	}
 	for _, person := range c.Cast {
-		if person.Name != "" && person.Look != "" && strings.Contains(used, strings.ToLower(person.Name)) {
-			line("%s: %s", person.Name, sentence(brief(person.Look, 260)))
+		if person.Name != "" && strings.Contains(used, strings.ToLower(person.Name)) {
+			voiceDesc := ""
+			if c.Audio == Native && strings.TrimSpace(person.Voice) != "" {
+				voiceDesc = "Voice: " + strings.TrimSpace(person.Voice)
+			}
+			desc := join("; ", brief(person.Look, 260), voiceDesc)
+			if desc != "" {
+				line("%s: %s", person.Name, sentence(desc))
+			}
 		}
 	}
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { errorMessage } from '../errors';
   import { onMount, onDestroy, untrack } from 'svelte';
-  import { get, patch, upload } from '$lib/api';
+  import { get, patch, upload, mediaUrl, thumbUrl, isImage } from '$lib/api';
   import { runBackgroundOp } from '$lib/ops';
   import { Button } from '$lib/components/ui/button';
   import type { Asset, ProjectStylePreset, StyleCatalog, StyleFields, StyleGuide } from '$lib/api-types';
@@ -34,6 +34,7 @@
     project: string | null | undefined = '';
   const controller = new AbortController();
   onDestroy(() => controller.abort());
+  const selectedAsset = $derived(assets.find(a => a.id === assetId) ?? null);
   const fields = ['name', 'style_prompt', 'palette', 'lighting', 'tone', 'audience'] as const;
   const clean = (style: unknown): Style => {
     const source = (style && typeof style === 'object' ? style : {}) as Record<string, unknown>;
@@ -144,25 +145,39 @@
    type="file"
    accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/quicktime,video/webm"
    onchange={e=>{void attach(e.currentTarget.files?.[0]);e.currentTarget.value=''}}/></label>
- <label class="grid gap-1 text-sm">Library reference<select
-   class={inputClass}
-   value={assetId}
-   onchange={e=>{assetId=e.currentTarget.value;url='';draft=null}}><option
-     value="">Choose existing image or video…</option>{#each assets as asset(asset.id)}<option value={asset.id}>{asset.name}</option>{/each}</select></label>
- <label class="grid gap-1 text-sm">Reference link<input
-   class={inputClass}
-   type="url"
-   placeholder="https://…"
-   value={url}
-   oninput={e=>{url=e.currentTarget.value;assetId='';draft=null}}/></label>
- <p class="text-xs text-muted-foreground">Public HTTPS image/video links work directly. Web pages use their preview image. For YouTube, social posts or private pages without a usable preview, upload a clip or screenshot.</p>
- <label class="grid gap-1 text-sm">What should we learn? <span class="text-xs text-muted-foreground">Optional</span><input
-   class={inputClass}
-   maxlength="2000"
-   bind:value={focus}
-   placeholder="Color palette, picture-book texture, lighting…"/></label>
- <Button type="button" variant="outline" disabled={!assetId&&!url.trim()} onclick={analyze}>Analyze reference</Button>
- <p class="text-xs text-muted-foreground">Uses the configured vision API and may consume credits. Analysis does not generate media, train a model or change the saved project style.</p>
+  <label class="grid gap-1 text-sm">Library reference<select
+    class={inputClass}
+    value={assetId}
+    onchange={e=>{assetId=e.currentTarget.value;url='';draft=null}}><option
+      value="">Choose existing image or video…</option>{#each assets as asset(asset.id)}<option value={asset.id}>{asset.name}</option>{/each}</select></label>
+  {#if selectedAsset}
+  <div class="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
+    <div class="flex min-w-0 items-center gap-2.5">
+      {#if isImage(selectedAsset.file_path) && mediaUrl(selectedAsset.file_path)}
+        <img src={thumbUrl(selectedAsset.file_path, 120) ?? mediaUrl(selectedAsset.file_path) ?? ''} alt="" class="size-9 shrink-0 rounded object-cover" />
+      {/if}
+      <div class="min-w-0">
+        <p class="truncate font-medium text-foreground">Selected: {selectedAsset.name}</p>
+        <p class="text-muted-foreground">Ready — press Analyze reference below.</p>
+      </div>
+    </div>
+    <Button type="button" size="sm" variant="ghost" onclick={() => { assetId = ''; draft = null; }}>Clear</Button>
+  </div>
+  {/if}
+  <label class="grid gap-1 text-sm">Reference link<input
+    class={inputClass}
+    type="url"
+    placeholder="https://…"
+    value={url}
+    oninput={e=>{url=e.currentTarget.value;assetId='';draft=null}}/></label>
+  <p class="text-xs text-muted-foreground">Public HTTPS image/video links work directly. Web pages use their preview image. For YouTube, social posts or private pages without a usable preview, upload a clip or screenshot.</p>
+  <label class="grid gap-1 text-sm">What should we learn? <span class="text-xs text-muted-foreground">Optional</span><input
+    class={inputClass}
+    maxlength="2000"
+    bind:value={focus}
+    placeholder="Color palette, picture-book texture, lighting…"/></label>
+  <Button type="button" variant="outline" disabled={!assetId&&!url.trim()} onclick={analyze}>Analyze reference</Button>
+  <p class="text-xs text-muted-foreground">Uses your connected AI session to read the visual direction. Analysis does not generate media, train a model or change the saved project style.</p>
  {#if draft}
  <div class="space-y-3 border-t border-border pt-3"><h4
    class="text-sm font-medium">Extracted visual direction</h4><p

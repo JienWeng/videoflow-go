@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"videoflow-go/internal/costs"
 	"videoflow-go/internal/providers"
@@ -34,11 +35,23 @@ func (s *Server) handleAISetup(w http.ResponseWriter, r *http.Request) {
 		return serviceLabel(provider)
 	}
 
-	// Assistant: the conversation selected in this project.
+	// Assistant: the conversation selected in this project. Check all three engines in parallel.
+	engineNames := []string{"claude", "codex", "agy"}
+	engineReady := make([]bool, len(engineNames))
+	var wg sync.WaitGroup
+	authMgr := s.authManager()
+	for i, name := range engineNames {
+		wg.Add(1)
+		go func(idx int, engine string) {
+			defer wg.Done()
+			_, err := s.directorRunner.Available(engine)
+			engineReady[idx] = err == nil && !authMgr.Status(ctx, engine).SignedOut
+		}(i, name)
+	}
+	wg.Wait()
 	engines := map[string]bool{}
-	for _, name := range []string{"claude", "codex"} {
-		_, err := s.directorRunner.Available(name)
-		engines[name] = err == nil && !s.authManager().Status(ctx, name).SignedOut
+	for i, name := range engineNames {
+		engines[name] = engineReady[i]
 	}
 	assistant := map[string]any{"ready": false, "engines": engines}
 	if session, err := s.directorSession(ctx); err == nil {
@@ -46,8 +59,8 @@ func (s *Server) handleAISetup(w http.ResponseWriter, r *http.Request) {
 		assistant["model"], assistant["effort"], assistant["ready"] = session.Model, session.Effort, engines[session.Engine]
 	}
 
-	// Looking at pictures: the assistant's own Claude Code or Codex session reads them.
-	vision := aiChoice{Service: "Local AI session", Note: "Choose a Claude Code or Codex session for the assistant."}
+	// Looking at pictures: the assistant's own local session reads them.
+	vision := aiChoice{Service: "Local AI session", Note: "Choose a Claude Code, Codex or Gemini (AGY) session for the assistant."}
 	if engine, ok := assistant["engine"].(string); ok {
 		vision = aiChoice{Service: label(engine), Ready: assistant["ready"] == true, Note: "The assistant's own session reads pictures itself. No extra charge."}
 		vision.Model, _ = assistant["model"].(string)
@@ -117,7 +130,7 @@ func (s *Server) handleAISetup(w http.ResponseWriter, r *http.Request) {
 	for _, name := range []string{"fish", "elevenlabs", "gemini"} {
 		voices = append(voices, map[string]any{"id": name, "label": label(name), "ready": connected(name)})
 	}
-	voice := map[string]any{"provider": primary, "service": label(primary), "ready": connected(primary), "options": voices}
+	voice := map[string]any{"provider": primary, "service": label(primary), "ready": connected(primary), "auto_lock": s.voiceAutoLock(), "options": voices}
 
 	// Listening to clips to time captions uses OpenAI or Google Gemini.
 	listener := s.listener()

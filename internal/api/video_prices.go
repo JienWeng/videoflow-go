@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"videoflow-go/internal/costs"
@@ -98,8 +97,6 @@ func defaultPriceSources() []priceSource {
 // videoPriceSources is replaced in tests so they never touch the network.
 var videoPriceSources = defaultPriceSources()
 
-var videoPriceRefresh sync.Mutex
-
 func fetchPricePage(ctx context.Context, link string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -138,13 +135,13 @@ func (s *Server) refreshVideoPrices(ctx context.Context, force bool) {
 	}
 	switch {
 	case force || age >= videoPriceTooOld:
-		videoPriceRefresh.Lock()
-		defer videoPriceRefresh.Unlock()
+		s.videoPriceRefresh.Lock()
+		defer s.videoPriceRefresh.Unlock()
 		s.readVideoPrices(ctx)
 	case age >= videoPriceMaxAge:
-		if videoPriceRefresh.TryLock() {
+		if s.videoPriceRefresh.TryLock() {
 			go func() {
-				defer videoPriceRefresh.Unlock()
+				defer s.videoPriceRefresh.Unlock()
 				s.readVideoPrices(context.Background())
 			}()
 		}

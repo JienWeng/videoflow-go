@@ -17,10 +17,12 @@ func (s *Server) handleGenerateImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name   string `json:"name"`
-		Prompt string `json:"prompt"`
-		Type   string `json:"type"`
-		Aspect string `json:"aspect_ratio"`
+		Name             string `json:"name"`
+		Prompt           string `json:"prompt"`
+		Type             string `json:"type"`
+		Aspect           string `json:"aspect_ratio"`
+		SceneID          string `json:"scene_id"`
+		ReplaceLocations bool   `json:"replace_locations"`
 	}
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768))
 	d.DisallowUnknownFields()
@@ -36,6 +38,7 @@ func (s *Server) handleGenerateImage(w http.ResponseWriter, r *http.Request) {
 	if body.Name == "" {
 		body.Name = "Generated image"
 	}
+	body.Type = normalizeAssetType(body.Type)
 	if body.Type == "" {
 		body.Type = "other"
 	}
@@ -43,7 +46,7 @@ func (s *Server) handleGenerateImage(w http.ResponseWriter, r *http.Request) {
 		body.Aspect = "1:1"
 	}
 	switch body.Type {
-	case "prop", "location", "background", "other":
+	case "prop", "location", "other":
 	default:
 		http.Error(w, "use the character or scene workflow for this image type", 400)
 		return
@@ -54,15 +57,62 @@ func (s *Server) handleGenerateImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unsupported aspect ratio", 400)
 		return
 	}
+	var targetScene *models.Scene
+	if body.SceneID != "" {
+		if body.Type != "location" && body.Type != "prop" {
+			http.Error(w, "only locations and props can be attached directly to a scene", 400)
+			return
+		}
+		sc, se := s.database.GetScene(body.SceneID)
+		if se != nil || sc.ProjectID == nil || *sc.ProjectID != project {
+			http.Error(w, "scene not found in active project", 404)
+			return
+		}
+		targetScene = sc
+	}
 	s.operation(w, r, &models.Op{Kind: "image_generation", ProjectID: &project}, func(ctx context.Context) (any, error) {
-		assets, err := s.generateAssets(ctx, &project, nil, "", body.Name, body.Type, body.Prompt, body.Aspect, nil)
+		genPrompt := body.Prompt
+		genCtx := ctx
+		if body.Type == "location" {
+			styleDir := s.stylePrompt(&project)
+			if targetScene != nil {
+				styleDir = s.sceneVisualStyle(targetScene)
+			}
+			genPrompt = productionAssetPrompt("location", body.Prompt) + "\nVisual style: " + styleDir
+			genCtx = guidedStoryContext(ctx, project, nil)
+		}
+		assets, err := s.generateAssets(genCtx, &project, nil, "", body.Name, body.Type, genPrompt, body.Aspect, nil)
 		if err != nil {
 			return nil, err
+		}
+		if body.Type == "location" {
+			for i := range assets {
+				assets[i].Description = strings.TrimSpace(body.Prompt)
+				if err := s.database.UpdateAsset(&assets[i]); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if targetScene != nil && len(assets) > 0 {
+			if body.Type == "location" && body.ReplaceLocations {
+				if err := s.bindLocationToScene(project, targetScene.ID, assets[0].ID, true); err != nil {
+					return nil, err
+				}
+			} else {
+				fresh, err := s.database.GetScene(targetScene.ID)
+				if err != nil {
+					return nil, err
+				}
+				if err := s.database.SetSceneReference(project, fresh.ID, assets[0].ID, true, "", fresh.UpdatedAt); err != nil {
+					return nil, err
+				}
+				s.broker.Publish(map[string]any{"type": "scene_references_changed", "scene_id": fresh.ID})
+			}
 		}
 		ids := []string{}
 		for _, a := range assets {
 			ids = append(ids, a.ID)
 		}
-		return map[string]any{"asset_ids": ids}, nil
+		return map[string]any{"asset_ids": ids, "assets": assets}, nil
 	})
 }

@@ -14,6 +14,24 @@ import (
 
 var storyCharacterKey = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
+func sanitizeVoiceRules(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	for _, r := range raw {
+		trimmed := strings.TrimSpace(r)
+		if trimmed == "" {
+			continue
+		}
+		if len(trimmed) > 120 {
+			trimmed = strings.TrimSpace(trimmed[:120])
+		}
+		out = append(out, trimmed)
+		if len(out) >= 6 {
+			break
+		}
+	}
+	return out
+}
+
 // Guided creation has its own explicit cast, even when empty. Keep the selected
 // native thread, but never inherit or rewrite its saved reference selection.
 func guidedStoryContext(ctx context.Context, project string, ids []string) context.Context {
@@ -82,7 +100,9 @@ func (s *Server) prepareStoryCharacters(project string, b generationBrief, draft
 			continue
 		}
 		id := "char_" + uuid.New().String()[:8]
-		characters = append(characters, models.Character{ID: id, ProjectID: &project, Name: name, Description: planned.Description, Appearance: planned.Appearance, Personality: planned.Personality, VisualRulesJSON: []byte("[]"), VoiceRulesJSON: []byte("[]"), ReferenceAssetIDsJSON: []byte("[]")})
+		voiceRules := sanitizeVoiceRules(planned.VoiceRules)
+		voiceRulesJSON, _ := json.Marshal(voiceRules)
+		characters = append(characters, models.Character{ID: id, ProjectID: &project, Name: name, Description: planned.Description, Appearance: planned.Appearance, Personality: planned.Personality, VisualRulesJSON: []byte("[]"), VoiceRulesJSON: voiceRulesJSON, ReferenceAssetIDsJSON: []byte("[]")})
 		bindings[key] = id
 		allowed[id] = true
 		ordered = append(ordered, id)

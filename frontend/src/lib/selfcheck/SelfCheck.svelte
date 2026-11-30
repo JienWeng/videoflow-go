@@ -8,7 +8,7 @@
   import { runBackgroundOp } from '$lib/ops';
   import { errorMessage } from '$lib/errors';
   import { Button } from '$lib/components/ui/button';
-  import { checkKey, checkName, engineName, findingLines, heardLines, needsAttention, readSelfCheck, selfCheckBadge } from './selfcheck.mjs';
+  import { checkKey, checkName, engineName, findingLines, heardLines, needsAttention, readSelfCheck, selfCheckBadge } from './selfcheck';
 
   let {
     kind,

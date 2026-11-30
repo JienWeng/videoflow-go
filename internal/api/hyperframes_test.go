@@ -52,8 +52,11 @@ func TestCompositionSourcesResolvePublicPathsAndOwnedOutputs(t *testing.T) {
 		t.Fatal(e)
 	}
 	job := &models.RenderJob{ProjectID: &project, Provider: "local", Model: "fixture", Status: "succeeded", RequestJSON: []byte("{}")}
-	out := &models.RenderOutput{VideoPath: "storage/assets/existing.mp4"}
-	if e := s.database.SaveLocalOutput(job, out); e != nil {
+	if e := s.database.CreateRenderJob(job); e != nil {
+		t.Fatal(e)
+	}
+	out := &models.RenderOutput{RenderJobID: job.ID, VideoPath: "storage/assets/existing.mp4"}
+	if e := s.database.CreateRenderOutput(out); e != nil {
 		t.Fatal(e)
 	}
 	paths, items, e := s.compositionSources(project)
@@ -94,8 +97,11 @@ func TestCompositionPublicSourceRenderIntegration(t *testing.T) {
 	os.MkdirAll(filepath.Join(s.cfg.StorageRoot, "outputs"), 0700)
 	os.WriteFile(filepath.Join(s.cfg.StorageRoot, "outputs", "existing.mp4"), data, 0600)
 	job := &models.RenderJob{ProjectID: &project, Provider: "local", Model: "fixture", Status: "succeeded", RequestJSON: []byte("{}")}
-	out := &models.RenderOutput{VideoPath: "storage/outputs/existing.mp4"}
-	if e = s.database.SaveLocalOutput(job, out); e != nil {
+	if e = s.database.CreateRenderJob(job); e != nil {
+		t.Fatal(e)
+	}
+	out := &models.RenderOutput{RenderJobID: job.ID, VideoPath: "storage/outputs/existing.mp4"}
+	if e = s.database.CreateRenderOutput(out); e != nil {
 		t.Fatal(e)
 	}
 	// The final render uses only approved clips.

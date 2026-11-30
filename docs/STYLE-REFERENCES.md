@@ -18,4 +18,4 @@ An active chat brief refreshes through the selected AI session after saving, ret
 
 `POST /style/reference` accepts exactly one of `asset_id` or `url`, plus optional `instruction`. It supports the existing background-operation contract. The result contains `style`, `source`, `source_kind`, `sample_count` and `saved:false`. Saving uses the existing project-scoped style endpoint; the UI detects a changed project/style before replacement.
 
-Run `go test ./... -count=1` with FFmpeg, frontend `npm run check`, and production builds. `scripts/e2e_style_references.mjs` mocks every API/provider response and covers desktop/mobile link entry, draft-only analysis, manual edits, explicit saving, sampled-video disclosure, image upload, one active refreshed brief, confirmation and accessibility. `scripts/e2e_creative_brief.mjs` checks the previous brief workflow still works. No live paid inference or generation is used for verification.
+Run `go test ./... -count=1` with FFmpeg, plus frontend `npm run check`, `npm test`, and `npm run build`. No live paid inference or generation is used for verification.

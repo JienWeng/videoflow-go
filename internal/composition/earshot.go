@@ -3,7 +3,6 @@ package composition
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -48,8 +47,7 @@ func EarshotEnvironment() []string {
 	return []string{"EARSHOT_OFFLINE=1", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1", "EARSHOT_THREADS=1", "OPENBLAS_NUM_THREADS=1"}
 }
 
-// ListenLimit is how long listening through one film may take.
-var ListenLimit = 10 * time.Minute
+const listenLimit = 10 * time.Minute
 
 // Listen runs earshot's timeline on a rendered film: events, sections, loudness and
 // sync with the picture cuts. It returns earshot's plain-language summary and its
@@ -67,21 +65,13 @@ func Listen(ctx context.Context, film string) (string, json.RawMessage, error) {
 		return "", nil, err
 	}
 	defer os.RemoveAll(dir)
-	ctx, cancel := context.WithTimeout(ctx, ListenLimit)
-	defer cancel()
 	result := filepath.Join(dir, "timeline.json")
-	cmd := exec.CommandContext(ctx, bin, "timeline", film, "--video", film, "--out", result)
-	containProcess(cmd)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), EarshotEnvironment()...)
-	var out boundedOutput
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	if err = cmd.Run(); err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return "", nil, fmt.Errorf("listening stopped after %s because it took too long", ListenLimit)
+	out, timedOut, err := runBounded(ctx, listenLimit, bin, dir, EarshotEnvironment(), "timeline", film, "--video", film, "--out", result)
+	if err != nil {
+		if timedOut {
+			return "", nil, fmt.Errorf("listening stopped after %s because it took too long", listenLimit)
 		}
-		return "", nil, fmt.Errorf("earshot could not listen to the film: %s", strings.TrimSpace(lastLine(out.String())))
+		return "", nil, fmt.Errorf("earshot could not listen to the film: %s", strings.TrimSpace(lastLine(out)))
 	}
 	info, err := os.Stat(result)
 	if err != nil || info.Size() > 1<<20 {
@@ -91,7 +81,7 @@ func Listen(ctx context.Context, film string) (string, json.RawMessage, error) {
 	if err != nil || !json.Valid(raw) {
 		return "", nil, fmt.Errorf("earshot gave no readable result")
 	}
-	return strings.TrimSpace(out.String()), raw, nil
+	return strings.TrimSpace(out), raw, nil
 }
 
 func lastLine(text string) string {
@@ -99,8 +89,7 @@ func lastLine(text string) string {
 	return lines[len(lines)-1]
 }
 
-// MakeLimit is how long making one sound may take.
-var MakeLimit = 10 * time.Minute
+const makeLimit = 10 * time.Minute
 
 // MakeSound has earshot make a sound from words ("slow sparse piano, seamless music
 // loop") into out, a .wav file, seconds long. It runs offline on the CPU and is free;
@@ -113,20 +102,12 @@ func MakeSound(ctx context.Context, words string, seconds int, out string) error
 	if !strings.HasSuffix(strings.ToLower(out), ".wav") || seconds < 1 || seconds > 120 || strings.TrimSpace(words) == "" {
 		return fmt.Errorf("a sound needs words, a .wav file and 1-120 seconds")
 	}
-	ctx, cancel := context.WithTimeout(ctx, MakeLimit)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "make", words, "-o", out, "--dur", fmt.Sprint(seconds))
-	containProcess(cmd)
-	cmd.Dir = filepath.Dir(out)
-	cmd.Env = append(os.Environ(), EarshotEnvironment()...)
-	var output boundedOutput
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	if err = cmd.Run(); err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("making the sound stopped after %s because it took too long", MakeLimit)
+	output, timedOut, err := runBounded(ctx, makeLimit, bin, filepath.Dir(out), EarshotEnvironment(), "make", words, "-o", out, "--dur", fmt.Sprint(seconds))
+	if err != nil {
+		if timedOut {
+			return fmt.Errorf("making the sound stopped after %s because it took too long", makeLimit)
 		}
-		return fmt.Errorf("earshot could not make the sound: %s", strings.TrimSpace(lastLine(output.String())))
+		return fmt.Errorf("earshot could not make the sound: %s", strings.TrimSpace(lastLine(output)))
 	}
 	if info, e := os.Stat(out); e != nil || info.Size() == 0 {
 		return fmt.Errorf("earshot made no sound file")

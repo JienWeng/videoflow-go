@@ -7,17 +7,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/go-chi/chi/v5"
-	"math"
 	"net/http"
-	"os/exec"
-	"strconv"
 	"strings"
-	"time"
+
+	"videoflow-go/internal/media"
 )
 
-// RegisterVoiceCaptionRoutes is called once during route setup. These routes keep
+// registerVoiceCaptionRoutes is called once during route setup. These routes keep
 // one saved voice per character and the voice catalogue; none of them makes speech.
-func (s *Server) RegisterVoiceCaptionRoutes() {
+func (s *Server) registerVoiceCaptionRoutes() {
 	s.router.Get("/voice/state", s.handleVoiceState)
 	s.router.Get("/voice/catalog/{provider}/models", s.handleSpeechModels)
 	s.router.Get("/voice/catalog/{provider}/voices", s.handleSpeechVoices)
@@ -26,11 +24,12 @@ func (s *Server) RegisterVoiceCaptionRoutes() {
 	s.router.Put("/voice/profiles/{character}", s.handleVoiceProfile)
 	s.router.Post("/voice/samples/{character}", s.handleVoiceSample)
 	s.router.Delete("/voice/samples/{character}", s.handleDeleteVoiceSample)
+	s.router.Post("/voice/auto-assign", s.handleVoiceAutoAssign)
 }
 
-// VoiceProfile is the saved voice of one character. Profiles saved by earlier
+// voiceProfile is the saved voice of one character. Profiles saved by earlier
 // versions carry extra fields; they are ignored on load.
-type VoiceProfile struct {
+type voiceProfile struct {
 	CharacterID string `json:"character_id"`
 	Provider    string `json:"provider"`
 	Model       string `json:"model,omitempty"`
@@ -87,36 +86,7 @@ func (s *Server) primaryVoiceProvider() string {
 // voiceRequireMedia returns the length of a local audio or video file, or an error
 // when the file is not that kind of media.
 func voiceRequireMedia(ctx context.Context, path, kind string) (float64, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	raw, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-format_whitelist", "wav,mp3,flac,mov,matroska,webm", "-show_entries", "format=duration:stream=codec_type", "-of", "json", path).Output()
-	if err != nil || len(raw) > 1<<20 {
-		return 0, fmt.Errorf("FFprobe could not inspect media; install FFmpeg and provide valid audio/video")
-	}
-	var info struct {
-		Format struct {
-			Duration string `json:"duration"`
-		} `json:"format"`
-		Streams []struct {
-			Kind string `json:"codec_type"`
-		} `json:"streams"`
-	}
-	if err = json.Unmarshal(raw, &info); err != nil {
-		return 0, fmt.Errorf("invalid media metadata")
-	}
-	seconds, err := strconv.ParseFloat(info.Format.Duration, 64)
-	if err != nil || seconds <= 0 || math.IsInf(seconds, 0) || math.IsNaN(seconds) {
-		return 0, fmt.Errorf("invalid media duration")
-	}
-	audio, video := false, false
-	for _, stream := range info.Streams {
-		audio = audio || stream.Kind == "audio"
-		video = video || stream.Kind == "video"
-	}
-	if (kind == "video" && !video) || (kind == "audio" && (!audio || video)) {
-		return 0, fmt.Errorf("expected %s media stream", kind)
-	}
-	return seconds, nil
+	return media.NewMediaEngine().InspectMedia(ctx, path, kind)
 }
 func (s *Server) handleVoiceState(w http.ResponseWriter, r *http.Request) {
 	project, ok := s.voiceProject(w, r)
@@ -128,7 +98,16 @@ func (s *Server) handleVoiceState(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"project_id": project, "profiles": profiles, "samples": s.voiceSamples(project), "primary_provider": s.primaryVoiceProvider()})
+	videoProvider, _ := s.routes().MediaSelection("video")
+	writeJSON(w, 200, map[string]any{
+		"project_id":                project,
+		"profiles":                  profiles,
+		"samples":                   s.voiceSamples(project),
+		"primary_provider":          s.primaryVoiceProvider(),
+		"auto_lock":                 s.voiceAutoLock(),
+		"sound_mode":                s.soundMode(project),
+		"video_service_takes_voice": hostTakesVoice(videoProvider),
+	})
 }
 func (s *Server) handleVoiceProfile(w http.ResponseWriter, r *http.Request) {
 	project, ok := s.voiceProject(w, r)
@@ -142,7 +121,7 @@ func (s *Server) handleVoiceProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Revision int          `json:"revision"`
-		Data     VoiceProfile `json:"data"`
+		Data     voiceProfile `json:"data"`
 	}
 	if !voiceDecode(w, r, &body) {
 		return
@@ -164,8 +143,8 @@ func (s *Server) handleVoiceProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unsupported or unavailable speech model; refresh the official catalog", 400)
 		return
 	}
-	s.recoveryMu.Lock()
-	defer s.recoveryMu.Unlock()
+	s.voiceProfileMu.Lock()
+	defer s.voiceProfileMu.Unlock()
 	saved, err := s.database.SaveVoiceDocument(project, "profile", id, body.Revision, voiceJSON(p))
 	if err != nil {
 		http.Error(w, err.Error(), 409)

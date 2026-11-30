@@ -12,9 +12,6 @@ func TestVoiceDocumentRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if err = d.EnsureVoiceWorkflow(); err != nil {
-		t.Fatal(err)
-	}
 	project, _ := d.GetActiveProjectID()
 	r, err := d.SaveVoiceDocument(project, "profile", "speaker", 0, json.RawMessage(`{"voice_id":"saved"}`))
 	if err != nil || r.Revision != 1 {

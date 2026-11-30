@@ -17,7 +17,6 @@ import (
 	"videoflow-go/internal/jobs"
 	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
-	"videoflow-go/internal/providers"
 )
 
 // routerServer is a server with a selected local session whose planning and writing turns
@@ -29,7 +28,7 @@ func routerServer(t *testing.T, h http.HandlerFunc) *Server {
 	return server
 }
 
-// bareServer has no local session yet, and no Codex or Claude Code CLI installed.
+// bareServer has no local session yet, and no Codex, Claude Code or Gemini (AGY) CLI installed.
 func bareServer(t *testing.T, h http.HandlerFunc) (*Server, string) {
 	t.Helper()
 	remote := httptest.NewServer(h)
@@ -50,11 +49,11 @@ func bareServer(t *testing.T, h http.HandlerFunc) (*Server, string) {
 	database.SetAppSettings(map[string]any{"default_image_provider": "openrouter", "default_video_provider": "openrouter"})
 	broker := events.NewBroker()
 	engine := media.NewMediaEngine()
-	client := providers.NewOpenRouterClientAt("", remote.URL)
-	server := NewServer(cfg, database, broker, jobs.NewWorkerPool(cfg, database, broker, engine), agents.NewAgentEngine(), client, engine)
+	server := NewServer(cfg, database, broker, jobs.NewWorkerPool(cfg, database, broker, engine), agents.NewAgentEngine(), engine)
 	t.Cleanup(server.Close)
 	server.directorRunner.Codex = filepath.Join(t.TempDir(), "codex-is-not-installed")
 	server.directorRunner.Claude = filepath.Join(t.TempDir(), "claude-is-not-installed")
+	server.directorRunner.Agy = filepath.Join(t.TempDir(), "agy-is-not-installed")
 	return server, remote.URL
 }
 func call(t *testing.T, s *Server, method, path, body string) *httptest.ResponseRecorder {
@@ -339,7 +338,7 @@ func TestOpenRouterOnlyGuidedWorkflow(t *testing.T) {
 		case "/images":
 			w.Write([]byte(`{"data":[{"b64_json":"iVBORw0KGgo=","media_type":"image/png"}]}`))
 		case "/videos/models":
-			w.Write([]byte(`{"data":[{"id":"google/veo-3.1-lite","supported_durations":[4],"supported_aspect_ratios":["9:16"],"supported_frame_images":["first_frame"]}]}`))
+			w.Write([]byte(`{"data":[{"id":"bytedance/seedance-2.0","supported_durations":[4],"supported_aspect_ratios":["9:16"],"supported_frame_images":["first_frame"]}]}`))
 		case "/videos":
 			var payload map[string]any
 			json.NewDecoder(r.Body).Decode(&payload)

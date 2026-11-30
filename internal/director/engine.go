@@ -30,14 +30,14 @@ type Request struct {
 	// it started.
 	Contain func(*exec.Cmd)
 }
-type Runner struct{ Codex, Claude string }
+type Runner struct{ Codex, Claude, Agy string }
 
 func SafeEnvironment(environment []string) []string {
 	result := []string{}
 	for _, entry := range environment {
 		name, _, _ := strings.Cut(entry, "=")
 		switch name {
-		case "OPENAI_API_KEY", "OPENAI_BASE_URL", "ELEVENLABS_API_KEY", "FISH_API_KEY", "FAL_KEY", "BYTEPLUS_API_KEY", "OPENROUTER_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN":
+		case "OPENAI_API_KEY", "OPENAI_BASE_URL", "ELEVENLABS_API_KEY", "FISH_API_KEY", "FAL_KEY", "BYTEPLUS_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "ARGOLINK_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN":
 			continue
 		}
 		result = append(result, entry)
@@ -52,11 +52,16 @@ func CodexArgs(native string) []string {
 	return append(args, "--ignore-user-config", "--ignore-rules", "--json", "--skip-git-repo-check", "-")
 }
 func (r *Runner) Available(engine string) (string, error) {
-	name := r.Codex
-	if engine == "claude" {
+	var name string
+	switch engine {
+	case "codex":
+		name = r.Codex
+	case "claude":
 		name = r.Claude
-	} else if engine != "codex" {
-		return "", fmt.Errorf("select codex or claude")
+	case "agy":
+		name = r.Agy
+	default:
+		return "", fmt.Errorf("select codex, claude or agy")
 	}
 	if name == "" {
 		name = engine
@@ -72,7 +77,14 @@ func (r *Runner) Run(ctx context.Context, request Request, saveNative func(strin
 	if err != nil {
 		return nil, err
 	}
-	args, stdin, err := turnArgs(request)
+	var stagedDir string
+	var stagedImages []string
+	if request.Engine == "agy" && !request.Tools && !request.ImageGeneration && len(request.Images) > 0 {
+		var cleanup func()
+		stagedDir, stagedImages, cleanup = stageAgyImages(request.Workspace, request.Images)
+		defer cleanup()
+	}
+	args, stdin, err := turnArgsWithImages(request, stagedDir, stagedImages)
 	if err != nil {
 		return nil, err
 	}
@@ -112,14 +124,27 @@ func (r *Runner) Run(ctx context.Context, request Request, saveNative func(strin
 	return turn.answer()
 }
 
+const agyNoToolsSettings = `{"agentMode":"","toolPermission":"strict","allowNonWorkspaceAccess":false,"disableSlashCommands":true,"permissions":{"deny":["command(*)","write_file(*)","read_file(*)","read_url(*)","execute_url(*)","download_url(*)","mcp(*)"]}}`
+
 // turnArgs builds the CLI arguments for one turn and the text sent on its stdin.
 func turnArgs(request Request) ([]string, string, error) {
+	return turnArgsWithImages(request, "", nil)
+}
+
+func turnArgsWithImages(request Request, stagedDir string, stagedImages []string) ([]string, string, error) {
 	if request.Tools {
 		args, err := toolArgs(request)
 		if err == nil && ValidModel(request.Model) && ValidEffort(request.Engine, request.Effort) {
 			args = withModelArgs(request, args)
 		}
-		return args, request.Prompt, err
+		if err != nil {
+			return nil, "", err
+		}
+		if request.Engine == "agy" {
+			stdin, err := agyStreamInput(request.Prompt)
+			return args, stdin, err
+		}
+		return args, request.Prompt, nil
 	}
 	args := CodexArgs(request.NativeID)
 	if request.ImageGeneration {
@@ -133,6 +158,23 @@ func turnArgs(request Request) ([]string, string, error) {
 		if request.NativeID != "" {
 			args = append(args, "--resume", request.NativeID)
 		}
+	}
+	if request.Engine == "agy" {
+		settings := agyNoToolsSettings
+		prompt := request.Prompt
+		if stagedDir != "" && len(stagedImages) > 0 {
+			settings = agyImageSettings(stagedDir)
+			prompt = "Inspect these attached image file(s) using read_file before answering (this read-only image inspection is allowed even if instructions below forbid side-effect tools):\n" + strings.Join(stagedImages, "\n") + "\n\n" + prompt
+		}
+		args = []string{"--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--settings", settings}
+		if request.NativeID != "" {
+			args = append(args, "--conversation", request.NativeID)
+		}
+		if ValidModel(request.Model) && ValidEffort(request.Engine, request.Effort) {
+			args = withModelArgs(request, args)
+		}
+		stdin, err := agyStreamInput(prompt)
+		return args, stdin, err
 	}
 	if !request.ImageGeneration && ValidModel(request.Model) && ValidEffort(request.Engine, request.Effort) {
 		args = withModelArgs(request, args)
@@ -150,6 +192,15 @@ func withModelArgs(request Request, args []string) []string {
 			args = append(args, "--model", request.Model)
 		}
 		if request.Effort != "" {
+			args = append(args, "--effort", request.Effort)
+		}
+		return args
+	}
+	if request.Engine == "agy" {
+		if request.Model != "" {
+			args = append(args, "--model", request.Model)
+		}
+		if request.Effort != "" && !agyModelHasEffortSuffix(request.Model) {
 			args = append(args, "--effort", request.Effort)
 		}
 		return args
@@ -186,19 +237,23 @@ func withAttachedImages(request Request, args []string) ([]string, string, error
 func turnCommand(ctx context.Context, executable string, args []string, request Request, stdin string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = request.Workspace
-	cmd.Env = SafeEnvironment(os.Environ())
-	if request.ImageGeneration {
-		filtered := []string{}
-		for _, entry := range cmd.Env {
-			key, _, _ := strings.Cut(entry, "=")
-			if key != "OPENAI_API_KEY" && key != "ANTHROPIC_API_KEY" {
-				filtered = append(filtered, entry)
-			}
-		}
-		cmd.Env = filtered
-	}
 	if request.Tools {
 		cmd.Env = append(ToolEnvironment(os.Environ()), request.Env...)
+	} else {
+		cmd.Env = SafeEnvironment(os.Environ())
+		if request.ImageGeneration {
+			filtered := make([]string, 0, len(cmd.Env))
+			for _, entry := range cmd.Env {
+				key, _, _ := strings.Cut(entry, "=")
+				if key != "ANTHROPIC_API_KEY" {
+					filtered = append(filtered, entry)
+				}
+			}
+			cmd.Env = filtered
+		}
+	}
+	if request.Engine == "agy" {
+		cmd.Env = append(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true", "NO_COLOR=1")
 	}
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.WaitDelay = 2 * time.Second
@@ -232,8 +287,22 @@ type turnReader struct {
 	saveNative func(string) error
 }
 
+type agyTurnEvent struct {
+	Event          string `json:"event"`
+	ConversationID string `json:"conversation_id"`
+	Result         *struct {
+		ConversationID string `json:"conversation_id"`
+		Status         string `json:"status"`
+		Response       string `json:"response"`
+		Error          string `json:"error"`
+	} `json:"result"`
+}
+
 // read handles one protocol event. An error ends the turn.
 func (t *turnReader) read(line []byte) error {
+	if t.engine == "agy" {
+		return t.readAgy(line)
+	}
 	var event turnEvent
 	if json.Unmarshal(line, &event) != nil {
 		return fmt.Errorf("%s returned an invalid protocol event", t.engine)
@@ -261,12 +330,45 @@ func (t *turnReader) read(line []byte) error {
 	case "turn.completed":
 		t.completed = true
 	case "turn.failed", "error":
-		return fmt.Errorf("%s couldn't answer. It may be signed out or out of usage: check it in Settings → AI connections, or switch the conversation to another AI, then try again", engineLabel(t.engine))
+		return fmt.Errorf("%s couldn't answer. It may be signed out or out of usage: check it in Settings → AI connections, or switch the conversation to another AI, then try again", EngineLabel(t.engine))
 	case "result":
 		if event.IsError || event.Subtype != "success" {
-			return fmt.Errorf("Claude Code couldn't answer. It may be signed out or out of usage: check it in Settings → AI connections, or switch the conversation to another AI, then try again")
+			return fmt.Errorf("%s couldn't answer. It may be signed out or out of usage: check it in Settings → AI connections, or switch the conversation to another AI, then try again", EngineLabel(t.engine))
 		}
 		t.result = event.Result
+		t.completed = true
+	}
+	return nil
+}
+
+func (t *turnReader) readAgy(line []byte) error {
+	var event agyTurnEvent
+	if json.Unmarshal(line, &event) != nil {
+		return fmt.Errorf("%s returned an invalid protocol event", t.engine)
+	}
+	id := event.ConversationID
+	if event.Result != nil && event.Result.ConversationID != "" {
+		if id != "" && id != event.Result.ConversationID {
+			return fmt.Errorf("native session identity mismatch")
+		}
+		id = event.Result.ConversationID
+	}
+	if id != "" {
+		if len(id) > 160 || (t.native != "" && t.native != id) {
+			return fmt.Errorf("native session identity mismatch")
+		}
+		if t.native == "" {
+			t.native = id
+		}
+		if err := t.saveNative(id); err != nil {
+			return err
+		}
+	}
+	if event.Event == "result" {
+		if event.Result == nil || event.Result.Status != "SUCCESS" {
+			return fmt.Errorf("%s couldn't answer. It may be signed out or out of usage: check it in Settings → AI connections, or switch the conversation to another AI, then try again", EngineLabel(t.engine))
+		}
+		t.result = event.Result.Response
 		t.completed = true
 	}
 	return nil
@@ -348,11 +450,73 @@ func Shape(t reflect.Type) any {
 	}
 }
 
-func engineLabel(engine string) string {
-	if engine == "claude" {
+// EngineLabel returns the user-facing display name for a local director engine.
+func EngineLabel(engine string) string {
+	switch engine {
+	case "claude":
 		return "Claude Code"
+	case "agy":
+		return "Gemini (AGY)"
+	default:
+		return "Codex"
 	}
-	return "Codex"
+}
+
+func agyStreamInput(prompt string) (string, error) {
+	line, err := json.Marshal(map[string]any{
+		"event": "user",
+		"message": map[string]any{
+			"content": prompt,
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(line) + "\n", nil
+}
+
+func stageAgyImages(workspace string, images []string) (string, []string, func()) {
+	dir, err := os.MkdirTemp(workspace, ".videoflow-images-")
+	if err != nil {
+		return "", nil, func() {}
+	}
+	staged := []string{}
+	for i, path := range images {
+		data, err := os.ReadFile(path)
+		if err != nil || len(data) == 0 || len(data) > 4<<20 {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(path))
+		switch ext {
+		case ".jpg", ".jpeg", ".png", ".gif", ".webp":
+		default:
+			ext = ".jpg"
+		}
+		dest := filepath.Join(dir, fmt.Sprintf("img-%d%s", i, ext))
+		if err := os.WriteFile(dest, data, 0400); err != nil {
+			continue
+		}
+		staged = append(staged, dest)
+	}
+	if len(staged) == 0 {
+		_ = os.RemoveAll(dir)
+		return "", nil, func() {}
+	}
+	return dir, staged, func() { _ = os.RemoveAll(dir) }
+}
+
+func agyImageSettings(stagedDir string) string {
+	raw, _ := json.Marshal(map[string]any{
+		"agentMode":               "",
+		"toolPermission":          "request-review",
+		"allowNonWorkspaceAccess": false,
+		"disableSlashCommands":    true,
+		"permissions": map[string]any{
+			"allow": []string{"read_file(" + stagedDir + ")"},
+			"deny":  []string{"command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)", "mcp(*)"},
+		},
+	})
+	return string(raw)
 }
 
 // claudeImageInput is one stream-json user message carrying the images and the prompt.

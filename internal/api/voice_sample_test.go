@@ -49,6 +49,7 @@ func TestSpeakingCharactersSendTheirVoiceSample(t *testing.T) {
 	doc := map[string]any{}
 	_ = json.Unmarshal(scene.SceneJSON, &doc)
 	doc["spoken_lines"] = []SpokenLine{{ID: "hello", CharacterID: chen, Text: "The city never sleeps", Language: "English", Visible: true}}
+	doc["production"] = productionSettings{AudioMode: "native", Strategy: "auto", VideoInput: inputReferences}
 	scene.SceneJSON = voiceJSON(doc)
 	if e := s.database.UpdateScene(scene); e != nil {
 		t.Fatal(e)
@@ -87,7 +88,7 @@ func TestSpeakingCharactersSendTheirVoiceSample(t *testing.T) {
 	if w := call(t, s, "POST", "/voice/samples/"+visitor, ""); w.Code != 400 || !strings.Contains(w.Body.String(), "save a voice") {
 		t.Fatal("a sample was made with no saved voice", w.Code, w.Body.String())
 	}
-	if _, e := s.database.SaveVoiceDocument(project, "profile", visitor, 0, voiceJSON(VoiceProfile{CharacterID: visitor, Provider: "fish", Model: "s1", VoiceID: "visitor1", Approved: true})); e != nil {
+	if _, e := s.database.SaveVoiceDocument(project, "profile", visitor, 0, voiceJSON(voiceProfile{CharacterID: visitor, Provider: "fish", Model: "s1", VoiceID: "visitor1", Approved: true})); e != nil {
 		t.Fatal(e)
 	}
 	if w := call(t, s, "POST", "/voice/samples/"+visitor, ""); w.Code != 200 || !strings.Contains(spoken, "The Visitor") {

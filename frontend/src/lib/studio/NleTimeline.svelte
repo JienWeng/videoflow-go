@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { mediaUrl } from '$lib/api';
+  import { thumbUrl } from '$lib/api';
   import type { CompositionManifest, CompositionSource } from '$lib/composition/types';
   type Track = 'clips' | 'audio' | 'captions';
   /** A block on any track: a clip, or a caption with its length worked out. */
@@ -13,7 +13,8 @@
     onselect,
     onmove,
     ontrim,
-    ondrop
+    ondrop,
+    onreplace
   }: {
     draft: CompositionManifest;
     assets: CompositionSource[];
@@ -24,6 +25,7 @@
     onmove: (track: Track, id: string, start: number) => void;
     ontrim: (track: Track, id: string, edge: 'start' | 'end', value: number) => void;
     ondrop: (assetId: string, track: Track, start: number) => void;
+    onreplace?: (clipId: string, assetId: string) => void;
   } = $props();
 
   const TRACKS: { key: Track; label: string; hint: string }[] = [
@@ -34,6 +36,7 @@
   let scroller: HTMLDivElement | undefined = $state();
   let dragging = $state<{ id: string; dx: number; edge?: 'start' | 'end' } | null>(null);
   let dropTrack = $state<Track | ''>('');
+  let dropClipId = $state('');
 
   const length = $derived(Math.max(draft.duration, 10) + 5);
   const width = $derived(length * zoom);
@@ -146,10 +149,34 @@
   }
   function drop(e: DragEvent, track: Track) {
     dropTrack = '';
+    dropClipId = '';
     const id = e.dataTransfer?.getData('application/x-videoflow-asset');
     if (!id) return;
     e.preventDefault();
     ondrop(id, track, Math.round(timeAt(e.clientX) * draft.fps) / draft.fps);
+  }
+  function clipOver(e: DragEvent, track: Track, clipId: string) {
+    if (track !== 'clips' || !onreplace) return;
+    const kind =
+      [...(e.dataTransfer?.types ?? [])]
+        .find(t => t.startsWith('application/x-videoflow-kind-'))
+        ?.slice('application/x-videoflow-kind-'.length) ?? '';
+    if (kind !== 'image' && kind !== 'video') return;
+    e.preventDefault();
+    e.stopPropagation();
+    dropClipId = clipId;
+    dropTrack = '';
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  }
+  function clipDrop(e: DragEvent, track: Track, clipId: string) {
+    if (track !== 'clips' || !onreplace) return;
+    const id = e.dataTransfer?.getData('application/x-videoflow-asset');
+    dropClipId = '';
+    dropTrack = '';
+    if (!id) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onreplace(clipId, id);
   }
   // Keep the playhead visible during playback.
   $effect(() => {
@@ -203,9 +230,13 @@
             {#if !items(t.key).length}<span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground/70">{t.hint}</span>{/if}
             {#each items(t.key) as item (item.id)}
               {@const src = t.key === 'clips' ? asset(item.asset_id) : null}
+              {@const thumb = src ? thumbUrl(src.thumbnail_url || src.url, 160) : null}
               <div
                 role="listitem"
-                class="absolute top-1.5 bottom-1.5 overflow-hidden rounded-md border text-left shadow-sm {selected === item.id ? 'border-primary ring-2 ring-primary/60' : 'border-border'} {t.key === 'clips' ? 'bg-sky-500/25' : t.key === 'audio' ? 'bg-emerald-500/25' : 'bg-amber-500/25'}"
+                ondragover={e => clipOver(e, t.key, item.id)}
+                ondragleave={() => { if (dropClipId === item.id) dropClipId = ''; }}
+                ondrop={e => clipDrop(e, t.key, item.id)}
+                class="absolute top-1.5 bottom-1.5 overflow-hidden rounded-md border text-left shadow-sm {dropClipId === item.id ? 'border-primary ring-2 ring-primary' : selected === item.id ? 'border-primary ring-2 ring-primary/60' : 'border-border'} {t.key === 'clips' ? 'bg-sky-500/25' : t.key === 'audio' ? 'bg-emerald-500/25' : 'bg-amber-500/25'}"
                 style={geometry(item)}>
                 <button
                   type="button"
@@ -215,12 +246,13 @@
                   onpointerdown={e => grab(e, t.key, item)}
                   onkeydown={e => key(e, t.key, item)}
                   onclick={() => onselect(item.id, t.key)}>
-                  {#if src?.media_kind === 'image'}<img
-                    src={mediaUrl(src.url) ?? ''}
+                  {#if thumb}<img
+                    src={thumb}
                     alt=""
                     class="h-8 w-8 shrink-0 rounded object-cover"
+                    loading="lazy"
                     draggable="false" />{/if}
-                  <span class="truncate">{label(t.key, item)}</span>
+                  <span class="truncate">{dropClipId === item.id ? 'Drop to replace' : label(t.key, item)}</span>
                 </button>
                 <span
                   class="absolute inset-y-0 left-0 w-2 cursor-ew-resize bg-foreground/0 hover:bg-foreground/30"

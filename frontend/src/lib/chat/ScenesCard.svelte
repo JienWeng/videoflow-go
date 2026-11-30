@@ -8,7 +8,19 @@
   import type { CostEstimate } from '$lib/api-types';
 
   type Line = { scene_id: string; title: string; seconds: number; amount: number; note?: string };
-  let { scenes, onstart }: { scenes: { id: string; title: string; duration?: number }[]; onstart: () => void } = $props();
+  let {
+    scenes,
+    needsStoryboards = false,
+    missingStoryboards = [],
+    onMakePhotos,
+    onstart
+  }: {
+    scenes: { id: string; title: string; duration?: number }[];
+    needsStoryboards?: boolean;
+    missingStoryboards?: string[];
+    onMakePhotos?: () => void;
+    onstart: () => void;
+  } = $props();
   let lines = $state<Line[]>([]), total = $state<number | null>(null), seconds = $state(0), known = $state(true), failed = $state(false);
   const usd = (v: number) => '$' + v.toFixed(2);
   onMount(async () => {
@@ -33,8 +45,16 @@
     {:else if seconds === 0}Every scene here already has its video, so this costs nothing more.
     {:else}{known ? 'About ' + usd(total) : 'At least ' + usd(total)} for {seconds} seconds of new video.{/if}
   </p>
+  {#if needsStoryboards}
+    <p class="text-xs text-amber-700 dark:text-amber-300">
+      Make &amp; review scene photos first before spending video credits{missingStoryboards.length ? `: ${missingStoryboards.join(', ')}` : '.'}
+    </p>
+  {/if}
   <div class="flex flex-wrap items-center gap-2">
-    <Button size="sm" class="rounded-full px-4" onclick={onstart}><Clapperboard class="size-4" />Make these videos</Button>
-    <span class="text-xs text-muted-foreground">The scenes are made side by side. Uses video credits.</span>
+    {#if needsStoryboards && onMakePhotos}
+      <Button size="sm" class="rounded-full px-4" onclick={onMakePhotos}>Make scene photos first</Button>
+    {/if}
+    <Button size="sm" variant={needsStoryboards ? 'outline' : 'default'} class="rounded-full px-4" disabled={needsStoryboards} onclick={onstart}><Clapperboard class="size-4" />Make these videos</Button>
+    <span class="text-xs text-muted-foreground">{needsStoryboards ? 'Picture credits only for scene photos; video rendering unlocks once each scene image is ready.' : 'The scenes are made side by side. Uses video credits.'}</span>
   </div>
 </div>

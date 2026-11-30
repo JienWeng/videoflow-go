@@ -134,7 +134,7 @@
 </script>
 
 <svelte:head><title>{character?.name??'Character'} · VideoFlow</title></svelte:head>
-<main class="mx-auto w-full max-w-7xl px-4 py-6 sm:px-8 sm:py-8">
+<div class="mx-auto w-full max-w-7xl px-4 py-6 sm:px-8 sm:py-8">
   <a
     href={returnScene ? `/?view=story&scene_id=${encodeURIComponent(returnScene)}&focus=look` : "/library?tab=characters"}
     class="mb-6 inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"><ArrowLeft
@@ -229,4 +229,4 @@
       </div>
     </div>
   {/if}
-</main>
+</div>

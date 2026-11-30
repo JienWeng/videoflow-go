@@ -227,19 +227,6 @@ type clipCue struct {
 	SpokenFull float64
 }
 
-// scriptCuesForClip maps a rendered clip's script lines onto the edit timeline.
-func (s *Server) scriptCuesForClip(ctx context.Context, project string, clip composition.Clip) ([]composition.Cue, error) {
-	placed, err := s.clipCues(ctx, project, clip)
-	if err != nil {
-		return nil, err
-	}
-	cues := make([]composition.Cue, len(placed))
-	for i, p := range placed {
-		cues[i] = p.Cue
-	}
-	return cues, nil
-}
-
 // clipCues maps a rendered clip's script lines onto the edit timeline.
 func (s *Server) clipCues(ctx context.Context, project string, clip composition.Clip) ([]clipCue, error) {
 	if !strings.HasPrefix(clip.AssetID, "output-") {
@@ -262,7 +249,7 @@ func (s *Server) clipCues(ctx context.Context, project string, clip composition.
 		if end-start < 0.3 {
 			continue // Trimmed away in this edit.
 		}
-		c := clipCue{Cue: composition.Cue{ID: "script-" + compositionHash([]byte(clip.ID + ":" + l.ID))[:24], UtteranceID: l.ID, CharacterID: l.CharacterID, Language: l.Language, Start: round3(start), End: round3(end), Text: l.Text, Timing: l.Timing, Scripted: l.Scripted}, SpokenStart: -1, SpokenEnd: -1, Native: nativeSound(plan.Job), ClipStart: round3(from), ClipEnd: round3(to)}
+		c := clipCue{Cue: composition.Cue{ID: "script-" + voiceHash([]byte(clip.ID + ":" + l.ID))[:24], UtteranceID: l.ID, CharacterID: l.CharacterID, Language: l.Language, Start: round3(start), End: round3(end), Text: l.Text, Timing: l.Timing, Scripted: l.Scripted}, SpokenStart: -1, SpokenEnd: -1, Native: nativeSound(plan.Job), ClipStart: round3(from), ClipEnd: round3(to)}
 		if c.Cue.Timing == "" {
 			c.Cue.Timing = timingEstimated
 		}

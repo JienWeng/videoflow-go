@@ -2,7 +2,6 @@ package api
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -39,7 +38,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		Name        string `json:"name"`
 		Description string `json:"description"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(w, r, &body, 0); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -69,7 +68,7 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		Name        *string `json:"name"`
 		Description *string `json:"description"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(w, r, &body, 0); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -153,8 +152,7 @@ func (s *Server) handleExportProject(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleImportProject(w http.ResponseWriter, r *http.Request) {
 	var bundle models.ProjectBundle
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
-	if err := json.NewDecoder(r.Body).Decode(&bundle); err != nil {
+	if err := decodeJSON(w, r, &bundle, 16<<20); err != nil {
 		http.Error(w, "Choose a VideoFlow project JSON export (ZIP files are not supported)", http.StatusBadRequest)
 		return
 	}

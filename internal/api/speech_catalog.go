@@ -216,26 +216,45 @@ func (s *Server) handleSpeechVoices(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) handleVoicePreferences(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
-		writeJSON(w, 200, map[string]string{"primary_provider": s.primaryVoiceProvider()})
+		writeJSON(w, 200, map[string]any{
+			"primary_provider": s.primaryVoiceProvider(),
+			"auto_lock":        s.voiceAutoLock(),
+		})
 		return
 	}
 	var body struct {
-		Primary string `json:"primary_provider"`
+		Primary  string `json:"primary_provider"`
+		AutoLock *bool  `json:"auto_lock"`
 	}
 	if !voiceDecode(w, r, &body) {
 		return
 	}
-	if !speechProvider(body.Primary) {
-		http.Error(w, "choose an available speech provider", 400)
+	if body.Primary == "" && body.AutoLock == nil {
+		http.Error(w, "choose an available speech provider or auto_lock setting", 400)
 		return
 	}
-	if _, _, _, err := s.routes().Credentials(body.Primary); err != nil {
-		http.Error(w, err.Error(), 400)
-		return
+	if body.Primary != "" {
+		if !speechProvider(body.Primary) {
+			http.Error(w, "choose an available speech provider", 400)
+			return
+		}
+		if _, _, _, err := s.routes().Credentials(body.Primary); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		if err := s.database.SetAppSetting("voice_primary_provider", string(voiceJSON(body.Primary))); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
 	}
-	if err := s.database.SetAppSetting("voice_primary_provider", string(voiceJSON(body.Primary))); err != nil {
-		http.Error(w, err.Error(), 500)
-		return
+	if body.AutoLock != nil {
+		if err := s.setVoiceAutoLock(*body.AutoLock); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
 	}
-	writeJSON(w, 200, body)
+	writeJSON(w, 200, map[string]any{
+		"primary_provider": s.primaryVoiceProvider(),
+		"auto_lock":        s.voiceAutoLock(),
+	})
 }

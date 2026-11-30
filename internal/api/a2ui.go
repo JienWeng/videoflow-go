@@ -105,7 +105,7 @@ type a2uiRequest struct {
 
 func (s *Server) handleA2UI(w http.ResponseWriter, r *http.Request) {
 	var body a2uiRequest
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(w, r, &body, 0); err != nil {
 		http.Error(w, "a chat message or an A2UI action is required", http.StatusBadRequest)
 		return
 	}

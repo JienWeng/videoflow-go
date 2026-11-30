@@ -54,7 +54,7 @@ func TestOneMusicBedRunsUnderTheWholeFilmAndDucksUnderSpeech(t *testing.T) {
 				t.Fatalf("at %.2fs two pieces play different moments of the music: %v", t0, media)
 			}
 		}
-		if t0 > FilmFadeIn && t0 < m.Duration-FilmFadeOut && gain < DuckLevel-0.001 && len(media) < 2 {
+		if t0 > filmFadeIn && t0 < m.Duration-filmFadeOut && gain < DuckLevel-0.001 && len(media) < 2 {
 			t.Fatalf("the music drops out at %.2fs (gain %.3f)", t0, gain)
 		}
 		if len(media) == 0 && t0 > 0.001 {
@@ -82,7 +82,7 @@ func TestOneMusicBedRunsUnderTheWholeFilmAndDucksUnderSpeech(t *testing.T) {
 		t.Errorf("the music pumps between two close lines: %.3f", gain)
 	}
 	// Cuts between clips with their own sound get short fades on both sides.
-	if m.Clips[0].FadeOut != CutFade || m.Clips[1].FadeIn != CutFade || m.Clips[1].FadeOut != CutFade || m.Clips[2].FadeIn != CutFade || m.Clips[0].FadeIn != 0 || m.Clips[2].FadeOut != 0 {
+	if m.Clips[0].FadeOut != cutFade || m.Clips[1].FadeIn != cutFade || m.Clips[1].FadeOut != cutFade || m.Clips[2].FadeIn != cutFade || m.Clips[0].FadeIn != 0 || m.Clips[2].FadeOut != 0 {
 		t.Errorf("cut fades %+v", m.Clips)
 	}
 
@@ -126,7 +126,7 @@ func TestBedWithoutSpeechAndShortTracks(t *testing.T) {
 		t.Fatalf("%v %+v", err, report)
 	}
 	bed := m.Audio[0]
-	if bed.FadeIn != FilmFadeIn || bed.FadeOut != FilmFadeOut || *bed.Volume != BedLevel || bed.Duration != 24 {
+	if bed.FadeIn != filmFadeIn || bed.FadeOut != filmFadeOut || *bed.Volume != BedLevel || bed.Duration != 24 {
 		t.Errorf("bed %+v", bed)
 	}
 	if _, _, err = Score(filmOfThreeClips(), &Bed{AssetID: "music", Seconds: 2}, nil); err == nil {

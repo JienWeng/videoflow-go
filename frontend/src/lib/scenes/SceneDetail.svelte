@@ -5,14 +5,15 @@
     productionNewVersion = $state(false),
     productionQuote = $state({ calls: 0, seconds: 0, storyboards: 0 });
   import { page } from '$app/state';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import SceneStyle from './SceneStyle.svelte';
   import SceneReferences from './SceneReferences.svelte';
   import SceneSpokenScript from './SceneSpokenScript.svelte';
-  import { sceneStages } from './stages.mjs';
-  import type { SceneRenderRequest, SceneStep } from './types';
-  import type { Asset, AssetPlan, Character, SceneProgress, SceneReferenceState, Scene, Shot, StyleGuide } from '$lib/api-types';
-  import { mediaUrl } from '$lib/api';
+  import VideoPreview from '$lib/components/VideoPreview.svelte';
+  import { sceneStages } from './stages';
+  import type { SceneRenderRequest, SceneStep, StoryboardTweakOptions } from './types';
+  import type { Asset, AssetPlan, Character, RenderOutput, SceneProgress, SceneReferenceState, Scene, Shot, StyleGuide } from '$lib/api-types';
+  import { mediaUrl, thumbUrl } from '$lib/api';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
   import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '$lib/components/ui/table';
@@ -33,7 +34,8 @@
     Film,
     Plus,
     ChevronUp,
-    ChevronDown
+    ChevronDown,
+    Upload
   } from '@lucide/svelte';
 
   // The full detail of the selected scene. The parent owns all state + handlers
@@ -49,6 +51,7 @@
     shotDirty = (_sh: Shot) => false,
     storyboard = null,
     preview = null,
+    videoOutput = null,
     shots = [],
     // bindable per-scene state maps
     castSelection = $bindable(),
@@ -75,6 +78,9 @@
     onGenerateAssets,
     onGenerateSelectedAssets,
     onGenerateStoryboard,
+    onTweakStoryboard,
+    onSelectStoryboard,
+    onUploadStoryboard,
     onRenderScene,
     progress = null,
     onDelete,
@@ -91,6 +97,7 @@
     shotDirty?: (shot: Shot) => boolean;
     storyboard?: Asset | null;
     preview?: Asset | null;
+    videoOutput?: RenderOutput | null;
     shots?: Shot[];
     castSelection: Record<string, string[]>;
     sceneRefine: Record<string, string>;
@@ -115,6 +122,9 @@
     onGenerateAssets: (s: Scene) => void;
     onGenerateSelectedAssets: (s: Scene) => void;
     onGenerateStoryboard: (s: Scene) => void;
+    onTweakStoryboard?: (s: Scene, opts: StoryboardTweakOptions) => Promise<void> | void;
+    onSelectStoryboard?: (s: Scene, assetId: string) => Promise<void> | void;
+    onUploadStoryboard?: (s: Scene, file: File) => Promise<void> | void;
     onRenderScene: (request: SceneRenderRequest) => void;
     progress?: SceneProgress | null;
     onDelete: (s: Scene) => void;
@@ -124,6 +134,17 @@
 
   // Stage disclosure follows saved work; generation controls live inside each stage.
   let referenceInfo = $state<SceneReferenceState | null>(null);
+  let tweakInstr = $state<Record<string, string>>({});
+  let uploadInput = $state<HTMLInputElement>();
+  let heroTweakOpen = $state(false);
+  let photoDragOver = $state(false);
+  function handlePhotoDrop(e: DragEvent) {
+    photoDragOver = false;
+    const file = e.dataTransfer?.files?.[0];
+    if (!file || !file.type.startsWith('image/') || opBusy[`sb-${s.id}`] || !onUploadStoryboard) return;
+    e.preventDefault();
+    void onUploadStoryboard(s, file);
+  }
   // The scene's clips use its connected pictures: it has, and needs, no storyboard.
   const usesReferences = $derived(!!progress?.reference_mode);
   let references: SceneReferences | undefined;
@@ -131,6 +152,15 @@
   const currentStoryboard = $derived(
     referenceInfo?.storyboards?.find(a => a.id === referenceInfo?.active_storyboard_id) ?? storyboard
   );
+  let lastStoryboardId = untrack(() => storyboard?.id);
+  $effect(() => {
+    const id = storyboard?.id;
+    const sid = s.id;
+    if (id !== lastStoryboardId) {
+      lastStoryboardId = id;
+      if (sid && references) untrack(() => void references?.reload());
+    }
+  });
   let showAll = $state(false);
   let opened = $state<Record<string, boolean>>({});
   const sections = $derived(
@@ -196,27 +226,81 @@
 </script>
 
 <div class="p-4 sm:p-5" bind:this={scenePanel}>
+  <input
+    bind:this={uploadInput}
+    type="file"
+    accept="image/png,image/jpeg,image/webp"
+    class="hidden"
+    onchange={e => {
+      const inputEl = e.currentTarget as HTMLInputElement;
+      const file = inputEl.files?.[0];
+      inputEl.value = '';
+      if (file) void onUploadStoryboard?.(s, file);
+    }}
+  />
   <!-- Status and identity stay visible; each stage owns its actions. -->
   <div class="flex flex-wrap items-start gap-4">
-    {#if storyboard}
-      <button type="button"
-        class="group relative size-16 shrink-0 overflow-hidden rounded-lg border border-border focus:outline-none focus:ring-2 focus:ring-ring"
-        title="View storyboard" onclick={() => onLightbox(currentStoryboard)}>
-        <img class="size-full object-cover transition-transform group-hover:scale-105"
-          src={mediaUrl(currentStoryboard?.file_path)} alt="Storyboard" loading="lazy" />
-        <span class="absolute inset-0 flex items-center justify-center bg-black/0 group-hover:bg-black/40 transition-colors">
-          <Maximize2 class="size-4 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
-        </span>
-      </button>
+    {#if storyboard || !usesReferences}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="w-44 shrink-0 space-y-1.5"
+        ondragover={e => {
+          if (e.dataTransfer?.types?.includes('Files') && onUploadStoryboard) {
+            e.preventDefault();
+            photoDragOver = true;
+          }
+        }}
+        ondragleave={() => (photoDragOver = false)}
+        ondrop={handlePhotoDrop}
+      >
+        {#if currentStoryboard}
+          <button type="button"
+            class="group relative block aspect-video w-full overflow-hidden rounded-lg border transition-colors focus:outline-none focus:ring-2 focus:ring-ring {photoDragOver ? 'border-primary ring-2 ring-primary' : 'border-border'}"
+            title="View opening scene image" onclick={() => onLightbox(currentStoryboard)}>
+            <img class="size-full object-cover transition-transform group-hover:scale-105"
+              src={thumbUrl(currentStoryboard?.file_path, 480) ?? mediaUrl(currentStoryboard?.file_path)} alt="Storyboard" loading="lazy" />
+            <span class="absolute inset-0 flex items-center justify-center bg-black/0 group-hover:bg-black/40 transition-colors">
+              <Maximize2 class="size-4 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+            </span>
+          </button>
+        {:else}
+          <div class="flex aspect-video w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed p-2 text-center text-[11px] text-muted-foreground {photoDragOver ? 'border-primary bg-primary/10' : 'border-border bg-muted/20'}">
+            <Film class="size-4 opacity-60" />
+            <span>Drop or upload image</span>
+          </div>
+        {/if}
+        <div class="flex flex-wrap gap-1">
+          {#if currentStoryboard && onTweakStoryboard}
+            <Button size="sm" variant="outline" class="h-7 flex-1 px-2 text-[11px]"
+              disabled={opBusy[`sb-${s.id}`]}
+              onclick={() => (heroTweakOpen = !heroTweakOpen)}>
+              <Sparkles class="mr-1 size-3" />Tweak
+            </Button>
+          {:else}
+            <Button size="sm" variant="outline" class="h-7 flex-1 px-2 text-[11px]"
+              disabled={referenceInfo?.references_ready===false || opBusy[`sb-${s.id}`] || !(shots?.length)}
+              onclick={() => onGenerateStoryboard(s)}>
+              <Images class="mr-1 size-3" />Make photo
+            </Button>
+          {/if}
+          {#if onUploadStoryboard}
+            <Button size="sm" variant="ghost" class="h-7 px-2 text-[11px]" title="Upload replacement scene image"
+              disabled={opBusy[`sb-${s.id}`]}
+              onclick={() => uploadInput?.click()}>
+              <Upload class="size-3" />
+            </Button>
+          {/if}
+        </div>
+      </div>
     {:else if preview}
       <img
-        class="size-16 shrink-0 rounded-lg border border-border object-cover"
-        src={mediaUrl(preview.file_path)}
+        class="size-20 shrink-0 rounded-lg border border-border object-cover {preview.type === 'character_reference' ? 'object-top' : 'object-center'}"
+        src={thumbUrl(preview.file_path, 240) ?? mediaUrl(preview.file_path)}
         alt=""
         title={`Connected picture: ${preview.name ?? ''}`}
         loading="lazy" />
     {:else}
-      <div class="flex size-16 shrink-0 items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 text-muted-foreground/50">
+      <div class="flex size-20 shrink-0 items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 text-muted-foreground/50">
         <Film class="size-5" />
       </div>
     {/if}
@@ -228,6 +312,10 @@
         {#if sceneDirty}
           <Badge variant="outline" class="shrink-0 border-amber-500/50 text-amber-800 dark:text-amber-300">Unsaved</Badge>
         {/if}
+        <Button variant="ghost" size="icon" class="ml-auto size-8 text-muted-foreground hover:text-destructive"
+          title="Delete scene" disabled={busy[`delete-${s.id}`]} onclick={() => onDelete(s)}>
+          <Trash2 class="size-4" />
+        </Button>
       </div>
 
       {#if progress}
@@ -253,6 +341,10 @@
                   })
                 )}>{progress.next.label}</Button>
             {:else}<Button size="sm" onclick={() => openStage(STAGE_FOR[progress.next.action] ?? nextStage.key)}>{progress.next.label}</Button>{/if}
+            {#if videoOutput}<Button
+              size="sm"
+              variant="outline"
+              href={`/?view=edit&source=${encodeURIComponent('output-' + videoOutput.id)}&panel=voice`}>Fix voice</Button>{/if}
             {#if progress.stage === 'needs_attention' && progress.next.action !== 'ask_assistant'}<Button
               size="sm"
               variant="ghost"
@@ -269,18 +361,45 @@
       {/if}
     </div>
 
-    <div class="flex shrink-0 items-center gap-2">
-      <Button variant="ghost" size="icon" class="size-8 text-muted-foreground hover:text-destructive"
-        title="Delete scene" disabled={busy[`delete-${s.id}`]} onclick={() => onDelete(s)}>
-        <Trash2 class="size-4" />
-      </Button>
-    </div>
+    {#if videoOutput}
+      <div class="shrink-0">
+        <VideoPreview
+          path={videoOutput.captioned_path || videoOutput.video_path}
+          poster={videoOutput.thumbnail_path || videoOutput.video_path}
+          title={`Play ${s.title}`}
+        />
+      </div>
+    {/if}
   </div>
+  {#if heroTweakOpen && currentStoryboard && onTweakStoryboard}
+    <form
+      class="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/20 p-2.5"
+      onsubmit={async e => {
+        e.preventDefault();
+        const instruction = (tweakInstr[s.id] ?? '').trim();
+        if (!instruction || opBusy[`sb-${s.id}`]) return;
+        tweakInstr[s.id] = '';
+        heroTweakOpen = false;
+        await onTweakStoryboard?.(s, { instruction, edit_current: true, source_asset_id: currentStoryboard.id });
+      }}
+    >
+      <input
+        bind:value={tweakInstr[s.id]}
+        disabled={opBusy[`sb-${s.id}`]}
+        placeholder="Describe what to change on this scene image (keeps framing & style)…"
+        class="min-w-[220px] flex-1 rounded-md border border-input bg-background px-2.5 py-1.5 text-sm"
+      />
+      <Button size="sm" type="submit" disabled={opBusy[`sb-${s.id}`] || !(tweakInstr[s.id] ?? '').trim()}>
+        <Sparkles class="mr-1 size-3" />{opBusy[`sb-${s.id}`] ? 'Tweaking…' : 'Apply tweak'}
+      </Button>
+      <Button size="sm" type="button" variant="ghost" onclick={() => (heroTweakOpen = false)}>Cancel</Button>
+    </form>
+  {/if}
 
   <SceneStyle scene={s} projectStyle={style} disabled={sceneDirty}
     cast={characters.filter((character: {id: string}) => (s.character_ids_json ?? []).includes(character.id))}
     onchanged={refreshSceneLook} onstoryboard={() => openStage('storyboard')}/>
-  <SceneReferences bind:this={references} sceneId={s.id} {characters} onchanged={onReferencesChanged} onstate={value=>referenceInfo=value}/>
+  <SceneReferences bind:this={references} sceneId={s.id} scriptId={s.script_id} {characters} onchanged={onReferencesChanged} onstate={value=>referenceInfo=value}/>
   <SceneSpokenScript sceneId={s.id} version={s.updated_at} {characters} onchanged={onReferencesChanged}/>
 
   <div class="mt-5 space-y-3">
@@ -492,7 +611,7 @@
       ontoggle={event=>remember('assets',event)}
       data-stage="assets">
       <summary class="min-h-11 cursor-pointer py-3 text-sm font-semibold">{section('assets').label}</summary><div class="pb-4">
-      <div class="text-xs text-muted-foreground mb-1">Generate assets (props) for this scene:</div>
+      <div class="text-xs text-muted-foreground mb-1">Generate backgrounds &amp; props for this scene:</div>
       <div class="flex flex-wrap gap-2 items-center">
         <input
           bind:value={assetInstr[s.id]}
@@ -561,7 +680,7 @@
             <div class="w-[120px]">
               {#if mediaUrl(a.file_path)}
                 <img class="w-full aspect-square object-cover rounded-md border border-border"
-                  src={mediaUrl(a.file_path)} alt={a.name} loading="lazy" />
+                  src={thumbUrl(a.file_path, 240) ?? mediaUrl(a.file_path)} alt={a.name} loading="lazy" />
               {/if}
               <div class="text-xs text-muted-foreground truncate mt-0.5" title={a.name}>{a.name}</div>
             </div>
@@ -576,28 +695,122 @@
       open={isOpen('storyboard')}
       ontoggle={event=>remember('storyboard',event)}
       data-stage="storyboard">
-      <summary class="min-h-11 cursor-pointer py-3 text-sm font-semibold">{section('storyboard').label}</summary><div class="pb-4">
-      <div class="flex flex-wrap items-center gap-2 mb-2">
-        <Button variant="outline" size="sm"
-          disabled={referenceInfo?.references_ready===false||opBusy[`sb-${s.id}`] || !(shots?.length)}
-          onclick={() => onGenerateStoryboard(s)}>
-          <Images class="size-3 mr-1" />{opBusy[`sb-${s.id}`] ? 'Generating…' : storyboard?'Regenerate storyboard':'Generate storyboard'}
-        </Button>
-      </div>
-      {#if storyboard}
+      <summary class="min-h-11 cursor-pointer py-3 text-sm font-semibold">{section('storyboard').label}</summary><div class="space-y-3 pb-4">
+      {#if currentStoryboard}
+        {@const isTweaked = !!currentStoryboard.metadata_json?.user_tweaked}
+        {@const isUploaded = !!currentStoryboard.metadata_json?.uploaded}
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          {#if referenceInfo?.storyboard_ready}
+            <Badge variant="secondary" class="gap-1"><Check class="size-3" />Ready for video</Badge>
+          {:else}
+            <Badge variant="outline" class="border-amber-500/50 text-amber-800 dark:text-amber-300">Outdated — refresh or tweak</Badge>
+          {/if}
+          {#if isUploaded}
+            <Badge variant="outline">Uploaded</Badge>
+          {:else if isTweaked}
+            <Badge variant="outline">Tweaked</Badge>
+          {/if}
+        </div>
         <button type="button"
           class="group relative block max-w-[420px] w-full overflow-hidden rounded-lg border border-border focus:outline-none focus:ring-2 focus:ring-ring"
           title="Click to enlarge" onclick={() => onLightbox(currentStoryboard)}>
-          <img class="w-full transition-transform group-hover:scale-[1.02]" src={mediaUrl(currentStoryboard?.file_path)} alt="Storyboard" loading="lazy" />
+          <img class="w-full transition-transform group-hover:scale-[1.02]" src={thumbUrl(currentStoryboard?.file_path, 640) ?? mediaUrl(currentStoryboard?.file_path)} alt="Storyboard" loading="lazy" />
           <span
             class="absolute right-2 top-2 flex items-center gap-1 rounded-md bg-black/60 px-2 py-1 text-xs text-white opacity-0 group-hover:opacity-100 transition-opacity">
             <Maximize2 class="size-3" />Enlarge
           </span>
         </button>
+        {#if currentStoryboard.metadata_json?.tweak_instruction}
+          <p class="text-xs text-muted-foreground">Last tweak: {currentStoryboard.metadata_json.tweak_instruction}</p>
+        {/if}
+        <div class="space-y-2 max-w-[540px]">
+          <label class="block text-xs font-medium" for="tweak-sb-{s.id}">Tweak scene image (uses 1 picture call, keeps framing &amp; style)</label>
+          <div class="flex flex-wrap gap-2">
+            <input
+              id="tweak-sb-{s.id}"
+              bind:value={tweakInstr[s.id]}
+              disabled={opBusy[`sb-${s.id}`]}
+              placeholder="e.g. warmer sunset lighting, closer camera, move cup to left…"
+              class="flex-1 min-w-[220px] rounded-md border border-input bg-background px-2.5 py-1.5 text-sm"
+            />
+            <Button
+              size="sm"
+              disabled={opBusy[`sb-${s.id}`] || !(tweakInstr[s.id] ?? '').trim()}
+              onclick={async () => {
+                const instruction = (tweakInstr[s.id] ?? '').trim();
+                if (!instruction) return;
+                tweakInstr[s.id] = '';
+                await onTweakStoryboard?.(s, { instruction, edit_current: true, source_asset_id: currentStoryboard.id });
+              }}>
+              <Sparkles class="size-3 mr-1" />{opBusy[`sb-${s.id}`] ? 'Working…' : 'Tweak scene image'}
+            </Button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm"
+              disabled={referenceInfo?.references_ready===false||opBusy[`sb-${s.id}`] || !(shots?.length)}
+              onclick={() => onGenerateStoryboard(s)}>
+              <Images class="size-3 mr-1" />{opBusy[`sb-${s.id}`] ? 'Generating…' : 'Regenerate fresh'}
+            </Button>
+            {#if onUploadStoryboard}
+              <Button variant="outline" size="sm" disabled={opBusy[`sb-${s.id}`]} onclick={() => uploadInput?.click()}>
+                <Upload class="size-3 mr-1" />Upload image
+              </Button>
+            {/if}
+          </div>
+        </div>
+        {#if (referenceInfo?.storyboards?.length ?? 0) > 1}
+          {@const versions = referenceInfo?.storyboards ?? []}
+          <div class="space-y-1.5">
+            <div class="text-xs font-medium text-muted-foreground">Versions ({versions.length} · switching is free)</div>
+            <div class="flex flex-wrap gap-2">
+              {#each versions as v (v.id)}
+                {@const isActive = v.id === currentStoryboard?.id}
+                {@const isRejected = v.metadata_json?.consistency_review === 'rejected'}
+                <button
+                  type="button"
+                  disabled={isActive || isRejected || opBusy[`sb-${s.id}`]}
+                  title={isRejected ? 'Rejected version' : isActive ? 'Active scene image' : 'Use this version for video (free)'}
+                  class="relative h-16 w-24 overflow-hidden rounded-md border text-left transition-all {isActive ? 'border-primary ring-2 ring-primary/40' : 'border-border hover:border-foreground/50'} {isRejected ? 'opacity-40 cursor-not-allowed' : ''}"
+                  onclick={() => void onSelectStoryboard?.(s, v.id)}>
+                  <img class="size-full object-cover" src={thumbUrl(v.file_path, 240) ?? mediaUrl(v.file_path)} alt={v.name} loading="lazy" />
+                  {#if isActive}
+                    <span class="absolute bottom-1 left-1 rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground">Active</span>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      {:else if !usesReferences}
+        <div class="flex flex-wrap items-center gap-2">
+          <input
+            bind:value={tweakInstr[s.id]}
+            disabled={opBusy[`sb-${s.id}`]}
+            placeholder="Optional visual note (e.g. wide golden-hour framing)…"
+            class="flex-1 min-w-[200px] max-w-[360px] rounded-md border border-input bg-background px-2.5 py-1.5 text-sm"
+          />
+          <Button variant="default" size="sm"
+            disabled={referenceInfo?.references_ready===false||opBusy[`sb-${s.id}`] || !(shots?.length)}
+            onclick={async () => {
+              const instruction = (tweakInstr[s.id] ?? '').trim();
+              if (instruction) {
+                tweakInstr[s.id] = '';
+                await onTweakStoryboard?.(s, { instruction, edit_current: false });
+              } else {
+                onGenerateStoryboard(s);
+              }
+            }}>
+            <Images class="size-3 mr-1" />{opBusy[`sb-${s.id}`] ? 'Generating…' : 'Generate scene image'}
+          </Button>
+          {#if onUploadStoryboard}
+            <Button variant="outline" size="sm" disabled={opBusy[`sb-${s.id}`]} onclick={() => uploadInput?.click()}>
+              <Upload class="size-3 mr-1" />Upload image
+            </Button>
+          {/if}
+        </div>
+        <p class="text-xs text-muted-foreground">Generate and review a scene opening image before rendering video so you can tweak framing cheaply without burning video credits.</p>
       {:else}
-        <p class="text-xs text-muted-foreground">{usesReferences
-            ? "Not needed: this scene's clips use its connected pictures. A storyboard is only used when Pictures is set to first frame under Video."
-            : 'Generate a storyboard after adding shots.'}</p>
+        <p class="text-xs text-muted-foreground">Not needed: this scene's clips use its connected pictures. A storyboard is only used when Pictures is set to first frame under Video.</p>
       {/if}
     </div></details>{/if}
     {#if section('render').visible}<details
@@ -606,6 +819,8 @@
       ontoggle={event=>remember('render',event)}
       data-stage="render"><summary class="min-h-11 cursor-pointer py-3 text-sm font-semibold">Video</summary><div class="space-y-3 pb-4"><ProductionControls
       scene={s.id}
+      storyboardKey={currentStoryboard?.id ?? ''}
+      onOpenStoryboard={() => openStage('storyboard')}
       bind:newVersion={productionNewVersion}
       onplan={(id,cost)=>{productionPlanId=id;productionQuote=cost}}
       onstate={state=>productionBlocked=state.blocking||state.loading}/><div class="flex flex-wrap gap-2"><Button
@@ -626,7 +841,7 @@
         };
         productionNewVersion = false;
         onRenderScene(request);
-      }}>{busy[`render-${s.id}`]?'Preparing…':productionQuote.storyboards>0?'Render video · updates storyboard':'Render video'}</Button><Button
+      }}>{busy[`render-${s.id}`]?'Preparing…':'Render video'}</Button><Button
       variant="outline"
       href={`/?view=edit&scene_id=${encodeURIComponent(s.id)}`}>Edit this scene's video</Button><Button
         variant="ghost" href="/render">All videos</Button><Button

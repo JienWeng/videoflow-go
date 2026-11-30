@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {creationProgress as progress,creationSteps,stepsForCreation} from './progress.mjs';
+import {creationProgress as progress,creationSteps,stepsForCreation} from './progress.ts';
 assert.equal(creationSteps.length,5);
 assert.equal(progress('running',[]).current,'story');
 assert.equal(progress('running',['story','scenes']).current,'shots');

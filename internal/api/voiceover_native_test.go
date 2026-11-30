@@ -193,6 +193,22 @@ func TestVoiceoverReplacesNativeVoicesAtTheHeardTimes(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &captions) != nil || len(captions.Captions) != 2 || captions.Captions[0].Timing != timingVoice || captions.Captions[0].Start != 10.6 {
 		t.Fatal(w.Body.String())
 	}
+	// Selective per-clip replacement: replace only c2, leaving c1 unmuted and unvoiced.
+	clip2 := composition.Clip{ID: "c2", AssetID: "output-" + out.ID, Start: 20, Duration: 8, OriginalDuration: 8, Speed: 1, HasAudio: true}
+	sel := ask(map[string]any{
+		"clips":            []any{clip, clip2},
+		"narrator":         narrator,
+		"mode":             "replace",
+		"replace_clip_ids": []string{"c2"},
+		"speed_up":         true,
+	})
+	if len(sel.Mute) != 1 || sel.Mute[0] != "c2" || sel.Kept != 2 || len(sel.Items) != 2 {
+		t.Fatalf("selective replace failed: %+v", sel)
+	}
+	if sel.Items[0].Start < 20 {
+		t.Fatalf("expected only c2 lines (start >= 20), got %+v", sel.Items)
+	}
+
 	if w = call(t, s, "POST", "/compositions/voiceover", `{"clips":[],"mode":"lower"}`); w.Code != 400 || !strings.Contains(w.Body.String(), "keep") {
 		t.Fatal("an unknown mode was accepted", w.Code)
 	}

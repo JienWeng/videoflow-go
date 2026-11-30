@@ -1,17 +1,17 @@
 package providers
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
 	"time"
+
+	"videoflow-go/internal/director"
 )
 
 type HTTPError struct {
@@ -31,9 +31,7 @@ func (e *HTTPError) Error() string {
 const OpenRouterURL = "https://openrouter.ai/api/v1"
 
 type OpenRouterClient struct {
-	apiKey     string
-	baseURL    string
-	httpClient *http.Client
+	http mediaHTTP
 }
 
 func NewOpenRouterClient(apiKey string) *OpenRouterClient {
@@ -43,7 +41,14 @@ func NewOpenRouterClientAt(apiKey, baseURL string) *OpenRouterClient {
 	if baseURL == "" {
 		baseURL = OpenRouterURL
 	}
-	return &OpenRouterClient{apiKey: apiKey, baseURL: strings.TrimRight(baseURL, "/"), httpClient: &http.Client{
+	h := newMediaHTTP(apiKey, baseURL, "OpenRouter", "Bearer ")
+	h.limit = 256 << 20
+	h.errorLimit = 2000
+	h.headers = map[string]string{
+		"HTTP-Referer": "http://localhost:5173",
+		"X-Title":      "VideoFlow Go",
+	}
+	h.client = &http.Client{
 		Timeout: 5 * time.Minute,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
@@ -57,49 +62,15 @@ func NewOpenRouterClientAt(apiKey, baseURL string) *OpenRouterClient {
 			}
 			return nil
 		},
-	}}
+	}
+	return &OpenRouterClient{http: h}
 }
 
 func (c *OpenRouterClient) request(ctx context.Context, method, path string, payload any) ([]byte, error) {
-	if c.apiKey == "" {
+	if c.http.key == "" {
 		return nil, fmt.Errorf("OpenRouter API key is not configured")
 	}
-	var body io.Reader
-	if payload != nil {
-		data, err := json.Marshal(payload)
-		if err != nil {
-			return nil, err
-		}
-		body = bytes.NewReader(data)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.apiKey)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("HTTP-Referer", "http://localhost:5173")
-	req.Header.Set("X-Title", "VideoFlow Go")
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("OpenRouter request: %s", strings.ReplaceAll(err.Error(), c.apiKey, "[redacted]"))
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, (256<<20)+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > 256<<20 {
-		return nil, fmt.Errorf("OpenRouter response exceeds 256 MB")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		message := strings.ReplaceAll(string(data), c.apiKey, "[redacted]")
-		if len(message) > 2000 {
-			message = message[:2000]
-		}
-		return nil, &HTTPError{Status: resp.StatusCode, Message: message}
-	}
-	return data, nil
+	return c.http.request(ctx, method, path, payload)
 }
 
 func (c *OpenRouterClient) CheckKey(ctx context.Context) error {
@@ -219,28 +190,12 @@ func (c *OpenRouterClient) chat(ctx context.Context, model, system string, conte
 	return res.Choices[0].Message.Content, nil
 }
 
-func (c *OpenRouterClient) ChatCompletion(ctx context.Context, model, system, user string) (string, error) {
-	return c.chat(ctx, model, system, user)
-}
-
 func (c *OpenRouterClient) StructuredJSON(ctx context.Context, model, system, user string, target any) error {
-	return c.StructuredVision(ctx, model, system, user, nil, target)
-}
-
-func (c *OpenRouterClient) StructuredVision(ctx context.Context, model, system, user string, images []string, target any) error {
-	template, _ := json.Marshal(exampleShape(reflect.TypeOf(target)))
+	template, _ := json.Marshal(director.Shape(reflect.TypeOf(target)))
 	system += "\nReturn only a JSON object matching this shape (replace zero values with the requested content): " + string(template) + ". Do not use markdown."
 	var last error
 	for attempt := 0; attempt < 2; attempt++ {
-		var content any = user
-		if len(images) > 0 {
-			parts := []map[string]any{{"type": "text", "text": user}}
-			for _, img := range images {
-				parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": img}})
-			}
-			content = parts
-		}
-		result, err := c.chat(ctx, model, system, content)
+		result, err := c.chat(ctx, model, system, user)
 		if err != nil {
 			return err
 		}
@@ -467,12 +422,27 @@ func (c *OpenRouterClient) GetVideo(ctx context.Context, jobID string) (string, 
 		return "", nil, err
 	}
 	if len(res.Error) > 0 && string(res.Error) != "null" && string(res.Error) != `""` {
-		return "failed", nil, fmt.Errorf("OpenRouter video error: %s", strings.ReplaceAll(string(res.Error), c.apiKey, "[redacted]"))
+		return "failed", nil, fmt.Errorf("OpenRouter video error: %s", redactSecret(string(res.Error), c.http.key))
 	}
 	if res.Status == "" {
 		return "", nil, fmt.Errorf("OpenRouter returned no video status")
 	}
-	return res.Status, res.URLs, nil
+	return normalizeOpenRouterStatus(res.Status), res.URLs, nil
+}
+
+func normalizeOpenRouterStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "pending", "queued", "waiting", "created", "starting", "throttled":
+		return "pending"
+	case "running", "processing", "generating", "in_progress":
+		return "running"
+	case "done", "succeeded", "success", "completed":
+		return "completed"
+	case "failed", "fail", "expired", "cancelled", "canceled", "nsfw", "timeout", "deleted":
+		return "failed"
+	default:
+		return status
+	}
 }
 
 func (c *OpenRouterClient) VideoContent(ctx context.Context, jobID string, index int) ([]byte, error) {
@@ -484,48 +454,6 @@ func (c *OpenRouterClient) VideoContent(ctx context.Context, jobID string, index
 		}
 	}
 	return data, err
-}
-
-// exampleShape gives slice element fields as well as object fields to prompt-only JSON models.
-func exampleShape(t reflect.Type) any {
-	if t == nil {
-		return nil
-	}
-	if t.Kind() == reflect.Pointer {
-		return exampleShape(t.Elem())
-	}
-	if t == reflect.TypeOf(json.RawMessage{}) {
-		return map[string]any{}
-	}
-	switch t.Kind() {
-	case reflect.Struct:
-		fields := map[string]any{}
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			if !f.IsExported() {
-				continue
-			}
-			name := strings.Split(f.Tag.Get("json"), ",")[0]
-			if name == "-" {
-				continue
-			}
-			if name == "" {
-				name = f.Name
-			}
-			fields[name] = exampleShape(f.Type)
-		}
-		return fields
-	case reflect.Slice, reflect.Array:
-		return []any{exampleShape(t.Elem())}
-	case reflect.Map:
-		return map[string]any{}
-	case reflect.String:
-		return ""
-	case reflect.Bool:
-		return false
-	default:
-		return 0
-	}
 }
 
 func (c *OpenRouterClient) ValidateImage(ctx context.Context, payload map[string]any) error {

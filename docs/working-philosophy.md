@@ -51,4 +51,4 @@ SQLite and media live locally. Configured services receive prompts and selected 
 
 A user on a fresh installation can configure a supported route, create an empty project, submit one short story, see truthful progress, retrieve a playable output, and export the work. Unsupported choices are rejected before paid generation. Refresh and failure recovery preserve the active operation. The same walkthrough is documented and repeatable.
 
-That definition is the next delivery target. Current source, test failures, and unavailable live checks do not justify marking it achieved. See the [prioritized backlog](audits/2026-09-27-implementation.md).
+That definition is the next delivery target. Current source and unavailable live checks do not justify marking it achieved. See `docs/PROVIDERS.md` and `docs/handbook/README.md` for current architecture and capabilities.

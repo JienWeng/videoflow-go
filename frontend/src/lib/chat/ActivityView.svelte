@@ -11,7 +11,7 @@
     import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
   import FileIcon from '@lucide/svelte/icons/file';
   import FolderIcon from '@lucide/svelte/icons/folder';
-  import { normalizeActivity, type ActivityEvent, type ActivityStatus, type ActivityFile } from './activity.mjs';
+  import { normalizeActivity, type ActivityEvent, type ActivityStatus, type ActivityFile } from './activity';
   let { events }: { events: unknown } = $props();
   const normalized = $derived(normalizeActivity(events));
   function traceStatus(status?: ActivityStatus) {

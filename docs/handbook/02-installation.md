@@ -2,23 +2,18 @@
 
 [Handbook](README.md) · Previous: [How it works](01-how-it-works.md) · Next: [Projects](04-projects.md)
 
-VideoFlow can run as a desktop app, in Docker, or from source. Pick one below.
+VideoFlow runs via Docker Compose (recommended) or directly from source. Pick one below.
 
 ## Choose how to run it
 
 | You want to | Use |
 |---|---|
-| Just make videos on your computer | The desktop app (below) |
-| Run it on a server or keep it running | Docker (below) |
-| Change the code | Run from source (below) |
+| Run the full stack with minimal setup | Docker (below) |
+| Develop or modify Go / Svelte code | Run from source (below) |
 
-VideoFlow is a Go backend and a SvelteKit frontend. It needs FFmpeg (with FFprobe) to prepare media; the desktop app and the Docker image include it. Text planning uses a locally signed-in Claude Code or Codex session; video and image services are connected in **Settings** with your own keys. See [Provider routing](../PROVIDERS.md).
+VideoFlow is a Go backend and a SvelteKit frontend. It uses FFmpeg (with FFprobe), Chromium, HyperFrames, and Codex / Claude Code CLIs, all pre-installed in the Docker image. Text planning uses a locally signed-in Claude Code or Codex session; video, image, voice, and listening services are connected in **Settings → AI connections** and **Settings → AI setup**. See [Provider routing](../PROVIDERS.md).
 
-## 1. The desktop app
-
-Download the latest release from the repository's Releases page, open it, and follow the [desktop quick start](../ELECTRON-START-HERE.txt). Nothing else needs installing.
-
-## 2. Docker
+## 1. Docker
 
 ```sh
 git clone https://github.com/JienWeng/videoflow-go.git
@@ -29,7 +24,7 @@ docker compose up -d --no-build
 
 Open [http://localhost:8080](http://localhost:8080). Your projects and files live in the `videoflow-data` volume, and agent sign-ins in `videoflow-agent-auth`, so they survive restarts and rebuilds. Optional keys can be set as environment variables in `compose.yml` (for example `FISH_API_KEY`, `ELEVENLABS_API_KEY`), or entered later in Settings.
 
-## 3. Run from source
+## 2. Run from source
 
 You need Go (the version in `go.mod`), Node 24, and FFmpeg with FFprobe on your `PATH`.
 
@@ -52,7 +47,7 @@ Open [http://localhost:5173](http://localhost:5173).
 
 ## Captions and fonts
 
-The first transcription downloads the chosen Whisper model; start with `tiny` or `base`. FFmpeg must include the `ass` filter (check with `ffmpeg -filters`). For Chinese captions, put `NotoSansCJKsc-Bold.otf` in `storage/fonts/`.
+Caption word timing uses the configured **Listening to audio** service (OpenAI `whisper-1` or Google Gemini `gemini-3.5-transcribe`). FFmpeg must include the `ass` filter (check with `ffmpeg -filters`). HyperFrames embeds its bundled `Inter` caption font, and Chinese/CJK captions can use bundled `NotoSansCJK` in Docker or fonts placed in `storage/fonts/`.
 
 ## Stop and restart
 

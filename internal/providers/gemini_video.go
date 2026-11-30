@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -165,11 +166,11 @@ func (c *GeminiImages) videoInput(ctx context.Context, p map[string]any, fetch b
 func (c *GeminiImages) videoPicture(ctx context.Context, picture string, fetch bool) (map[string]string, error) {
 	encoded := ""
 	if strings.HasPrefix(picture, "data:") {
-		header, data, ok := strings.Cut(picture, ",")
-		if !ok || !strings.HasPrefix(header, "data:image/") || !strings.HasSuffix(header, ";base64") {
+		var ok bool
+		_, encoded, ok = parseBase64DataURL(picture, "image/")
+		if !ok {
 			return nil, fmt.Errorf("Google Gemini needs pictures stored in VideoFlow or at a web address")
 		}
-		encoded = data
 	} else if !strings.HasPrefix(picture, "https://") {
 		return nil, fmt.Errorf("Google Gemini needs pictures stored in VideoFlow or at a web address")
 	} else if !fetch {
@@ -184,23 +185,17 @@ func (c *GeminiImages) videoPicture(ctx context.Context, picture string, fetch b
 	if len(encoded) > geminiInlineLimit {
 		return nil, fmt.Errorf("a picture for this clip is too large to send to Google Gemini (15 MB at most)")
 	}
-	data, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil || len(data) == 0 {
+	kind, _, err := decodeRasterBase64(encoded)
+	if err != nil {
+		if errors.Is(err, errUnsupportedRasterType) {
+			return nil, fmt.Errorf("Google Gemini video pictures must be PNG, JPEG or WebP")
+		}
 		return nil, fmt.Errorf("a picture for this clip is damaged")
-	}
-	kind := http.DetectContentType(data)
-	switch kind {
-	case "image/png", "image/jpeg", "image/webp":
-	default:
-		return nil, fmt.Errorf("Google Gemini video pictures must be PNG, JPEG or WebP")
 	}
 	return map[string]string{"type": "image", "data": encoded, "mime_type": kind}, nil
 }
 
 func (c *GeminiImages) CreateVideo(ctx context.Context, p map[string]any) (string, error) {
-	if err := c.ValidateVideo(ctx, p); err != nil {
-		return "", err
-	}
 	input, task, err := c.videoInput(ctx, p, true)
 	if err != nil {
 		return "", err
@@ -407,13 +402,6 @@ func geminiGeneric(reasons []string) bool {
 	return true
 }
 
-func (c *GeminiImages) redact(text string) string {
-	if c.http.key != "" {
-		return strings.ReplaceAll(text, c.http.key, "[redacted]")
-	}
-	return text
-}
-
 func (c *GeminiImages) VideoContent(ctx context.Context, id string, index int) ([]byte, error) {
 	if index != 0 {
 		return nil, fmt.Errorf("provider returned no downloadable video")
@@ -484,7 +472,7 @@ func (c *GeminiImages) downloadVideo(ctx context.Context, link string) ([]byte, 
 	}
 	if res.StatusCode != http.StatusOK {
 		message, _ := io.ReadAll(io.LimitReader(res.Body, 1000))
-		return nil, geminiHTTPError(&HTTPError{Provider: c.http.provider, Status: res.StatusCode, Message: c.redact(string(message))})
+		return nil, geminiHTTPError(&HTTPError{Provider: c.http.provider, Status: res.StatusCode, Message: redactSecret(string(message), c.http.key)})
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, geminiVideoMaxBytes+1))
 	if err != nil {

@@ -16,11 +16,8 @@ New character references request a head close-up and consistent front/side/back 
 
 ## Verification
 
-- Full Go suite passed (including cross-scene generation deduplication).
-- Svelte check: 0 errors, 0 warnings; production frontend/backend builds.
-- scripts/test-production-library.mjs: pure brief/readiness/version contracts.
-- scripts/e2e_creative_brief.mjs: desktop 1440px and mobile 390px; method survives follow-ups/reload and reaches confirmed generation payload; edits require fresh confirmation; zero axe violations.
-- scripts/e2e_production_library.mjs: both widths; collapsed default, latest-version filtering, missing/excluded media, clear/reset, no write calls, no overflow/browser errors, zero axe violations.
+- Full Go suite (`go test -count=1 ./...`, including cross-scene generation deduplication).
+- Frontend unit tests (`npm test`: `catalog.test.mjs`, `brief.test.mjs`), `svelte-check`, and production builds.
 - Providers mocked; no paid generation or image-quality claim.
 
 ## Sources and boundaries

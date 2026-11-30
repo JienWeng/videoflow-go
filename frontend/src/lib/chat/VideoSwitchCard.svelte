@@ -17,7 +17,7 @@
       const r = await put<Partial<VideoServicesState>>('/video-services/routing', { mode: choice.mode, model: choice.model, provider: choice.provider });
       const row = (r.services ?? []).find(s => s.in_use);
       const price = row ? ` at ${usd(row.per_second)} per second` : '';
-      onswitched(`${r.current?.label ?? choice.label} makes your videos now${price}. Say “make the videos” when you are ready.`);
+      onswitched(`${r.current?.label ?? choice.label}${r.current?.model ? ` (${r.current.model})` : ''} makes your videos now${price}. Say “make the videos” when you are ready.`);
     } catch (e) { error = errorMessage(e).replace(/^\d{3}: /, ''); } finally { busy = false; }
   }
 </script>
@@ -29,7 +29,7 @@
       {choice.mode === 'cheapest' ? 'Always use the cheapest service' : `Use ${choice.label} for videos`} · {usd(choice.per_second)} per second
     </Button>
     <span
-      class="text-xs text-muted-foreground">Free to switch. Nothing is made yet.{choice.mode === 'cheapest' ? ` Right now that is ${choice.label}.` : ''}</span>
+      class="text-xs text-muted-foreground">Model: {choice.model}. Free to switch. Nothing is made yet.{choice.mode === 'cheapest' ? ` Right now that is ${choice.label}.` : ''}</span>
   </div>
   {#if error}<p role="alert" class="text-xs text-destructive">{error}</p>{/if}
 </div>

@@ -13,8 +13,8 @@ Start by identifying the stage that failed. Keep the project, scene, operation, 
 | Model/key error | Check the exact agent assignment, provider key, account access, and model ID; test the selected model |
 | Saved key seems impossible to clear | A saved override may fall back to `.env`; clear that source and restart if disconnection is intended |
 | JSON/schema validation fails | Try an output mode supported by the model and inspect its response; a successful key check is not a schema check |
-| OpenRouter fails despite a working text test | Text, image, and video use separate requests; review the compatibility audit and built-in media credentials |
-| Legacy provider selection fails | Choose OpenRouter and reset older agent overrides; other providers are retired |
+| OpenRouter fails despite a working test | Vision, image, and video use separate requests; check the configured model's limits and credentials |
+| Provider selection fails | Choose a configured provider under **Settings → AI setup** (`fal`, `gemini`, `byteplus`, `argolink`, `openrouter`) and verify its key in **AI connections** |
 | Video generated remotely but download fails | Check the OpenRouter render job and local disk/storage errors before resubmitting; retrieval uses the authenticated content endpoint |
 | Too many references, unsupported resolution, or duration error | Open the selected route in Settings → Engines, check its displayed model limits and VideoFlow reference cap, then choose a supported value or reduce references before retrying |
 | Story progress appears stuck | Stage updates are currently saved at completion; inspect backend errors and Activity before restarting |

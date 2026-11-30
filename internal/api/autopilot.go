@@ -1,22 +1,16 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
-	"videoflow-go/internal/composition"
 	"videoflow-go/internal/models"
-
-	"github.com/go-chi/chi/v5"
 )
 
 // Autopilot makes scene videos without further clicks. Finishing a story renders every
@@ -27,22 +21,6 @@ import (
 func (s *Server) registerAutopilotRoute() {
 	s.router.Post("/autopilot/finish", s.handleAutopilotFinish)
 	s.router.Post("/clips/approve-all", s.handleApproveClips)
-}
-
-// internalCall runs one of this server's own routes in-process.
-func (s *Server) internalCall(ctx context.Context, method, path string, body any) (int, []byte) {
-	var payload []byte
-	if body != nil {
-		payload, _ = json.Marshal(body)
-	}
-	// chi reuses a routing context it finds on the request, so the caller's own route
-	// (POST /autopilot/finish) would decide this call's method. Start a fresh one.
-	ctx = context.WithValue(ctx, chi.RouteCtxKey, nil)
-	request := httptest.NewRequest(method, path, bytes.NewReader(payload)).WithContext(ctx)
-	request.Header.Set("Content-Type", "application/json")
-	recorder := httptest.NewRecorder()
-	s.router.ServeHTTP(recorder, request)
-	return recorder.Code, recorder.Body.Bytes()
 }
 
 // autopilotRequest says what one run makes. A story alone (finish_video): every scene
@@ -62,23 +40,20 @@ type autopilotRequest struct {
 	// FullAuto runs the self-check (selfcheck_policy.go): the pictures are checked before
 	// any video is paid for, and the clips once they are made. Full auto sends it.
 	FullAuto bool `json:"full_auto"`
+	// KeyframesOnly generates missing character sheets and scene opening photos (storyboards)
+	// across the episode without rendering any video or spending video credits.
+	KeyframesOnly bool `json:"keyframes_only,omitempty"`
 }
-
-// autopilotRuns are the background runs in progress, by what they make.
-var autopilotRuns = struct {
-	sync.Mutex
-	ops map[string]string
-}{ops: map[string]string{}}
 
 // autopilotPoll is how often the run looks at the video service's progress.
 var autopilotPoll = 8 * time.Second
 
 // autopilotScenes resolves a request to the scenes it makes, in story order.
 func (s *Server) autopilotScenes(project string, body autopilotRequest) ([]models.Scene, int, string) {
-	if !body.VideosOnly && body.ScriptID == "" {
+	if !body.VideosOnly && !body.KeyframesOnly && body.ScriptID == "" {
 		return nil, 400, "choose the story to finish"
 	}
-	if !body.VideosOnly && len(body.SceneIDs) > 0 {
+	if !body.VideosOnly && !body.KeyframesOnly && len(body.SceneIDs) > 0 {
 		return nil, 400, "a finished video joins the whole story, so choose the story rather than single scenes"
 	}
 	if body.ScriptID == "" && len(body.SceneIDs) == 0 {
@@ -133,15 +108,20 @@ func (s *Server) handleAutopilotFinish(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, problem, 409)
 			return
 		}
+	} else if !body.KeyframesOnly && !body.FullAuto && !body.CharacterPictures {
+		if problem, _ := s.autopilotStoryboardProblem(r.Context(), project, scenes); problem != "" {
+			http.Error(w, problem, 409)
+			return
+		}
 	}
 	// The same run asked for twice (two tabs, a double click, the assistant and a button)
 	// is one run: the second caller follows the first instead of colliding with it.
 	background := r.URL.Query().Get("background") == "true"
 	run := autopilotRunKey(project, body, scenes)
 	if background {
-		autopilotRuns.Lock()
-		defer autopilotRuns.Unlock()
-		if id := autopilotRuns.ops[run]; id != "" {
+		s.autopilotMu.Lock()
+		defer s.autopilotMu.Unlock()
+		if id := s.autopilotOps[run]; id != "" {
 			writeJSON(w, 202, map[string]any{"op_id": id, "status": models.StatusRunning, "already_running": true})
 			return
 		}
@@ -149,20 +129,52 @@ func (s *Server) handleAutopilotFinish(w http.ResponseWriter, r *http.Request) {
 	op := &models.Op{Kind: "autopilot", ProjectID: &project}
 	defer func() {
 		if background && op.ID != "" {
-			autopilotRuns.ops[run] = op.ID
+			s.autopilotOps[run] = op.ID
 		}
 	}()
 	s.operation(w, r, op, func(ctx context.Context) (any, error) {
 		if background {
 			defer func() {
-				autopilotRuns.Lock()
-				delete(autopilotRuns.ops, run)
-				autopilotRuns.Unlock()
+				s.autopilotMu.Lock()
+				delete(s.autopilotOps, run)
+				s.autopilotMu.Unlock()
 			}()
 		}
 		runner := &autopilotRunner{s: s, op: op, project: project, body: body, scenes: scenes}
 		return runner.run(ctx)
 	})
+}
+
+// autopilotStoryboardProblem checks whether any unchained first-frame scene in a
+// non-FullAuto video run lacks a current opening scene image so users inspect or tweak
+// cheaper photos before spending video credits.
+func (s *Server) autopilotStoryboardProblem(ctx context.Context, project string, scenes []models.Scene) (string, []string) {
+	inRun := map[string]bool{}
+	for _, sc := range scenes {
+		inRun[sc.ID] = true
+	}
+	missing := []string{}
+	for i := range scenes {
+		scene := &scenes[i]
+		shots, err := s.database.ListShots(scene.ID)
+		if err != nil || len(shots) == 0 {
+			continue
+		}
+		plan, err := s.sceneProductionPlan(ctx, scene)
+		if err != nil || plan.Calls == 0 || plan.VideoInput == inputReferences || plan.ChainFromOutput != "" {
+			continue
+		}
+		if prev := s.previousStoryScene(scene); plan.ChainPending && prev != nil && inRun[prev.ID] {
+			continue
+		}
+		if !plan.StoryboardReady {
+			missing = append(missing, "“"+scene.Title+"”")
+		}
+	}
+	if len(missing) == 0 {
+		return "", nil
+	}
+	return "Review scene photos before making video: " + strings.Join(missing, ", ") + " need a current scene image first. Make scene photos first so you can review and tweak them before spending video credits.", missing
 }
 
 // autopilotJoinOnlyProblem says why a join-only run is refused, or "" when it may go
@@ -193,7 +205,7 @@ func autopilotRunKey(project string, body autopilotRequest, scenes []models.Scen
 	for _, scene := range scenes {
 		ids = append(ids, scene.ID)
 	}
-	return fmt.Sprintf("%s|%s|%t|%s", project, body.ScriptID, body.VideosOnly, strings.Join(ids, ","))
+	return fmt.Sprintf("%s|%s|%t|%t|%s", project, body.ScriptID, body.VideosOnly, body.KeyframesOnly, strings.Join(ids, ","))
 }
 
 // autopilotRunner carries one autopilot run through its stages.
@@ -211,7 +223,7 @@ type autopilotRunner struct {
 
 // stage records the step the run is on, for the progress shown to the owner.
 func (a *autopilotRunner) stage(text string) {
-	raw, _ := json.Marshal(map[string]any{"stage": text, "script_id": a.body.ScriptID, "videos_only": a.body.VideosOnly})
+	raw, _ := json.Marshal(map[string]any{"stage": text, "script_id": a.body.ScriptID, "videos_only": a.body.VideosOnly, "keyframes_only": a.body.KeyframesOnly})
 	_ = a.s.database.UpdateOp(a.op.ID, "running", raw, nil)
 }
 
@@ -242,6 +254,10 @@ func (a *autopilotRunner) run(ctx context.Context) (any, error) {
 	if err = a.makeCharacterPictures(ctx); err != nil {
 		return nil, err
 	}
+	if !a.body.JoinOnly && !a.body.KeyframesOnly && a.s.voiceAutoLock() {
+		a.stage("Locking consistent voices for every character")
+		_, _ = a.s.ensureAutoVoiceLock(ctx, a.project, a.scenes, "", true)
+	}
 	// Keyframes come before the picture check, so it sees them, and before any clip.
 	if err = a.makeKeyframes(ctx, adopted); err != nil {
 		return nil, err
@@ -249,14 +265,33 @@ func (a *autopilotRunner) run(ctx context.Context) (any, error) {
 	if flagged, err := a.checkPictures(ctx); err != nil {
 		return flagged, err
 	}
+	if a.body.KeyframesOnly {
+		return a.keyframesOnlyResult(ctx), nil
+	}
+	if !a.body.FullAuto && !a.body.JoinOnly {
+		if problem, _ := a.s.autopilotStoryboardProblem(ctx, a.project, a.scenes); problem != "" {
+			return nil, fmt.Errorf("%s", problem)
+		}
+	}
 	if a.body.FullAuto {
 		// The AI decides the story's sound once, before any clip is made: what each
 		// clip's ambience is, and the one music bed the edit lays under the film.
 		a.stage("Planning the sound")
 		a.s.decideSoundPlan(ctx, a.project, a.body.ScriptID)
 	}
-	waiting, err := a.startSceneVideos(ctx, adopted)
+	waiting, stuck, err := a.startSceneVideos(ctx, adopted)
 	if err != nil {
+		if stuck != nil {
+			return stuck, err
+		}
+		if len(waiting) > 0 {
+			if retried, stuck2, err2 := a.retryRefusedScenes(ctx, waiting); retried {
+				if err2 != nil {
+					return stuck2, err2
+				}
+				return nil, fmt.Errorf("retried scenes after safety adjustment; run Finish again to continue remaining scenes")
+			}
+		}
 		return nil, err
 	}
 	if stuck, err := a.waitForSceneVideos(ctx, waiting); err != nil {
@@ -275,6 +310,12 @@ func (a *autopilotRunner) run(ctx context.Context) (any, error) {
 		flagged, stuck, err := a.retryClipSpeech(ctx, flagged)
 		if err != nil {
 			return stuck, err
+		}
+		if len(flagged) > 0 {
+			flagged, stuck, err = a.retryClipVisual(ctx, flagged)
+			if err != nil {
+				return stuck, err
+			}
 		}
 		if len(flagged) > 0 {
 			// The clips that passed are approved now; the flagged ones wait for the user.
@@ -403,51 +444,106 @@ func (a *autopilotRunner) makeCharacterPictures(ctx context.Context) error {
 // startSceneVideos is step 3. Start every scene that has no finished video yet. The
 // video service makes them side by side while the run moves on to the next scene. It
 // returns the job ids to wait on, by scene id.
-func (a *autopilotRunner) startSceneVideos(ctx context.Context, adopted map[string][]string) (map[string][]string, error) {
+func (a *autopilotRunner) startSceneVideos(ctx context.Context, adopted map[string][]string) (map[string][]string, any, error) {
 	scenes := a.scenes
 	waiting := map[string][]string{} // scene id → job ids
 	for i := range scenes {
 		scene := &scenes[i]
 		if err := a.sameProject(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if a.s.soundMode(a.project) == soundVoiceFirst && len(adopted[scene.ID]) == 0 {
 			// Voice first: the scene's speech is made before its clips, which lip-sync to it.
 			a.stage(fmt.Sprintf("Making the voice tracks %d of %d: %s", i+1, len(scenes), scene.Title))
 			if _, err := a.s.sceneVoiceTracks(ctx, scene, true); err != nil {
-				return nil, fmt.Errorf("couldn't make the voice tracks for %s: %w", scene.Title, err)
+				return nil, nil, fmt.Errorf("couldn't make the voice tracks for %s: %w", scene.Title, err)
+			}
+		}
+		plan, e := a.s.sceneProductionPlan(ctx, scene)
+		if e != nil {
+			return nil, nil, fmt.Errorf("%s isn't ready for video: %w", scene.Title, e)
+		}
+		if plan.ChainPending && i > 0 {
+			if prev := a.s.previousStoryScene(scene); prev != nil && len(waiting[prev.ID]) > 0 {
+				a.stage(fmt.Sprintf("Waiting for “%s” to finish so “%s” continues smoothly", prev.Title, scene.Title))
+				prevWait := map[string][]string{prev.ID: waiting[prev.ID]}
+				if stuck, err := a.waitForSceneVideos(ctx, prevWait); err != nil {
+					retried, stuck2, err2 := a.retryRefusedScenes(ctx, prevWait)
+					if !retried {
+						return waiting, stuck, err
+					}
+					if err2 != nil {
+						return waiting, stuck2, err2
+					}
+					waiting[prev.ID] = prevWait[prev.ID]
+				}
+				plan, e = a.s.sceneProductionPlan(ctx, scene)
+				if e != nil {
+					return nil, nil, fmt.Errorf("%s isn't ready for video: %w", scene.Title, e)
+				}
 			}
 		}
 		a.stage(fmt.Sprintf("Making video %d of %d: %s", i+1, len(scenes), scene.Title))
-		plan, e := a.s.sceneProductionPlan(ctx, scene)
-		if e != nil {
-			return nil, fmt.Errorf("%s isn't ready for video: %w", scene.Title, e)
-		}
 		if plan.Blocked != "" && len(adopted[scene.ID]) > 0 {
 			waiting[scene.ID] = adopted[scene.ID] // the service already has this scene's video
 			continue
 		}
 		if plan.Blocked != "" {
-			return nil, fmt.Errorf("%s isn't ready for video: %s", scene.Title, plan.Blocked)
+			return nil, nil, fmt.Errorf("%s isn't ready for video: %s", scene.Title, plan.Blocked)
 		}
 		spend := productionSpend(plan, false)
-		code, raw := a.s.internalCall(ctx, "POST", "/scenes/"+scene.ID+"/render", map[string]any{"prepare_storyboard": true, "use_scene_cast": true, "confirmed_plan_id": plan.ID, "confirmed_calls": spend.Calls, "confirmed_seconds": spend.Seconds, "confirmed_storyboard_calls": spend.Storyboards})
-		if code >= 300 {
-			return nil, fmt.Errorf("couldn't start the video for %s: %s", scene.Title, strings.TrimSpace(string(raw)))
+		calls, seconds, storyboards := spend.Calls, spend.Seconds, spend.Storyboards
+		jobs, err := a.s.startRenderScene(ctx, scene.ID, renderSceneOptions{
+			ConfirmedPlanID:          plan.ID,
+			ConfirmedCalls:           &calls,
+			ConfirmedSeconds:         &seconds,
+			ConfirmedStoryboardCalls: &storyboards,
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("couldn't start the video for %s: %w", scene.Title, err)
 		}
-		var started struct {
-			JobID  string   `json:"job_id"`
-			JobIDs []string `json:"job_ids"`
-		}
-		if err := json.Unmarshal(raw, &started); err != nil {
-			return nil, fmt.Errorf("couldn't read the video jobs started for %s: %w", scene.Title, err)
-		}
-		if len(started.JobIDs) == 0 && started.JobID != "" {
-			started.JobIDs = []string{started.JobID}
-		}
-		waiting[scene.ID] = started.JobIDs
+		waiting[scene.ID] = jobs
 	}
-	return waiting, nil
+	return waiting, nil, nil
+}
+
+func (a *autopilotRunner) keyframesOnlyResult(ctx context.Context) map[string]any {
+	photos := []map[string]any{}
+	for i := range a.scenes {
+		sc, err := a.s.database.GetScene(a.scenes[i].ID)
+		if err != nil {
+			continue
+		}
+		entry := map[string]any{"scene_id": sc.ID, "title": sc.Title}
+		if state, err := a.s.sceneReferenceState(ctx, sc); err == nil {
+			if id, _ := state["active_storyboard_id"].(string); id != "" {
+				entry["asset_id"] = id
+				if asset, e := a.s.database.GetAsset(id); e == nil {
+					entry["file_path"] = asset.FilePath
+				}
+			}
+		}
+		photos = append(photos, entry)
+	}
+	return map[string]any{
+		"stage":          "Scene photos ready",
+		"keyframes_only": true,
+		"script_id":      a.body.ScriptID,
+		"photos":         photos,
+		"summary":        a.keyframesSummary(),
+	}
+}
+
+func (a *autopilotRunner) keyframesSummary() string {
+	n := len(a.scenes)
+	parts := []string{fmt.Sprintf("Prepared scene photos for %d scene%s", n, pluralS(n))}
+	if a.notes.keyframesMade > 0 {
+		parts = append(parts, fmt.Sprintf("generated %d new photo%s", a.notes.keyframesMade, pluralS(a.notes.keyframesMade)))
+	}
+	if a.notes.keyframesReused > 0 {
+		parts = append(parts, fmt.Sprintf("reused %d existing photo%s", a.notes.keyframesReused, pluralS(a.notes.keyframesReused)))
+	}
+	return strings.Join(parts, ", ") + "; no video credits were spent."
 }
 
 // waitForSceneVideos is step 4. Wait for the video service. A request that loses its
@@ -525,21 +621,15 @@ func (a *autopilotRunner) joinAndExport(ctx context.Context) (any, error) {
 		revision, aiEdit = a.aiEditOnce(ctx, revision)
 	}
 	a.stage("Exporting the final video from the approved clips")
-	code, raw := a.s.internalCall(ctx, "POST", "/compositions/"+revision+"/run", map[string]string{"operation": "render", "revision": revision})
-	var exported struct {
-		AssetURL string        `json:"asset_url"`
-		Asset    *models.Asset `json:"asset"`
-		Error    string        `json:"error"`
+	exported, err := a.s.runComposition(ctx, a.project, revision, "render", revision)
+	if err != nil {
+		return nil, fmt.Errorf("the scenes are ready but the export failed (%s). Open Edit video and press Export", err.Error())
 	}
-	_ = json.Unmarshal(raw, &exported) // an unreadable reply has no asset URL and is reported below
-	if code >= 300 || exported.AssetURL == "" {
-		detail := exported.Error
-		if detail == "" {
-			detail = strings.TrimSpace(string(raw))
-		}
-		return nil, fmt.Errorf("the scenes are ready but the export failed (%s). Open Edit video and press Export", detail)
+	assetURL, _ := exported["asset_url"].(string)
+	if assetURL == "" {
+		return nil, fmt.Errorf("the scenes are ready but the export failed (render produced no output). Open Edit video and press Export")
 	}
-	result := map[string]any{"stage": "Done", "script_id": a.body.ScriptID, "revision": revision, "video_url": exported.AssetURL, "scene_count": len(a.scenes), "summary": a.summary(true)}
+	result := map[string]any{"stage": "Done", "script_id": a.body.ScriptID, "revision": revision, "video_url": assetURL, "scene_count": len(a.scenes), "summary": a.summary(true)}
 	if a.notes.approval != nil {
 		result["approval"] = a.notes.approval
 	}
@@ -549,8 +639,8 @@ func (a *autopilotRunner) joinAndExport(ctx context.Context) (any, error) {
 	if len(a.uncaptioned) > 0 {
 		result["uncaptioned_lines"] = a.uncaptioned
 	}
-	if exported.Asset != nil {
-		result["asset_id"] = exported.Asset.ID
+	if asset, ok := exported["asset"].(*models.Asset); ok && asset != nil {
+		result["asset_id"] = asset.ID
 	}
 	return result, nil
 }
@@ -595,37 +685,25 @@ func (a *autopilotRunner) saveCaptionedComposition(ctx context.Context) (string,
 		a.stage("Making the music")
 		a.s.ensureMusicBed(ctx, a.project, a.body.ScriptID)
 	}
-	code, raw := a.s.internalCall(ctx, "GET", "/scripts/"+a.body.ScriptID+"/composition-draft", nil)
-	if code != 200 {
-		return "", fmt.Errorf("couldn't line up the scenes: %s", strings.TrimSpace(string(raw)))
+	manifest, _, err := a.s.buildScriptCompositionDraft(ctx, a.project, a.body.ScriptID)
+	if err != nil {
+		return "", fmt.Errorf("couldn't line up the scenes: %w", err)
 	}
-	var manifest composition.Manifest
-	if json.Unmarshal(raw, &manifest) != nil {
-		return "", fmt.Errorf("couldn't read the assembled video plan")
+	captions := a.s.scriptCaptions(ctx, a.project, manifest.Clips, manifest.Audio, true)
+	if len(captions.Captions) > 0 {
+		manifest.Captions = captions.Captions
 	}
-	if code, raw = a.s.internalCall(ctx, "POST", "/compositions/captions/from-script", map[string]any{"clips": manifest.Clips, "audio": manifest.Audio, "spoken_only": true}); code == 200 {
-		var captions struct {
-			Captions []composition.Cue   `json:"captions"`
-			Dropped  []map[string]string `json:"dropped"`
-		}
-		if json.Unmarshal(raw, &captions) == nil && len(captions.Captions) > 0 {
-			manifest.Captions = captions.Captions
-		}
-		// A line not heard in the film is never captioned; say which and why.
-		a.uncaptioned = captions.Dropped
-		if n := len(captions.Dropped); n > 0 {
-			d := captions.Dropped[0]
-			a.stage(fmt.Sprintf("Captioning only what is heard: %d script line%s left without a caption (“%s”: %s)", n, map[bool]string{true: "", false: "s"}[n == 1], clip(d["text"], 60), d["reason"]))
-		}
-		// Captions listened to the clips; the bed ducks at the times they were heard.
-		manifest, _ = a.s.scoreStory(ctx, a.project, a.body.ScriptID, manifest)
+	// A line not heard in the film is never captioned; say which and why.
+	a.uncaptioned = captions.Dropped
+	if n := len(captions.Dropped); n > 0 {
+		d := captions.Dropped[0]
+		a.stage(fmt.Sprintf("Captioning only what is heard: %d script line%s left without a caption (“%s”: %s)", n, map[bool]string{true: "", false: "s"}[n == 1], clip(d["text"], 60), d["reason"]))
 	}
-	code, raw = a.s.internalCall(ctx, "POST", "/compositions", manifest)
-	var saved struct {
-		Revision string `json:"revision"`
-	}
-	if code >= 300 || json.Unmarshal(raw, &saved) != nil || saved.Revision == "" {
-		return "", fmt.Errorf("couldn't save the edit: %s", strings.TrimSpace(string(raw)))
+	// Captions listened to the clips; the bed ducks at the times they were heard.
+	manifest, _ = a.s.scoreStory(ctx, a.project, a.body.ScriptID, manifest)
+	saved, _, err := a.s.saveComposition(ctx, a.project, manifest)
+	if err != nil || saved.Revision == "" {
+		return "", fmt.Errorf("couldn't save the edit: %v", err)
 	}
 	return saved.Revision, nil
 }

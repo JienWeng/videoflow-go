@@ -119,3 +119,100 @@ print(json.dumps({'type':'turn.completed'}))
 		t.Fatalf("stale turn accepted: %d %s", response.Code, response.Body.String())
 	}
 }
+
+func TestAgySessionCreateStatusModelsEnsureAndTurn(t *testing.T) {
+	s, _ := bareServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("local AGY text must not call OpenRouter")
+	})
+	fake := filepath.Join(t.TempDir(), "agy")
+	os.WriteFile(fake, []byte(`#!/bin/sh
+if [ "$1" = "models" ]; then
+  printf 'gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\n'
+  exit 0
+fi
+cat >/dev/null
+printf '%s\n' \
+  '{"event":"init","conversation_id":"agy-native-1"}' \
+  '{"event":"result","result":{"conversation_id":"agy-native-1","status":"SUCCESS","response":"{\"options\":[{\"title\":\"A\",\"premise\":\"A premise\"},{\"title\":\"B\",\"premise\":\"B premise\"}],\"recommended_index\":0,\"reasoning\":\"ready\"}"}}'
+`), 0700)
+	s.directorRunner.Agy = fake
+
+	statusResp := call(t, s, "GET", "/director/status", "")
+	var statusBody struct {
+		Engines []struct {
+			Engine    string `json:"engine"`
+			Installed bool   `json:"installed"`
+			SignedIn  bool   `json:"signed_in"`
+			Method    string `json:"method"`
+		} `json:"engines"`
+	}
+	if statusResp.Code != 200 || json.Unmarshal(statusResp.Body.Bytes(), &statusBody) != nil {
+		t.Fatalf("status %d %s", statusResp.Code, statusResp.Body.String())
+	}
+	foundAgyStatus := false
+	for _, e := range statusBody.Engines {
+		if e.Engine == "agy" && e.Installed && e.SignedIn && e.Method == "Google account" {
+			foundAgyStatus = true
+		}
+	}
+	if !foundAgyStatus {
+		t.Fatalf("missing signed-in agy in status: %s", statusResp.Body.String())
+	}
+
+	modelsResp := call(t, s, "GET", "/director/models", "")
+	var modelsBody map[string]struct {
+		Models  []string `json:"models"`
+		Efforts []string `json:"efforts"`
+	}
+	if modelsResp.Code != 200 || json.Unmarshal(modelsResp.Body.Bytes(), &modelsBody) != nil {
+		t.Fatalf("models %d %s", modelsResp.Code, modelsResp.Body.String())
+	}
+	agyCatalog, ok := modelsBody["agy"]
+	if !ok || len(agyCatalog.Models) != 2 || agyCatalog.Models[0] != "gemini-4-neon" || agyCatalog.Models[1] != "gemini-3.8-flash" || len(agyCatalog.Efforts) != 4 {
+		t.Fatalf("unexpected agy models catalog: %+v (%s)", agyCatalog, modelsResp.Body.String())
+	}
+
+	ensureResp := call(t, s, "POST", "/director/sessions/ensure", `{}`)
+	if ensureResp.Code != 200 || !strings.Contains(ensureResp.Body.String(), `"engine":"agy"`) {
+		t.Fatalf("ensure %d %s", ensureResp.Code, ensureResp.Body.String())
+	}
+
+	createResp := call(t, s, "POST", "/director/sessions", `{"engine":"agy","title":"Gemini film"}`)
+	if createResp.Code != 201 {
+		t.Fatalf("create %d %s", createResp.Code, createResp.Body.String())
+	}
+
+	devResp := call(t, s, "POST", "/ideas/develop", `{"idea":"A silver fox"}`)
+	if devResp.Code != 200 {
+		t.Fatalf("develop %d %s", devResp.Code, devResp.Body.String())
+	}
+
+	project, _ := s.database.GetActiveProjectID()
+	sessions, _ := s.database.ListDirectorSessions(project)
+	var agySessionID string
+	for _, sess := range sessions {
+		if sess.Engine == "agy" && sess.Selected {
+			agySessionID = sess.ID
+			if sess.NativeID != "agy-native-1" {
+				t.Fatalf("expected native_id agy-native-1, got %q", sess.NativeID)
+			}
+		}
+	}
+	if agySessionID == "" {
+		t.Fatal("missing selected agy session")
+	}
+
+	if _, fallback, _, err := s.codexImage(context.Background(), "portrait", "1:1", nil); err != nil || !fallback {
+		t.Fatalf("AGY session must use configured image API: fallback=%v err=%v", fallback, err)
+	}
+
+	setupResp := call(t, s, "GET", "/ai/setup", "")
+	if setupResp.Code != 200 || !strings.Contains(setupResp.Body.String(), `"engine":"agy"`) || !strings.Contains(setupResp.Body.String(), `"service":"Gemini (AGY)"`) {
+		t.Fatalf("setup %d %s", setupResp.Code, setupResp.Body.String())
+	}
+
+	costsResp := call(t, s, "GET", "/costs", "")
+	if costsResp.Code != 200 || !strings.Contains(costsResp.Body.String(), `"Assistant replies from Gemini (AGY)"`) {
+		t.Fatalf("costs %d %s", costsResp.Code, costsResp.Body.String())
+	}
+}

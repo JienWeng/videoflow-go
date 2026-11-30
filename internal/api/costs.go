@@ -116,7 +116,7 @@ type costGroup struct {
 }
 
 var costLabels = map[string]string{"video": "Video clips", "image": "Pictures", "voice": "Voice", "text": "Text analysis"}
-var serviceLabels = map[string]string{"fal": "fal.ai", "openai": "OpenAI", "gemini": "Google Gemini", "fish": "Fish Audio", "elevenlabs": "ElevenLabs", "openrouter": "OpenRouter", "codex": "Codex", "claude": "Claude Code", "byteplus": "BytePlus"}
+var serviceLabels = map[string]string{"fal": "fal.ai", "openai": "OpenAI", "gemini": "Google Gemini", "fish": "Fish Audio", "elevenlabs": "ElevenLabs", "openrouter": "OpenRouter", "codex": "Codex", "claude": "Claude Code", "agy": "Gemini (AGY)", "byteplus": "BytePlus"}
 
 func serviceLabel(provider string) string {
 	if l := serviceLabels[provider]; l != "" {
@@ -300,7 +300,7 @@ func flatCostGroups(m map[string]*costGroup, order []string) []costGroup {
 func (s *Server) includedCosts(project string, included map[string]*costGroup) []costGroup {
 	free := flatCostGroups(included, nil)
 	if replies, e := s.database.AssistantReplies(project); e == nil {
-		for _, engine := range []string{"claude", "codex"} {
+		for _, engine := range []string{"claude", "codex", "agy"} {
 			if n := replies[engine]; n > 0 {
 				free = append(free, costGroup{Key: "assistant:" + engine, Label: "Assistant replies from " + serviceLabel(engine), Count: n, Unit: "replies"})
 			}

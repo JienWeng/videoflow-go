@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/go-chi/chi/v5"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 	"videoflow-go/internal/models"
@@ -20,10 +21,15 @@ type productionSettings struct {
 	AudioMode     string            `json:"audio_mode"`
 	Strategy      string            `json:"strategy"`
 	MusicPrompt   string            `json:"music_prompt"`
-	// VideoInput is "references", "first_frame", or empty to choose: references when the
-	// model takes them and pictures are connected, unless the scene's clips were already
-	// made from a first frame.
+	// VideoInput is "references", "first_frame", or empty (photo-first default unless voice_first or prior references).
 	VideoInput string `json:"video_input,omitempty"`
+	// Transition controls how the scene opens relative to the previous scene: "" ("auto"),
+	// "last_frame" (previous clip's final frame), or "storyboard" (hard cut / own photo).
+	Transition string `json:"transition,omitempty"`
+	// EndTransition controls whether this scene aims at a closing target frame: "" ("open"),
+	// "next_storyboard" (next scene's opening image), or "asset" (custom EndFrameAssetID).
+	EndTransition   string `json:"end_transition,omitempty"`
+	EndFrameAssetID string `json:"end_frame_asset_id,omitempty"`
 }
 type renderUnit struct {
 	Count    int      `json:"count"`
@@ -46,26 +52,38 @@ type productionLine struct {
 	FromScript bool `json:"from_script,omitempty"`
 }
 type productionPlan struct {
-	Resolution       string             `json:"resolution"`
-	Lines            []productionLine   `json:"lines"`
-	ID               string             `json:"id"`
-	SceneID          string             `json:"scene_id"`
-	UpdatedAt        time.Time          `json:"updated_at"`
-	Settings         productionSettings `json:"settings"`
-	Provider         string             `json:"provider"`
-	Model            string             `json:"model"`
-	AudioSupported   bool               `json:"audio_supported"`
-	Units            []renderUnit       `json:"units"`
-	Calls            int                `json:"calls"`
-	Reused           int                `json:"reused"`
-	GeneratedSeconds int                `json:"generated_seconds"`
-	NewSeconds       int                `json:"new_seconds"`
-	EditedSeconds    int                `json:"edited_seconds"`
-	StoryboardReady  bool               `json:"storyboard_ready"`
-	ReferencesReady  bool               `json:"references_ready"`
-	Blocked          string             `json:"blocked,omitempty"`
+	Resolution         string             `json:"resolution"`
+	Lines              []productionLine   `json:"lines"`
+	ID                 string             `json:"id"`
+	SceneID            string             `json:"scene_id"`
+	UpdatedAt          time.Time          `json:"updated_at"`
+	Settings           productionSettings `json:"settings"`
+	Provider           string             `json:"provider"`
+	Model              string             `json:"model"`
+	AudioSupported     bool               `json:"audio_supported"`
+	Units              []renderUnit       `json:"units"`
+	Calls              int                `json:"calls"`
+	Reused             int                `json:"reused"`
+	GeneratedSeconds   int                `json:"generated_seconds"`
+	NewSeconds         int                `json:"new_seconds"`
+	EditedSeconds      int                `json:"edited_seconds"`
+	StoryboardReady    bool               `json:"storyboard_ready"`
+	StoryboardRequired bool               `json:"storyboard_required,omitempty"`
+	StoryboardMessage  string             `json:"storyboard_message,omitempty"`
+	ActiveStoryboardID string             `json:"active_storyboard_id,omitempty"`
+	ReferencesReady    bool               `json:"references_ready"`
+	Blocked            string             `json:"blocked,omitempty"`
+	BlockedReason      string             `json:"blocked_reason,omitempty"`
 	// VideoInput is how the clips get their pictures: "references" or "first_frame".
-	VideoInput string `json:"video_input"`
+	VideoInput        string `json:"video_input"`
+	ChainFromOutput   string `json:"chain_from_output,omitempty"`
+	ChainFromScene    string `json:"chain_from_scene,omitempty"`
+	ChainPending      bool   `json:"chain_pending,omitempty"`
+	EndFrameSupported bool   `json:"end_frame_supported,omitempty"`
+	EndFrameAssetID   string `json:"end_frame_asset_id,omitempty"`
+	EndFrameURL       string `json:"end_frame_url,omitempty"`
+	EndFrameLabel     string `json:"end_frame_label,omitempty"`
+	VoiceSampleNotice string `json:"voice_sample_notice,omitempty"`
 	// Pictures are what reference mode sends, scene-wide; each clip sends those it shows.
 	Pictures []referencePicture `json:"pictures,omitempty"`
 	// Speech is whether the scene's spoken lines can be said in each clip, checked before
@@ -77,6 +95,9 @@ type productionPlan struct {
 	VoiceTracks []voiceTrack `json:"voice_tracks,omitempty"`
 	// voiceFirstBlock is what stops a voice-first plan, applied after the clip states.
 	voiceFirstBlock string
+	// unchainedID holds the unchained plan hash when chaining from previous scene's output
+	// became available after the caller's plan preview, preventing a race 409.
+	unchainedID string
 }
 
 // uncertainRenderBlock is what a scene shows while an earlier request has no answer.
@@ -125,10 +146,27 @@ func validateProduction(p productionSettings) error {
 	if p.VideoInput != "" && p.VideoInput != inputReferences && p.VideoInput != inputFirstFrame {
 		return fmt.Errorf("choose references or first frame for the scene's pictures")
 	}
+	if p.Transition != "" && p.Transition != "auto" && p.Transition != "last_frame" && p.Transition != "storyboard" {
+		return fmt.Errorf("choose automatic, last frame or storyboard for the scene transition")
+	}
+	if p.EndTransition != "" && p.EndTransition != "open" && p.EndTransition != "next_storyboard" && p.EndTransition != "asset" {
+		return fmt.Errorf("choose open, next scene or custom image for the ending frame")
+	}
+	if p.EndTransition == "asset" && strings.TrimSpace(p.EndFrameAssetID) == "" {
+		return fmt.Errorf("choose or upload an ending image first")
+	}
 	if p.AudioMode != "native" && strings.TrimSpace(p.MusicPrompt) != "" {
 		return fmt.Errorf("native music direction requires native audio; add a separate soundtrack in the editor for a silent scene")
 	}
 	return nil
+}
+func hasFrameType(frames []string, want string) bool {
+	for _, f := range frames {
+		if f == want {
+			return true
+		}
+	}
+	return false
 }
 func (s *Server) productionVideoModel(ctx context.Context) (string, *providers.Model, error) {
 	if s.routes().Setting("video_routing", "manual") == "cheapest" {
@@ -142,6 +180,9 @@ func (s *Server) productionVideoModel(ctx context.Context) (string, *providers.M
 	// These are the same documented capabilities used by the existing adapter.
 	if (provider == "fal" && (model == providers.FalVideoModel || model == "bytedance/seedance-2.0/fast/text-to-video")) || (provider == "byteplus" && model == providers.BytePlusVideoModel) {
 		m := &providers.Model{ID: model, GenerateAudio: true, Resolutions: []string{"480p", "720p"}}
+		if model != "bytedance/seedance-2.0/fast/text-to-video" {
+			m.FrameImages = []string{"first_frame", "last_frame"}
+		}
 		for i := 4; i <= 15; i++ {
 			m.Durations = append(m.Durations, i)
 		}
@@ -243,6 +284,7 @@ func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (
 		return p, err
 	}
 	p.Provider, p.Model, p.AudioSupported = provider, model.ID, model.GenerateAudio
+	p.EndFrameSupported = hasFrameType(model.FrameImages, "last_frame")
 	p.Resolution = sceneBrief(scene).Resolution
 	if p.Resolution == "" {
 		p.Resolution = "auto"
@@ -280,7 +322,23 @@ func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (
 	if err != nil {
 		return p, err
 	}
-	p.Units, err = groupRenderUnits(shots, scene.Duration, p.Settings.Strategy, model.Durations)
+	var endFrameBlocked string
+	if p.Settings.VideoInput != inputReferences && (p.Settings.EndTransition == "next_storyboard" || p.Settings.EndTransition == "asset") {
+		p.EndFrameAssetID, p.EndFrameURL, p.EndFrameLabel, endFrameBlocked = s.resolveEndFrame(scene, p.Settings, p.EndFrameSupported)
+	}
+	durations := model.Durations
+	if p.EndFrameAssetID != "" && provider == "gemini" {
+		capped := make([]int, 0, len(durations))
+		for _, d := range durations {
+			if d <= 10 {
+				capped = append(capped, d)
+			}
+		}
+		if len(capped) > 0 {
+			durations = capped
+		}
+	}
+	p.Units, err = groupRenderUnits(shots, scene.Duration, p.Settings.Strategy, durations)
 	if err != nil {
 		return p, err
 	}
@@ -291,42 +349,129 @@ func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (
 	}
 	p.StoryboardReady = refs["storyboard_ready"] == true
 	p.ReferencesReady = refs["references_ready"] == true
+	p.ActiveStoryboardID, _ = refs["active_storyboard_id"].(string)
 	// The plan's identity holds what the clips are made from: the resolved picture mode is
 	// added below, never the owner's choice itself, so choosing first frame keeps clips.
 	idSettings := p.Settings
 	idSettings.VideoInput = ""
-	identity := map[string]any{"scene_id": scene.ID, "project": scene.ProjectID, "scene_revision": refs["scene_input_revision"], "identity_revision": refs["context_revision"], "settings": idSettings, "resolution": p.Resolution, "provider": provider, "model": model.ID, "units": p.Units}
+	idSettings.Transition = ""
+	idSettings.EndTransition = ""
+	idSettings.EndFrameAssetID = ""
+	baseIdentity := map[string]any{"scene_id": scene.ID, "project": scene.ProjectID, "scene_revision": refs["scene_input_revision"], "identity_revision": refs["context_revision"], "settings": idSettings, "resolution": p.Resolution, "provider": provider, "model": model.ID, "units": p.Units}
 	if p.Resolution == "auto" {
-		delete(identity, "resolution")
+		delete(baseIdentity, "resolution")
 	} // Preserve existing default-resolution plan IDs.
 	if p.SoundMode == soundVoiceFirst {
 		tracks := []string{}
 		for _, t := range p.VoiceTracks {
 			tracks = append(tracks, t.AssetID)
 		}
-		identity["sound_mode"], identity["voice_tracks"] = p.SoundMode, tracks
+		baseIdentity["sound_mode"], baseIdentity["voice_tracks"] = p.SoundMode, tracks
 	}
-	planID := func() string {
-		hash := sha256.Sum256(voiceJSON(identity))
+	hashPlanID := func(m map[string]any) string {
+		hash := sha256.Sum256(voiceJSON(m))
 		return hex.EncodeToString(hash[:])
 	}
-	p.ID = planID() // the first-frame plan, as plans were made before reference mode
+	legacyID := hashPlanID(baseIdentity)
+	p.ID = legacyID
 	jobs, err := s.database.ListRenderJobs(*scene.ProjectID)
 	if err != nil {
 		return p, err
 	}
+	if p.ActiveStoryboardID != "" {
+		boardIdentity := map[string]any{}
+		for k, v := range baseIdentity {
+			boardIdentity[k] = v
+		}
+		boardIdentity["active_storyboard_id"] = p.ActiveStoryboardID
+		boardID := hashPlanID(boardIdentity)
+		keepLegacy := false
+		for _, job := range jobs {
+			if job.SceneID != nil && *job.SceneID == scene.ID && job.Status == models.StatusSucceeded {
+				key := renderRequestUnit(job.RequestJSON).Key
+				if strings.HasPrefix(key, legacyID+":") {
+					var payload struct {
+						Keyframe string `json:"director_keyframe"`
+					}
+					if json.Unmarshal(job.RequestJSON, &payload) == nil && payload.Keyframe == p.ActiveStoryboardID {
+						keepLegacy = true
+						break
+					}
+				}
+			}
+		}
+		if !keepLegacy {
+			p.ID = boardID
+		}
+	}
 	p.VideoInput = inputFirstFrame
 	{
 		if pictures := s.referenceModePictures(scene, p.Settings, model); len(pictures) > 0 {
-			madeFromFrames := false
-			for _, job := range jobs {
-				madeFromFrames = madeFromFrames || job.SceneID != nil && *job.SceneID == scene.ID && job.Status == models.StatusSucceeded && strings.HasPrefix(renderRequestUnit(job.RequestJSON).Key, p.ID+":")
+			idWithRefs := map[string]any{}
+			for k, v := range baseIdentity {
+				idWithRefs[k] = v
 			}
-			// Clips already made from a first frame are kept until the owner asks for references.
-			if p.Settings.VideoInput == inputReferences || !madeFromFrames {
-				p.VideoInput, p.Pictures = inputReferences, pictures
-				identity["video_input"] = inputReferences
-				p.ID = planID()
+			idWithRefs["video_input"] = inputReferences
+			refID := hashPlanID(idWithRefs)
+
+			madeFromFrames, madeFromRefs := false, false
+			for _, job := range jobs {
+				if job.SceneID != nil && *job.SceneID == scene.ID && job.Status == models.StatusSucceeded {
+					key := renderRequestUnit(job.RequestJSON).Key
+					madeFromFrames = madeFromFrames || strings.HasPrefix(key, p.ID+":")
+					madeFromRefs = madeFromRefs || strings.HasPrefix(key, refID+":")
+				}
+			}
+			// Photo-first default saves video cost and lets users inspect scene photos first.
+			// Use reference mode only when requested, in voice_first mode, or when keeping
+			// existing completed reference-mode renders.
+			useRefs := p.Settings.VideoInput == inputReferences ||
+				(p.Settings.VideoInput == "" && p.SoundMode == soundVoiceFirst) ||
+				(p.Settings.VideoInput == "" && madeFromRefs && !madeFromFrames)
+			if useRefs {
+				p.VideoInput, p.Pictures, p.ID = inputReferences, pictures, refID
+			}
+		}
+	}
+	if p.VideoInput == inputFirstFrame {
+		if p.EndFrameAssetID != "" {
+			endIdentity := map[string]any{}
+			for k, v := range baseIdentity {
+				endIdentity[k] = v
+			}
+			if p.ActiveStoryboardID != "" && p.ID != legacyID {
+				endIdentity["active_storyboard_id"] = p.ActiveStoryboardID
+			}
+			endIdentity["end_frame_asset_id"] = p.EndFrameAssetID
+			p.ID = hashPlanID(endIdentity)
+		}
+		if prev := s.previousStoryScene(scene); s.shouldChainFromPrevious(prev, scene) {
+			p.ChainFromScene = prev.Title
+			if out := s.previousSceneTailOutput(prev, jobs); out != nil {
+				idChained := map[string]any{}
+				for k, v := range baseIdentity {
+					idChained[k] = v
+				}
+				if p.EndFrameAssetID != "" {
+					idChained["end_frame_asset_id"] = p.EndFrameAssetID
+				}
+				idChained["chain_from_output"] = out.ID
+				chainedID := hashPlanID(idChained)
+				madeUnchained := false
+				for _, job := range jobs {
+					if job.SceneID != nil && *job.SceneID == scene.ID && job.Status == models.StatusSucceeded &&
+						strings.HasPrefix(renderRequestUnit(job.RequestJSON).Key, p.ID+":") {
+						madeUnchained = true
+						break
+					}
+				}
+				if !madeUnchained || p.Settings.Transition == "last_frame" {
+					p.unchainedID = p.ID
+					p.ChainFromOutput = out.ID
+					p.ID = chainedID
+				}
+			} else {
+				p.ChainPending = true
 			}
 		}
 	}
@@ -364,6 +509,7 @@ func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (
 	// Say so before anything is sent.
 	if check := s.keyCheckView(provider); p.Blocked == "" && check != nil && (check.State == providers.KeyNoCredit || check.State == providers.KeyRejected) {
 		p.Blocked = videoServiceLabel(provider) + " cannot make videos right now. " + check.Message
+		p.BlockedReason = string(check.State)
 		if check.State == providers.KeyNoCredit {
 			p.Blocked = check.Message
 		}
@@ -390,6 +536,7 @@ func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (
 		p.Lines = append(p.Lines, productionLine{ID: id, Text: line.Text, Speaker: line.CharacterID, ShotID: assigned, FromScript: line.ShotID != "" && line.ShotID == assigned})
 		if p.Settings.AudioMode == "native" && len(p.Units) > 1 && !valid {
 			p.Blocked = "Assign each spoken line to a clip below before generating multiple clips with native dialogue."
+			p.BlockedReason = ""
 		}
 	}
 	if p.SoundMode == soundVoiceFirst && p.voiceFirstBlock == "" && p.VideoInput != inputReferences {
@@ -398,6 +545,23 @@ func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (
 	if p.Blocked == "" && p.voiceFirstBlock != "" {
 		p.Blocked = p.voiceFirstBlock
 	}
+	p.StoryboardRequired = p.VideoInput == inputFirstFrame && p.ChainFromOutput == "" && !p.StoryboardReady
+	if p.StoryboardRequired {
+		boards, _ := refs["storyboards"].([]models.Asset)
+		if len(boards) > 0 {
+			p.StoryboardMessage = "This scene changed since its opening image was made. Refresh or tweak the scene image and review it before rendering video."
+		} else {
+			p.StoryboardMessage = "Generate and review this scene's opening image before rendering video so you can check or tweak it before paying for video."
+		}
+	}
+	if p.VideoInput == inputReferences {
+		p.EndFrameAssetID, p.EndFrameURL, p.EndFrameLabel = "", "", ""
+		endFrameBlocked = ""
+	}
+	if p.Blocked == "" && endFrameBlocked != "" {
+		p.Blocked = endFrameBlocked
+	}
+	p.VoiceSampleNotice = s.voiceSampleNotice(scene, p, model)
 	if len(p.Lines) > 0 {
 		fit := planSpeech(scene, spoken, shots, p.Units, s.speakerNames(*scene.ProjectID), s.speechCalibration())
 		p.Speech = &fit
@@ -437,6 +601,15 @@ func (s *Server) handleProductionPlan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body.Settings.AudioMode = currentAudioMode(body.Settings.AudioMode)
+		if body.Settings.Transition == "auto" {
+			body.Settings.Transition = ""
+		}
+		if body.Settings.EndTransition == "open" || body.Settings.EndTransition == "" {
+			body.Settings.EndTransition = ""
+			body.Settings.EndFrameAssetID = ""
+		} else if body.Settings.EndTransition == "next_storyboard" {
+			body.Settings.EndFrameAssetID = ""
+		}
 		// Shots chosen in the spoken script are saved on the lines, not here.
 		for _, line := range sceneSpokenLines(scene) {
 			if line.ShotID != "" {
@@ -469,4 +642,190 @@ func (s *Server) handleProductionPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, plan)
+}
+
+func alignChainedPlan(plan *productionPlan, confirmedID string) {
+	if confirmedID != "" && confirmedID != plan.ID && plan.ChainFromOutput != "" && confirmedID == plan.unchainedID {
+		plan.ChainFromOutput = ""
+		plan.ID = plan.unchainedID
+	}
+}
+
+func (s *Server) storySceneOrder(scene *models.Scene) ([]models.Scene, int) {
+	if scene == nil || scene.ProjectID == nil || scene.ScriptID == nil || *scene.ScriptID == "" {
+		return nil, -1
+	}
+	all, err := s.database.ListScenes(*scene.ProjectID)
+	if err != nil {
+		return nil, -1
+	}
+	sameStory := []models.Scene{}
+	for _, sc := range all {
+		if sc.ScriptID != nil && *sc.ScriptID == *scene.ScriptID {
+			sameStory = append(sameStory, sc)
+		}
+	}
+	sort.SliceStable(sameStory, func(i, j int) bool {
+		return sameStory[i].SceneOrder < sameStory[j].SceneOrder
+	})
+	for i := range sameStory {
+		if sameStory[i].ID == scene.ID {
+			return sameStory, i
+		}
+	}
+	return sameStory, -1
+}
+
+func (s *Server) previousStoryScene(scene *models.Scene) *models.Scene {
+	sameStory, i := s.storySceneOrder(scene)
+	if i <= 0 {
+		return nil
+	}
+	prev := sameStory[i-1]
+	return &prev
+}
+
+func (s *Server) nextStoryScene(scene *models.Scene) *models.Scene {
+	sameStory, i := s.storySceneOrder(scene)
+	if i < 0 || i+1 >= len(sameStory) {
+		return nil
+	}
+	next := sameStory[i+1]
+	return &next
+}
+
+func (s *Server) resolveEndFrame(scene *models.Scene, settings productionSettings, supported bool) (id, url, label, blocked string) {
+	if !supported {
+		return "", "", "", "The chosen video model does not support ending-frame transitions; choose a model with first & last frame support or set Ending frame to Open."
+	}
+	if scene == nil || scene.ProjectID == nil {
+		return "", "", "", ""
+	}
+	switch settings.EndTransition {
+	case "next_storyboard":
+		next := s.nextStoryScene(scene)
+		if next == nil {
+			return "", "", "", "There is no next scene to bridge into; set Ending frame to Open or pick a custom ending image."
+		}
+		boards, err := s.sceneStoryboardList(*scene.ProjectID, next.ID)
+		if err != nil {
+			return "", "", "", err.Error()
+		}
+		board := latestSceneStoryboard(next, boards)
+		if board == nil {
+			return "", "", "", fmt.Sprintf("Generate or upload the opening image for “%s” first so this scene can transition seamlessly into it.", next.Title)
+		}
+		if _, err := s.imageURL(board); err != nil {
+			return "", "", "", fmt.Sprintf("The opening image for “%s” is unavailable on disk.", next.Title)
+		}
+		return board.ID, "/" + board.FilePath, next.Title + " opening photo", ""
+	case "asset":
+		asset, err := s.database.GetAsset(strings.TrimSpace(settings.EndFrameAssetID))
+		if err != nil || asset.ProjectID == nil || *asset.ProjectID != *scene.ProjectID || !imageAsset(asset.FilePath) {
+			return "", "", "", "Selected ending image was not found in this project."
+		}
+		if !models.ReferenceApproved(asset.MetadataJSON) {
+			return "", "", "", "Excluded images cannot be used as an ending frame; choose another image."
+		}
+		if _, err := s.imageURL(asset); err != nil {
+			return "", "", "", "Selected ending image file is unavailable."
+		}
+		return asset.ID, "/" + asset.FilePath, asset.Name, ""
+	}
+	return "", "", "", ""
+}
+
+func (s *Server) voiceSampleNotice(scene *models.Scene, p productionPlan, model *providers.Model) string {
+	if scene == nil || scene.ProjectID == nil || p.Settings.AudioMode != "native" || p.SoundMode == soundVoiceFirst {
+		return ""
+	}
+	hasSample := false
+	seen := map[string]bool{}
+	for _, id := range append(models.IDList(scene.CharacterIDsJSON), sceneBrief(scene).CharacterIDs...) {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if s.voiceSample(*scene.ProjectID, id) != nil {
+			hasSample = true
+			break
+		}
+	}
+	if !hasSample {
+		return ""
+	}
+	if model != nil && model.ReferenceAudios > 0 && p.VideoInput == inputFirstFrame {
+		return "Saved voice samples are sent natively in Connected pictures mode; in opening-image mode, lock exact character voices after rendering via Edit video → Voice from script."
+	}
+	if model == nil || model.ReferenceAudios == 0 {
+		return "This video service does not accept voice recordings directly; saved voice rules guide the prompt, and you can lock exact character voices after rendering via Edit video → Voice from script."
+	}
+	return ""
+}
+
+func (s *Server) shouldChainFromPrevious(prev, curr *models.Scene) bool {
+	if prev == nil || curr == nil {
+		return false
+	}
+	switch sceneProduction(curr).Transition {
+	case "storyboard":
+		return false
+	case "last_frame":
+		return true
+	case "", "auto":
+	default:
+		return false
+	}
+	locsOf := func(sc *models.Scene) map[string]bool {
+		m := map[string]bool{}
+		for _, id := range s.sceneBoundAssets(sc) {
+			if a, err := s.database.GetAsset(id); err == nil && isLocationType(a.Type) {
+				m[id] = true
+			}
+		}
+		return m
+	}
+	prevLocs, currLocs := locsOf(prev), locsOf(curr)
+	if len(prevLocs) > 0 && len(currLocs) > 0 {
+		for id := range currLocs {
+			if prevLocs[id] {
+				return true
+			}
+		}
+		return false
+	}
+	if len(prevLocs) == 0 && len(currLocs) == 0 {
+		prevCast := map[string]bool{}
+		for _, id := range append(models.IDList(prev.CharacterIDsJSON), sceneBrief(prev).CharacterIDs...) {
+			prevCast[id] = true
+		}
+		for _, id := range append(models.IDList(curr.CharacterIDsJSON), sceneBrief(curr).CharacterIDs...) {
+			if prevCast[id] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) previousSceneTailOutput(prev *models.Scene, jobs []models.RenderJob) *models.RenderOutput {
+	if prev == nil {
+		return nil
+	}
+	current := currentSceneClipJobs(jobs)[prev.ID]
+	if len(current) == 0 {
+		return nil
+	}
+	last := current[len(current)-1]
+	outs, err := s.database.ListOutputsForJob(last.ID)
+	if err != nil {
+		return nil
+	}
+	for i := len(outs) - 1; i >= 0; i-- {
+		if strings.TrimSpace(outs[i].VideoPath) != "" {
+			out := outs[i]
+			return &out
+		}
+	}
+	return nil
 }

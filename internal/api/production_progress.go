@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"videoflow-go/internal/models"
 )
@@ -54,45 +53,7 @@ type projectProgress struct {
 // completedSceneRenders mirrors frontend/src/lib/production/completion.mjs: a planned
 // scene render counts only when every unit of one plan succeeded.
 func completedSceneRenders(jobs []models.RenderJob) map[string]bool {
-	complete := map[string]bool{}
-	type group struct {
-		count int
-		seen  map[int]bool
-	}
-	plans := map[string]*group{}
-	sceneOf := map[string]string{}
-	for _, job := range jobs {
-		if job.Status != models.StatusSucceeded || job.SceneID == nil || job.ShotID != nil {
-			continue
-		}
-		r := renderRequestRef(job.RequestJSON)
-		if r.Unit.Key == "" {
-			complete[*job.SceneID] = true
-			continue
-		}
-		plan := r.Plan
-		if plan == "" {
-			plan = strings.SplitN(r.Unit.Key, ":", 2)[0]
-		}
-		if plan == "" || r.Unit.Count < 1 || r.Unit.Count > 600 || r.Unit.Index < 0 || r.Unit.Index >= r.Unit.Count {
-			continue
-		}
-		key := *job.SceneID + ":" + plan
-		g := plans[key]
-		if g == nil {
-			g = &group{count: r.Unit.Count, seen: map[int]bool{}}
-			plans[key], sceneOf[key] = g, *job.SceneID
-		}
-		if g.count == r.Unit.Count {
-			g.seen[r.Unit.Index] = true
-		}
-	}
-	for key, g := range plans {
-		if len(g.seen) == g.count {
-			complete[sceneOf[key]] = true
-		}
-	}
-	return complete
+	return models.CompleteSceneRenders(jobs)
 }
 
 // friendlyFailure turns a stored render error into plain language without exposing provider payloads.

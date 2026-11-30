@@ -68,7 +68,7 @@ func voiceScene(t *testing.T, s *Server) (*models.Scene, string) {
 	if e := s.database.CreateCharacter(ada); e != nil {
 		t.Fatal(e)
 	}
-	profile, _ := json.Marshal(VoiceProfile{CharacterID: ada.ID, Provider: "fish", VoiceID: "ada-voice", Model: "s1", Approved: true})
+	profile, _ := json.Marshal(voiceProfile{CharacterID: ada.ID, Provider: "fish", VoiceID: "ada-voice", Model: "s1", Approved: true})
 	if _, e := s.database.SaveVoiceDocument(project, "profile", ada.ID, 0, profile); e != nil {
 		t.Fatal(e)
 	}

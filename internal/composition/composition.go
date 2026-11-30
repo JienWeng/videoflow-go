@@ -4,6 +4,7 @@ package composition
 
 import (
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,9 @@ import (
 
 const RuntimeVersion = "0.9.33"
 const SourceCommit = "e596be16c901639ce6c18032e56924a9d8e1967d"
+
+//go:embed assets/Inter-400.woff2
+var captionFont []byte
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
@@ -160,8 +164,7 @@ func Save(root, project string, m Manifest, sources map[string]string) (string, 
 		return "", fmt.Errorf("unsupported caption style; use default, compact or large")
 	}
 	seen := map[string]bool{}
-	font, _ := reviewedSkills.ReadFile("reviewed/hyperframes/assets/frame-presets/code-editorial/fonts/Inter-400.woff2")
-	files := map[string][]byte{"assets/captions.woff2": font}
+	files := map[string][]byte{"assets/captions.woff2": captionFont}
 	var totalBytes int64
 	prepare := func(clips []Clip) error {
 		for i := range clips {
@@ -373,9 +376,8 @@ func Document(m Manifest) string {
 // Verify refuses local source edits or replaced imported media. Edits must be
 // saved through a new manifest revision before any preview/render operation.
 func Verify(dir string, m Manifest) error {
-	font, _ := reviewedSkills.ReadFile("reviewed/hyperframes/assets/frame-presets/code-editorial/fonts/Inter-400.woff2")
 	fontData, fontErr := os.ReadFile(filepath.Join(dir, "assets", "captions.woff2"))
-	if fontErr != nil || string(fontData) != string(font) {
+	if fontErr != nil || string(fontData) != string(captionFont) {
 		return fmt.Errorf("caption font changed")
 	}
 	revision := m.Revision
@@ -392,23 +394,25 @@ func Verify(dir string, m Manifest) error {
 	if earlier := strings.Replace(current, "font-src 'self' data:", "font-src 'self'", 1); e != nil || (string(b) != current && string(b) != earlier) {
 		return fmt.Errorf("composition source changed; save a new manifest revision")
 	}
-	for _, c := range append(m.Clips, m.Audio...) {
-		ext := filepath.Ext(c.Path)
-		if c.Path != "assets/"+c.SHA256+ext || !safeID.MatchString(c.SHA256) {
-			return fmt.Errorf("invalid asset path")
-		}
-		p := filepath.Join(dir, c.Path)
-		info, e := os.Lstat(p)
-		if e != nil || !info.Mode().IsRegular() {
-			return fmt.Errorf("invalid source asset")
-		}
-		data, e := os.ReadFile(p)
-		if e != nil {
-			return e
-		}
-		sum := sha256.Sum256(data)
-		if hex.EncodeToString(sum[:]) != c.SHA256 {
-			return fmt.Errorf("source asset changed")
+	for _, track := range [][]Clip{m.Clips, m.Audio} {
+		for _, c := range track {
+			ext := filepath.Ext(c.Path)
+			if c.Path != "assets/"+c.SHA256+ext || !safeID.MatchString(c.SHA256) {
+				return fmt.Errorf("invalid asset path")
+			}
+			p := filepath.Join(dir, c.Path)
+			info, e := os.Lstat(p)
+			if e != nil || !info.Mode().IsRegular() {
+				return fmt.Errorf("invalid source asset")
+			}
+			data, e := os.ReadFile(p)
+			if e != nil {
+				return e
+			}
+			sum := sha256.Sum256(data)
+			if hex.EncodeToString(sum[:]) != c.SHA256 {
+				return fmt.Errorf("source asset changed")
+			}
 		}
 	}
 	return nil

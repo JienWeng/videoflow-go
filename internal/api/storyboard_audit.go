@@ -27,7 +27,7 @@ func (s *Server) handleStoryboardAudit(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Repair bool `json:"repair"`
 	}
-	if json.NewDecoder(r.Body).Decode(&body) != nil {
+	if decodeJSON(w, r, &body, 0) != nil {
 		http.Error(w, "invalid audit options", 400)
 		return
 	}

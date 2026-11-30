@@ -20,7 +20,6 @@ import (
 	"videoflow-go/internal/events"
 	"videoflow-go/internal/jobs"
 	"videoflow-go/internal/media"
-	"videoflow-go/internal/providers"
 )
 
 func main() {
@@ -51,10 +50,9 @@ func main() {
 	if mediaEngine.Available() {
 		log.Println("FFmpeg detected and available for media processing")
 	} else {
-		log.Println("Warning: FFmpeg not detected in PATH; thumbnails and clipping disabled")
+		log.Println("Warning: FFmpeg not detected in PATH; probing, thumbnails, clipping, and composition audio checks disabled")
 	}
 
-	openrouter := providers.NewOpenRouterClient(cfg.OpenRouterAPIKey)
 	// All writing goes through the selected local session; OpenRouter reads pictures.
 	agentsEngine := agents.NewAgentEngine()
 
@@ -65,7 +63,7 @@ func main() {
 	}
 	defer workers.Stop()
 
-	server := api.NewServer(cfg, database, broker, workers, agentsEngine, openrouter, mediaEngine)
+	server := api.NewServer(cfg, database, broker, workers, agentsEngine, mediaEngine)
 	workers.ReconcilePending()
 	defer server.Close()
 	addr := net.JoinHostPort(*bindHost, fmt.Sprint(cfg.Port))
@@ -109,7 +107,6 @@ func main() {
 	log.Println("Shutting down server gracefully...")
 	// Cancel background provider/media tasks before waiting for HTTP connections.
 	server.Close()
-	workers.Stop()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { parseDescription } from './description.mjs';
+  import { parseDescription } from './description';
   let { description = '', charactersOnly = false }: { description?: string; charactersOnly?: boolean } = $props();
   const fields = $derived(parseDescription(description));
   const settings = $derived(

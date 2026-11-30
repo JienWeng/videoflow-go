@@ -29,4 +29,4 @@ Deleting a project removes its database records and keeps underlying files. The 
 4. Keep global settings and credentials private: the database may contain provider keys.
 5. Restore database and storage from the same backup, then restart from the same repository layout.
 
-If you changed `DATABASE_URL` or `STORAGE_ROOT`, back up the configured locations. Use the default storage layout for now: the frontend's media URL conversion assumes a path containing `storage/`.
+If you changed `DATABASE_PATH` or `STORAGE_ROOT`, back up the configured locations. Use the default storage layout for now: the frontend's media URL conversion assumes a path containing `storage/`.

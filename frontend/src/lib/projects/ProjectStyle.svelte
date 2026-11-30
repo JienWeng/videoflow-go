@@ -187,10 +187,15 @@
           <summary
             class="min-h-11 cursor-pointer py-3 text-sm font-medium">Match a reference image, video or link <span
             class="font-normal text-muted-foreground">(optional)</span></summary>
-          <div class="pb-4">{#if dirty}<p
-            class="mb-2 text-sm text-muted-foreground">Save or undo your current changes first; a reference replaces the whole look.</p>{/if}<StyleReference
-            disabled={disabled||saving||dirty}
-            onsaved={async()=>{try{sessionStorage.removeItem(key)}catch{}await load()}}/></div>
+          <div class="pb-4">{#if dirty}<div
+            role="note"
+            class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200"><span>You have unsaved look changes above. You can still analyze a reference now; saving it will replace those unsaved changes.</span><Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onclick={reset}>Undo changes above</Button></div>{/if}<StyleReference
+            disabled={disabled||saving}
+            onsaved={async()=>{try{sessionStorage.removeItem(key)}catch{}await load();message='Reference look saved. New images and stories in this project will use it.';}}/></div>
         </details>
         <div class="flex flex-wrap items-center gap-3 border-t border-border pt-4">
           <Button

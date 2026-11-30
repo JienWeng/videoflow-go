@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"videoflow-go/internal/models"
 )
 
 type storyboardShotsKey struct{}
+type storyboardEditKey struct{}
+type storyboardEditSpec struct{ SourceAssetID, Instruction string }
 type confirmedRenderPlanKey struct{}
 
 func sceneRenderJob(project string, scene *models.Scene) *models.RenderJob {
@@ -38,8 +41,11 @@ func (s *Server) prepareAndRenderScene(ctx context.Context, project, id string, 
 	if e != nil {
 		return nil, e
 	}
-	if expected, _ := ctx.Value(confirmedRenderPlanKey{}).(string); expected != "" && expected != plan.ID {
-		return nil, fmt.Errorf("render plan changed before preparation; reload before generating")
+	if expected, _ := ctx.Value(confirmedRenderPlanKey{}).(string); expected != "" {
+		alignChainedPlan(&plan, expected)
+		if expected != plan.ID {
+			return nil, fmt.Errorf("render plan changed before preparation; reload before generating")
+		}
 	}
 	return s.renderProductionPlan(ctx, scene, plan, len(newVersion) > 0 && newVersion[0])
 }
@@ -81,30 +87,55 @@ func (s *Server) storyboardCandidates(ctx context.Context, scene *models.Scene, 
 
 func (s *Server) attachStoryboard(scene *models.Scene, assets []models.Asset) (any, error) {
 	ids := models.IDList(scene.AssetIDsJSON)
+	adding := map[string]bool{}
 	for _, asset := range assets {
-		ids = append(ids, asset.ID)
+		adding[asset.ID] = true
 	}
-	scene.AssetIDsJSON, _ = json.Marshal(ids)
+	filtered := make([]string, 0, len(ids)+len(assets))
+	for _, id := range ids {
+		if !adding[id] {
+			filtered = append(filtered, id)
+		}
+	}
+	for _, asset := range assets {
+		filtered = append(filtered, asset.ID)
+	}
+	scene.AssetIDsJSON, _ = json.Marshal(filtered)
 	if err := s.database.UpdateScene(scene); err != nil {
 		return nil, err
 	}
 	return map[string]any{"scene_id": scene.ID, "asset_id": assets[0].ID, "storyboard_url": "/" + assets[0].FilePath}, nil
 }
 
+func formatShotNoteLine(shot models.Shot) string {
+	line := fmt.Sprintf("\nShot %d (%d seconds): %s", shot.ShotOrder, shot.Duration, shot.Prompt)
+	if shot.Camera != nil && strings.TrimSpace(*shot.Camera) != "" {
+		line += " Camera: " + *shot.Camera
+	}
+	if shot.Movement != nil && strings.TrimSpace(*shot.Movement) != "" {
+		line += " Movement: " + *shot.Movement
+	}
+	return line
+}
+
 func (s *Server) storyboardShotNotes(id string) (string, error) {
 	shots, err := s.database.ListShots(id)
-	if err != nil {
+	if err != nil || len(shots) == 0 {
 		return "", err
 	}
-	notes := "\nCurrent shot plan (story context only). Draw ONE single full-frame image of the opening moment, as a still from shot 1. Never a collage, contact sheet, comic panels, storyboard grid or split screen:"
+	// Storyboards represent the scene's opening frame; omit later shots so their props
+	// and beats do not bleed into Shot 1 or confuse storyboard review.
+	return "\nOpening shot to depict as ONE single full-frame image (never a collage, contact sheet, comic panels, storyboard grid or split screen):" + formatShotNoteLine(shots[0]), nil
+}
+
+func (s *Server) clipShotNotes(id string) (string, error) {
+	shots, err := s.database.ListShots(id)
+	if err != nil || len(shots) == 0 {
+		return "", err
+	}
+	notes := "\nShot plan for the clip:"
 	for _, shot := range shots {
-		notes += fmt.Sprintf("\nShot %d (%d seconds): %s", shot.ShotOrder, shot.Duration, shot.Prompt)
-		if shot.Camera != nil {
-			notes += " Camera: " + *shot.Camera
-		}
-		if shot.Movement != nil {
-			notes += " Movement: " + *shot.Movement
-		}
+		notes += formatShotNoteLine(shot)
 	}
 	return notes, nil
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -8,6 +9,18 @@ import (
 	"videoflow-go/internal/composition"
 	"videoflow-go/internal/models"
 )
+
+func (s *Server) scriptCuesForClip(ctx context.Context, project string, clip composition.Clip) ([]composition.Cue, error) {
+	placed, err := s.clipCues(ctx, project, clip)
+	if err != nil {
+		return nil, err
+	}
+	cues := make([]composition.Cue, len(placed))
+	for i, p := range placed {
+		cues[i] = p.Cue
+	}
+	return cues, nil
+}
 
 func TestPlaceScriptLinesUsesShotsAndTextLength(t *testing.T) {
 	shots := []shotSpan{{ID: "a", Start: 0, End: 2}, {ID: "b", Start: 2, End: 6}}

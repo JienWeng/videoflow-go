@@ -1,20 +1,21 @@
 # Provider routing
 
-This guide describes the provider architecture on current source. The v0.3.2 browser preview predates the fal/BytePlus integration; rebuild current main or use a later release that includes it.
+This guide describes the provider architecture on current source.
 
-| Task | Fresh-install default | Other supported provider |
+| Task | Fresh-install default | Other supported providers |
 | --- | --- | --- |
-| Story, chat, shot/prompt writing | Selected local Claude Code/Codex session | Select a different native session |
-| Vision/QA | OpenRouter | Named OpenRouter connections |
-| Transcription | OpenRouter | — |
-| Characters, props, locations, storyboards | Codex built-in image generation when a capable local Codex session is selected | Configured fal.ai/OpenRouter image route for unavailable or unsupported native input |
-| Scene/shot video | fal.ai | OpenRouter or BytePlus ModelArk international |
+| Story, chat, shot/prompt writing, self-check QA, AI edit | Selected local Claude Code / Codex session | Switch session / engine in Studio |
+| Vision / style-reference analysis | OpenRouter | Named OpenRouter connections |
+| Audio listening (caption word timing) | OpenAI (`whisper-1`) or Google Gemini (`gemini-3.5-transcribe`) | Whichever configured key is present |
+| Characters, props, locations, storyboards | Codex built-in `image_gen` when a Codex session is active | OpenAI Images, Google Gemini (Nano Banana), fal.ai, OpenRouter |
+| Scene/shot video | fal.ai (`bytedance/seedance-2.0/fast/...`) | BytePlus ModelArk, Google Gemini Omni Flash, ArgoLink (`seedance-2.0` / `2.5`), OpenRouter |
+| Voice synthesis (TTS & voice-first) | Saved character voice (Fish Audio / ElevenLabs / Gemini TTS) | Choose per character in `/voices` or Settings |
 
 ## Set up and switch
 
-Open Settings → Providers. Set up a local text engine in [Local sessions](LOCAL-DIRECTOR.md). Save an OpenRouter key for vision/transcription and a fal.ai key for images/video. Save a BytePlus ModelArk key if you want direct Seedance video. Keys are sent only by the local backend. Environment alternatives are `OPENROUTER_API_KEY`, `FAL_KEY`, and `BYTEPLUS_API_KEY`; their presence is not proof of model access.
+Open **Settings → AI connections** to save provider API keys (`FAL_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `BYTEPLUS_API_KEY`, `ARGOLINK_API_KEY`, `OPENROUTER_API_KEY`, `FISH_API_KEY`, `ELEVENLABS_API_KEY` via `compose.yml` or environment variables), and **Settings → AI setup** to choose default image, video, voice, and listening providers and models. Set up a local text engine in [Local sessions](LOCAL-DIRECTOR.md). Keys are sent only by the local backend; presence of a key is not proof of account access.
 
-In Settings → Engines, select Image provider and Video provider independently, then choose a model from that provider's supported catalog. Switching providers restores its previous model choices. Image/reference model IDs cannot be sent to a video-only provider, and a model ID from one provider is rejected under another. All text planning/writing uses the selected native session; legacy cloud-text route records do not override it.
+Switching providers restores its previous model choices. Image/reference model IDs cannot be sent to a video-only provider, and a model ID from one provider is rejected under another. All text planning/writing uses the selected native session.
 
 Media **Check configuration** verifies the locally saved configuration, not the account's permissions or a paid generation. Media **Verify** checks the supported model profile without submitting generation. OpenRouter's text-model verification is a small billable completion. A later small, budgeted generation is needed to verify real account/model access and output quality.
 

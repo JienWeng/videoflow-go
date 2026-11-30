@@ -9,7 +9,7 @@
   import { errorMessage } from '$lib/errors';
   import { Button } from '$lib/components/ui/button';
   import { LoaderCircle, Sparkles } from '@lucide/svelte';
-  import { aiEditHeadline } from '$lib/composition/ai-edit.mjs';
+  import { aiEditHeadline } from '$lib/composition/ai-edit';
   import type { AIEditNote, AIEditResult } from '$lib/composition/types';
 
   let {

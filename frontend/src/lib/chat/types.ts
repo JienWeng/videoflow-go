@@ -1,6 +1,7 @@
 /** Shapes of the chat endpoints (POST /chat, /chat/review, GET /chat/capabilities). */
-import type { ChatDecision } from './decision.d.mts';
-export type { ChatDecision, DecisionAnswer } from './decision.d.mts';
+import type { CreativeBrief } from '../brief/brief';
+import type { ChatDecision } from './decision';
+export type { ChatDecision, DecisionAnswer } from './decision';
 
 /** A scene, character or output the action card can target. */
 export interface ChatOption {
@@ -13,6 +14,10 @@ export interface ChatOption {
   description?: string;
   appearance?: string;
   personality?: string;
+  script_id?: string;
+  episode_number?: number;
+  episode_title?: string;
+  scene_order?: number;
 }
 
 export interface ChatOptions {
@@ -39,8 +44,10 @@ export interface ChatIntent {
   reply?: string;
   editor_panel?: string;
   character_changes?: Record<string, string>;
-  creation_brief?: Record<string, unknown>;
+  creation_brief?: CreativeBrief | Record<string, unknown>;
   asset_type?: string;
+  asset_id?: string;
+  asset_name?: string;
   director_proposal?: string;
   scene_id?: string | null;
   character_id?: string | null;
@@ -73,6 +80,13 @@ export interface ChatIntent {
   decision?: ChatDecision;
   /** Decision-log entries the assistant kept from this reply (its remember list). */
   remembered?: { key: string; value: string; source: string }[];
+  /** storyboard: whether an existing scene opening image is present and editable via img2img. */
+  edit_current?: boolean;
+  has_storyboard?: boolean;
+  current_storyboard_url?: string;
+  /** finish_video / render_scenes: scene photos still needed before spending video credits. */
+  needs_storyboards?: boolean;
+  missing_storyboard_scenes?: string[];
 }
 
 /** One entry of the project's decision log (GET /decisions, internal/db/decisions.go). */

@@ -5,9 +5,10 @@
   import Mic from '@lucide/svelte/icons/mic';
   import type { Clip, VoiceLine as Item, VoiceoverResult, VoiceoverStatus, VoiceSound } from '$lib/composition/types';
   import type { ProviderInfo } from '$lib/api-types';
-  import { canSpeedUp, voiceoverSummary } from './speech.mjs';
+  import { canSpeedUp, voiceoverSummary } from './speech';
   let {
     clips,
+    selectedClipId = '',
     disabled = false,
     hasVoice = false,
     playhead = 0,
@@ -15,6 +16,7 @@
     onvoices
   }: {
     clips: Clip[];
+    selectedClipId?: string;
     disabled?: boolean;
     hasVoice?: boolean;
     playhead?: number;
@@ -35,6 +37,8 @@
     // keep: the clips' own voices speak; replace: they are muted and voice lines speak
     // when the characters say the lines in the clips.
     mode = $state<'keep' | 'replace'>('replace'),
+    scope = $state<'all' | 'selected'>('all'),
+    pickedClips = $state<Record<string, boolean>>({}),
     chosen = $state(false),
     status = $state<VoiceoverStatus | null>(null),
     offerSpeedUp = $state(false);
@@ -55,6 +59,11 @@
         if (seq !== statusSeq) return;
         status = r;
         if (!chosen) mode = r.recommended;
+        const next: Record<string, boolean> = {};
+        for (const n of r.native) {
+          next[n.clip_id] = pickedClips[n.clip_id] ?? (selectedClipId ? n.clip_id === selectedClipId : n.check === 'flagged');
+        }
+        pickedClips = next;
       })
       .catch(() => {
         if (seq === statusSeq) status = null;
@@ -78,7 +87,7 @@
     /* Defaults are fine. */
   }
   // Only offer providers that can actually speak (have a saved key).
-  get<ProviderInfo[]>('/settings/providers')
+  const providersReady = get<ProviderInfo[]>('/settings/providers')
     .then(list => {
       connected = ['elevenlabs', 'fish', 'gemini'].filter(n => list.some(p => p.name === n && p.configured));
       provider = connected.includes(saved.provider ?? '') ? saved.provider! : (connected[0] ?? '');
@@ -89,27 +98,32 @@
       provider = saved.provider ?? 'elevenlabs';
     });
   let sequence = 0;
+  let activeVoiceLoad: Promise<void> = Promise.resolve();
   async function loadVoices(p: string) {
     if (!p) return;
     const seq = ++sequence;
     loadingVoices = true;
     error = '';
-    try {
-      const r = await get<{ voices?: { id: string; name: string; description?: string }[] }>(
-        `/voice/catalog/${p}/voices?language=en`
-      );
-      if (seq !== sequence) return;
-      voices = r.voices ?? [];
-      if (voice && !voices.some(v => v.id === voice)) voices = [{ id: voice, name: 'Saved voice' }, ...voices];
-      if (!voice && voices.length) voice = (voices.find(v => /narrat/i.test(v.name)) ?? voices[0]).id;
-    } catch (e) {
-      if (seq === sequence) {
-        voices = [];
-        error = 'Could not list ' + LABEL[p] + ' voices. ' + errorMessage(e);
+    const runLoad = (async () => {
+      try {
+        const r = await get<{ voices?: { id: string; name: string; description?: string }[] }>(
+          `/voice/catalog/${p}/voices?language=en`
+        );
+        if (seq !== sequence) return;
+        voices = r.voices ?? [];
+        if (voice && !voices.some(v => v.id === voice)) voices = [{ id: voice, name: 'Saved voice' }, ...voices];
+        if (!voice && voices.length) voice = (voices.find(v => /narrat/i.test(v.name)) ?? voices[0]).id;
+      } catch (e) {
+        if (seq === sequence) {
+          voices = [];
+          error = 'Could not list ' + LABEL[p] + ' voices. ' + errorMessage(e);
+        }
+      } finally {
+        if (seq === sequence) loadingVoices = false;
       }
-    } finally {
-      if (seq === sequence) loadingVoices = false;
-    }
+    })();
+    activeVoiceLoad = runLoad;
+    await runLoad;
   }
   $effect(() => {
     void loadVoices(provider);
@@ -121,9 +135,28 @@
       /* Not critical. */
     }
   }
-  async function generate(speedUp = false) {
+  const activeReplaceIds = (): string[] | undefined => {
+    if (mode !== 'replace' || nativeCount <= 1 || scope !== 'selected') return undefined;
+    const ids = (status?.native ?? []).map(n => n.clip_id).filter(id => pickedClips[id]);
+    return ids.length ? ids : undefined;
+  };
+  export async function replaceSingleClip(clipId: string) {
+    await providersReady;
+    await activeVoiceLoad;
+    chosen = true;
+    mode = 'replace';
+    scope = 'selected';
+    pickedClips = { ...pickedClips, [clipId]: true };
+    await generate(true, [clipId], true);
+  }
+  async function generate(speedUp = false, explicitClipIds?: string[], skipConfirm = false) {
     if (working || disabled) return;
-    if (!speedUp && hasVoice && !confirm('Replace all voice lines on the Audio track, including typed ones? You can undo.')) return;
+    const replaceIds = explicitClipIds ?? activeReplaceIds();
+    if (mode === 'replace' && nativeCount > 1 && scope === 'selected' && !replaceIds?.length) {
+      error = 'Pick at least one clip to replace, or choose Replace all.';
+      return;
+    }
+    if (!speedUp && !skipConfirm && !replaceIds && hasVoice && !confirm('Replace all voice lines on the Audio track, including typed ones? You can undo.')) return;
     working = true;
     onbusy(true);
     error = '';
@@ -135,7 +168,8 @@
         clips,
         narrator: voice ? { provider, voice_id: voice } : {},
         mode,
-        speed_up: speedUp
+        speed_up: speedUp,
+        ...(replaceIds?.length ? { replace_clip_ids: replaceIds } : {})
       });
       const items = r.items ?? [];
       const skipped = r.skipped ?? [];
@@ -143,7 +177,17 @@
         note = skipped[0]?.reason ?? 'No script lines found. Add rendered scene videos from Media first.';
         return;
       }
-      await onvoices(items, { mode, native: r.native_clip_ids ?? [], mute: r.mute_clip_ids ?? [], lowerMusic: lower }, true);
+      await onvoices(
+        items,
+        {
+          mode,
+          native: r.native_clip_ids ?? [],
+          mute: r.mute_clip_ids ?? [],
+          lowerMusic: lower,
+          replacedClipIds: r.replaced_clip_ids ?? replaceIds
+        },
+        true
+      );
       note = voiceoverSummary(r) || 'Done.';
       if (!r.too_long?.length && !(r.overrun > 0.5)) note += ' Drag them on the Audio track to fine-tune.';
       offerSpeedUp = !speedUp && canSpeedUp(r);
@@ -208,7 +252,26 @@
    value="replace"
    bind:group={mode}
    onchange={()=>chosen=true}
-   disabled={working}/><span><span class="font-medium">Replace with character voices</span> · mutes those clips' own sound (their music and ambience too) and speaks each line when the character says it in the clip.</span></label>{#if statusLine}<p
+   disabled={working}/><span><span class="font-medium">Replace with character voices</span> · mutes those clips' own sound (their music and ambience too) and speaks each line when the character says it in the clip.</span></label>
+  {#if mode === 'replace' && nativeCount > 1}
+    <div class="ml-5 space-y-1.5 border-l border-border pl-2.5">
+      <div class="flex flex-wrap gap-3">
+        <label class="flex items-center gap-1.5"><input type="radio" name="voice-scope" value="all" bind:group={scope} disabled={working}/>All {nativeCount} clips</label>
+        <label class="flex items-center gap-1.5"><input type="radio" name="voice-scope" value="selected" bind:group={scope} disabled={working}/>Selected clip(s) only</label>
+      </div>
+      {#if scope === 'selected'}
+        <div class="space-y-1">
+          {#each status?.native ?? [] as n, idx (n.clip_id)}
+            <label class="flex items-center gap-2">
+              <input type="checkbox" bind:checked={pickedClips[n.clip_id]} disabled={working} />
+              <span class="truncate">Clip #{idx + 1} · {n.clip_id === selectedClipId ? 'selected on timeline · ' : ''}{n.check}</span>
+            </label>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/if}
+  {#if statusLine}<p
    class="text-muted-foreground">{statusLine}</p>{/if}</fieldset>{/if}
  {#if connected&&!connected.length}<div
    role="note"

@@ -10,11 +10,6 @@ type Replay struct {
 	Body   []byte
 }
 
-func (d *DB) ensureRequestReplay() error {
-	_, err := d.conn.Exec(`CREATE TABLE IF NOT EXISTS generation_requests(request_key TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,status INTEGER NOT NULL DEFAULT 0,body BLOB NOT NULL DEFAULT '',created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);CREATE INDEX IF NOT EXISTS generation_request_fingerprint ON generation_requests(fingerprint);`)
-	return err
-}
-
 // A pending response is deliberately retained after a crash: its side effects are uncertain.
 func (d *DB) BeginRequest(key, fingerprint string) (*Replay, error) {
 	tx, err := d.conn.Begin()
@@ -72,9 +67,6 @@ func (d *DB) AcknowledgeRequest(key, reason string) error {
 	}
 	if eligible != 1 {
 		return fmt.Errorf("request is not awaiting recovery")
-	}
-	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS generation_recovery_audit(request_key TEXT NOT NULL,reason TEXT NOT NULL,created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
-		return err
 	}
 	if _, err = tx.Exec(`UPDATE ops SET status='failed' WHERE status='reconciliation_required' AND id=(SELECT json_extract(CAST(body AS TEXT),'$.op_id') FROM generation_requests WHERE request_key=?)`, key); err != nil {
 		return err

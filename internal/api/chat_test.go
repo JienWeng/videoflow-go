@@ -231,3 +231,85 @@ func TestTryAgainWithNoFinishedVideoBecomesMakingTheSceneVideo(t *testing.T) {
 		t.Fatalf("action = %q scene = %q, want render_scene on %q", body.Intent.Action, body.Intent.SceneID, want)
 	}
 }
+
+func TestChatIncludesEpisodeMetadataAndDistinguishesDuplicateSceneTitles(t *testing.T) {
+	var plannerPrompt string
+	answer := `{"reply":"Which episode do you mean?","action":"none","decision":{"mode":"ask","reason":"options","question":"Pick the scene to edit:","options":[{"label":"Ep 1 · We Are Friends","value":"Delete Ep 1 We Are Friends"},{"label":"Ep 2 · We Are Friends","value":"Delete Ep 2 We Are Friends"}]}}`
+	s := routerServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/models" {
+			raw, _ := io.ReadAll(r.Body)
+			plannerPrompt = string(raw)
+		}
+		fakeChatModel(answer)(w, r)
+	})
+	project, _ := s.database.GetActiveProjectID()
+	ep1 := &models.Script{ProjectID: &project, Title: "Episode One", Summary: "First episode", DraftJSON: []byte("{}")}
+	ep2 := &models.Script{ProjectID: &project, Title: "Episode Two", Summary: "Second episode", DraftJSON: []byte("{}")}
+	if err := s.database.CreateScript(ep1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.database.CreateScript(ep2); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.database.CreateScene(&models.Scene{ProjectID: &project, ScriptID: &ep1.ID, SceneOrder: 1, Title: "We Are Friends", Summary: "On the bench", Duration: 8, AspectRatio: "9:16", CharacterIDsJSON: []byte("[]"), SceneJSON: []byte("{}")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.database.CreateScene(&models.Scene{ProjectID: &project, ScriptID: &ep2.ID, SceneOrder: 3, Title: "We Are Friends", Summary: "Under the big tree", Duration: 8, AspectRatio: "9:16", CharacterIDsJSON: []byte("[]"), SceneJSON: []byte("{}")}); err != nil {
+		t.Fatal(err)
+	}
+	w := call(t, s, "POST", "/chat", `{"message":"what is next?"}`)
+	if w.Code != 200 {
+		t.Fatalf("chat: %d %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Options struct {
+			Scenes []struct {
+				ID            string `json:"id"`
+				Title         string `json:"title"`
+				ScriptID      string `json:"script_id"`
+				EpisodeNumber int    `json:"episode_number"`
+				EpisodeTitle  string `json:"episode_title"`
+				SceneOrder    int    `json:"scene_order"`
+			} `json:"scenes"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Options.Scenes) != 2 {
+		t.Fatalf("expected 2 scenes, got %+v", body.Options.Scenes)
+	}
+	byScript := map[string]struct {
+		num, order int
+		title      string
+	}{}
+	for _, sc := range body.Options.Scenes {
+		byScript[sc.ScriptID] = struct {
+			num, order int
+			title      string
+		}{sc.EpisodeNumber, sc.SceneOrder, sc.EpisodeTitle}
+	}
+	if byScript[ep1.ID].num != 1 || byScript[ep1.ID].order != 1 || byScript[ep1.ID].title != "Episode One" {
+		t.Fatalf("ep1 metadata wrong: %+v", byScript[ep1.ID])
+	}
+	if byScript[ep2.ID].num != 2 || byScript[ep2.ID].order != 3 || byScript[ep2.ID].title != "Episode Two" {
+		t.Fatalf("ep2 metadata wrong: %+v", byScript[ep2.ID])
+	}
+	var req struct {
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(plannerPrompt), &req); err != nil || len(req.Messages) == 0 {
+		t.Fatalf("unmarshal planner request: err=%v body=%s", err, plannerPrompt)
+	}
+	var joined strings.Builder
+	for _, m := range req.Messages {
+		joined.WriteString(m.Content)
+		joined.WriteByte('\n')
+	}
+	content := joined.String()
+	if !strings.Contains(content, `"production_progress"`) || !strings.Contains(content, `"episode_number":1`) || !strings.Contains(content, `"episode_number":2`) || !strings.Contains(content, `"episode_title":"Episode Two"`) {
+		t.Fatalf("planner production_progress missing episode metadata: %s", content)
+	}
+}

@@ -2,10 +2,11 @@
   import { Handle, Position, type NodeProps } from '@xyflow/svelte';
   import { Users, Image, Clapperboard, ListVideo, Film, RefreshCw, Trophy } from '@lucide/svelte';
   import { Badge } from '$lib/components/ui/badge';
-  import { mediaUrl, isImage } from '$lib/api';
+  import { thumbUrl, isImage, isVideo } from '$lib/api';
+  import { editOutputHref } from '$lib/editor/links';
   import { kindColor, KIND_LABELS } from './transform';
 
-  let { data, selected }: NodeProps = $props();
+  let { id, data, selected }: NodeProps = $props();
 
   const icons: Record<string, typeof Users> = {
     character: Users,
@@ -27,12 +28,12 @@
   const generated = $derived(isDerived || isFinal);
   const preview = $derived(
     kind === 'character' && isImage(data.reference_preview_path as string)
-      ? mediaUrl(data.reference_preview_path as string)
+      ? thumbUrl(data.reference_preview_path as string, 320)
       : kind === 'asset' && isImage(data.file_path as string)
-      ? mediaUrl(data.file_path as string)
-      : kind === 'output' && data.thumbnail_path
-        ? mediaUrl(data.thumbnail_path as string)
-        : null
+        ? thumbUrl(data.file_path as string, 320)
+        : kind === 'output' && (data.thumbnail_path || isVideo(data.video_path as string))
+          ? thumbUrl((data.thumbnail_path || data.video_path) as string, 320)
+          : null
   );
   const status = $derived(kind === 'render_job' ? String(data.status ?? '') : null);
   const badgeVariant = $derived(
@@ -84,8 +85,19 @@
     class="truncate text-[11px] text-muted-foreground"
     title={(data.scene_titles as string[] ?? []).join(' → ')}>{(data.scene_titles as string[] ?? []).join(' → ')}</div>{/if}
   {#if preview}
-    <img src={preview} alt={String(data.label ?? '')} loading="lazy" class="mt-1 h-16 w-full rounded object-cover" />
+    <img src={preview} alt={String(data.label ?? '')} loading="lazy" class="mt-1 h-16 w-full rounded object-cover {kind === 'character' ? 'object-top' : 'object-center'}" />
   {/if}
+  {#if kind==='scene'&&data.onOpenScene}<button
+    type="button"
+    class="nodrag nopan mt-1.5 flex min-h-7 w-full items-center justify-center gap-1 rounded-md border border-border px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+    onclick={event => {
+      event.stopPropagation();
+      (data.onOpenScene as () => void)();
+    }}>Open scene</button>{/if}
+  {#if kind==='output'&&id}<a
+    href={editOutputHref(id)}
+    class="nodrag nopan mt-1.5 flex min-h-7 w-full items-center justify-center gap-1 rounded-md border border-border px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+    onclick={event => event.stopPropagation()}>Edit video</a>{/if}
   {#if kind==='character'&&data.onReferenceImages}<button
     type="button"
     class="nodrag nopan mt-2 flex min-h-8 w-full items-center justify-center gap-1.5 rounded-md border border-border px-2 text-xs text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"

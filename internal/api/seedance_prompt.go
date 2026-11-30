@@ -99,6 +99,19 @@ func (s *Server) writeScenePrompt(ctx context.Context, job *models.RenderJob, wr
 		clip.Audio = seedance.Native
 	}
 	clip.References = clipReferences(payload)
+	if chained, _ := payload["chain_from_scene"].(string); chained != "" && (payload["chained_from_output"] != nil || payload["chain_from_output"] != nil) {
+		clip.ChainedFrom = chained
+	}
+	if payload["director_end_frame"] != nil || payload["end_frame_asset_id"] != nil {
+		if endLabel, _ := payload["end_frame_label"].(string); strings.TrimSpace(endLabel) != "" {
+			clip.EndFrame = strings.TrimSpace(endLabel)
+		} else {
+			clip.EndFrame = "target closing image"
+		}
+	}
+	if fix, _ := payload["visual_correction"].(string); strings.TrimSpace(fix) != "" {
+		clip.VisualCorrection = strings.TrimSpace(fix)
+	}
 	clip.Voices = textValues(payload["reference_voices"])
 	if track, _ := payload["voice_track"].(string); track != "" && len(textValues(payload["audio_urls"])) == 1 {
 		clip.Voices, clip.VoiceTrack = nil, true

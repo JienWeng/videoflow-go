@@ -243,12 +243,7 @@ func (s *Server) stageInputs(ctx context.Context, projectID string, progress pro
 
 // characterHasVoice says whether the character has an approved, usable saved voice.
 func (s *Server) characterHasVoice(projectID, characterID string) bool {
-	doc, err := s.database.GetVoiceDocument(projectID, "profile", characterID)
-	var profile VoiceProfile
-	if err != nil || json.Unmarshal(doc.Data, &profile) != nil {
-		return false
-	}
-	return profile.Approved && (voiceChoice{Provider: profile.Provider, VoiceID: profile.VoiceID}).usable()
+	return s.savedVoice(projectID, characterID).usable()
 }
 
 // stageScene is a scene's facts: VideoSeconds is the new video seconds making it would

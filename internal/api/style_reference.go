@@ -13,11 +13,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
 	"videoflow-go/internal/providers"
 )
@@ -72,8 +72,8 @@ func referenceImages(ctx context.Context, data []byte) ([]string, string, error)
 	if !referenceIsVideo(data) {
 		return nil, "", fmt.Errorf("unsupported reference; upload PNG, JPEG, GIF, WebP, MP4, MOV or WebM")
 	}
-	binary, err := exec.LookPath("ffmpeg")
-	if err != nil {
+	eng := media.NewMediaEngine()
+	if !eng.Available() {
 		return nil, "", fmt.Errorf("FFmpeg is required to analyze video references")
 	}
 	dir, err := os.MkdirTemp("", "videoflow-style-*")
@@ -85,11 +85,8 @@ func referenceImages(ctx context.Context, data []byte) ([]string, string, error)
 	if err = os.WriteFile(source, data, 0600); err != nil {
 		return nil, "", err
 	}
-	bounded, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
 	// Only local file decoding is allowed. Four sparse frames provide visual direction, not full-video understanding.
-	command := exec.CommandContext(bounded, binary, "-v", "error", "-nostdin", "-threads", "2", "-protocol_whitelist", "file,pipe", "-i", source, "-an", "-sn", "-vf", "fps=1/5:round=up,scale=768:768:force_original_aspect_ratio=decrease", "-frames:v", "4", filepath.Join(dir, "frame-%02d.jpg"))
-	if err = command.Run(); err != nil {
+	if err = eng.SampleJPEG(ctx, 45*time.Second, source, filepath.Join(dir, "frame-%02d.jpg"), "fps=1/5:round=up,scale=768:768:force_original_aspect_ratio=decrease", 4, nil, false); err != nil {
 		return nil, "", fmt.Errorf("could not decode the video reference; upload a playable MP4 or WebM clip")
 	}
 	frames, _ := filepath.Glob(filepath.Join(dir, "frame-*.jpg"))

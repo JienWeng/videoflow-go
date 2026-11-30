@@ -11,8 +11,12 @@
   type AuthState = { signed_in?: boolean; login?: Login | null };
   let { engines = [], highlight = '', onchange = () => {} }: { engines?: Engine[]; highlight?: string; onchange?: () => void } = $props();
 
-  const NAMES: Record<string, string> = { codex: 'Codex', claude: 'Claude Code' };
-  const ACCOUNTS: Record<string, string> = { codex: 'ChatGPT account', claude: 'Claude account (Pro or Max)' };
+  const NAMES: Record<string, string> = { codex: 'Codex', claude: 'Claude Code', agy: 'Gemini (AGY)' };
+  const ACCOUNTS: Record<string, string> = {
+    codex: 'ChatGPT account',
+    claude: 'Claude account (Pro or Max)',
+    agy: 'Google account (Antigravity)'
+  };
   let logins: Record<string, Login | null> = $state({});
   let pasted: Record<string, string> = $state({});
   let busy: Record<string, boolean> = $state({});
@@ -65,16 +69,16 @@
   }
 </script>
 
-<div class="grid gap-3 sm:grid-cols-2">
+<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
   {#each engines as item (item.engine)}
     {@const login = logins[item.engine]}
     <section
       class="rounded-lg border p-4 {highlight === item.engine && !item.signed_in ? 'border-primary' : 'border-border'}"
-      aria-label={`${NAMES[item.engine]} connection`}>
+      aria-label={`${NAMES[item.engine] ?? item.engine} connection`}>
       <div class="flex items-start justify-between gap-3">
         <div class="min-w-0">
           <h3 class="font-medium">{NAMES[item.engine] ?? item.engine}</h3>
-          <p class="mt-0.5 text-xs text-muted-foreground">Uses your {ACCOUNTS[item.engine]}</p>
+          <p class="mt-0.5 text-xs text-muted-foreground">Uses your {ACCOUNTS[item.engine] ?? 'account'}</p>
         </div>
         {#if item.signed_in}<span
           class="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300"><Check
@@ -83,7 +87,7 @@
       </div>
 
       {#if !item.installed}
-        <p class="mt-3 text-sm text-muted-foreground">Not available on this server. The Docker version includes it; for a manual install, add the {NAMES[item.engine]} command-line tool.</p>
+        <p class="mt-3 text-sm text-muted-foreground">Not available on this server. The Docker version includes it; for a manual install, add the {NAMES[item.engine] ?? item.engine} command-line tool.</p>
       {:else if active(login)}
         <ol class="mt-4 space-y-4 text-sm">
           <li>
@@ -107,12 +111,12 @@
               class="size-4 animate-spin" />Waiting for you to approve… this page updates by itself.</li>
           {:else if login!.needs_code}
             <li>
-              <p class="font-medium">2. Paste the code shown after you sign in</p>
+              <p class="font-medium">{item.engine === 'agy' ? '2. Paste the code (or redirect URL) shown after you sign in' : '2. Paste the code shown after you sign in'}</p>
               <form class="mt-2 flex flex-wrap gap-2" onsubmit={e => submit(item.engine, e)}>
                 <input
                   class="min-h-11 min-w-0 flex-1 rounded-md border border-input bg-background px-3 font-mono text-sm"
-                  aria-label={`${NAMES[item.engine]} sign-in code`}
-                  placeholder="Paste code"
+                  aria-label={`${NAMES[item.engine] ?? item.engine} sign-in code`}
+                  placeholder={item.engine === 'agy' ? 'Paste code or URL' : 'Paste code'}
                   autocomplete="off"
                   spellcheck="false"
                   bind:value={pasted[item.engine]}

@@ -24,7 +24,7 @@ func (s *Server) registerDirectorEnsureRoute() {
 		// An engine counts as connected unless its CLI clearly says it is signed out.
 		connected := map[string]bool{}
 		preferred := ""
-		for _, name := range []string{"claude", "codex"} {
+		for _, name := range []string{"claude", "codex", "agy"} {
 			if _, e := s.directorRunner.Available(name); e == nil && !s.authManager().Status(r.Context(), name).SignedOut {
 				connected[name] = true
 				if preferred == "" {

@@ -6,7 +6,7 @@
   import AssetDescriptionEditor from '$lib/assets/AssetDescriptionEditor.svelte';
   import CharacterReferences from './CharacterReferences.svelte';
   import SceneSpokenScript from '$lib/scenes/SceneSpokenScript.svelte';
-  import { changedFields } from '$lib/scenes/drafts.mjs';
+  import { changedFields } from '$lib/scenes/drafts';
   import { beforeNavigate } from '$app/navigation';
   import { untrack } from 'svelte';
   import type { Node } from '@xyflow/svelte';
@@ -17,8 +17,9 @@
   import { Badge } from '$lib/components/ui/badge';
   import { Separator } from '$lib/components/ui/separator';
   import { toast } from 'svelte-sonner';
-  import { Captions, Clapperboard, History, RefreshCw, Sparkles, Trash2, X } from '@lucide/svelte';
-  import { get, put, patch, post, del, mediaUrl, isImage } from '$lib/api';
+  import { Captions, Clapperboard, History, RefreshCw, Sparkles, Trash2, Upload, X } from '@lucide/svelte';
+  import { APIError, get, put, patch, post, del, upload, mediaUrl, isImage } from '$lib/api';
+  import { uploadProblem } from '$lib/upload-limits';
   import type { Asset, Character, EditRevision, GraphNodeData, Scene, Shot } from '$lib/api-types';
 
   type Trait = { name: string; value: string };
@@ -107,6 +108,7 @@
   let refineInstruction = $state('');
   let refining = $state(false);
   let confirmingDelete = $state(false);
+  let forceDetachDelete = $state(false);
   let deleting = $state(false);
   let confirmTimer: ReturnType<typeof setTimeout> | undefined;
   let showHistory = $state(false);
@@ -115,9 +117,14 @@
 
   // Output node action: make another take.
   let retrying = $state(false);
+  let assetFileOverride = $state<string | null>(null);
+  let replacingImage = $state(false);
+  let tweakingImage = $state(false);
+  let tweakPrompt = $state('');
+  let replaceInput = $state<HTMLInputElement | null>(null);
 
   export function canLeave() {
-    if (saving || refining || reverting || deleting) return false;
+    if (saving || refining || reverting || deleting || replacingImage || tweakingImage) return false;
     return !formDirty || confirm('Discard unsaved changes?');
   }
   export function hasUnsavedChanges() {
@@ -149,9 +156,12 @@
     baseline = '';
     refineInstruction = '';
     confirmingDelete = false;
+    forceDetachDelete = false;
     showHistory = false;
     revisions = [];
     formDirty = false;
+    assetFileOverride = null;
+    tweakPrompt = '';
     if (shown && String(d.kind) === 'scene') {
       form = {
         title: String(d.label ?? ''),
@@ -429,22 +439,87 @@
     if (!shown) return;
     if (!confirmingDelete) {
       confirmingDelete = true;
+      forceDetachDelete = false;
       clearTimeout(confirmTimer);
-      confirmTimer = setTimeout(() => (confirmingDelete = false), 3000);
+      confirmTimer = setTimeout(() => {
+        confirmingDelete = false;
+        forceDetachDelete = false;
+      }, 3000);
       return;
     }
     clearTimeout(confirmTimer);
     deleting = true;
     try {
-      const r = await del<{ detached_from: number }>(`/assets/${shown.id}`);
-      toast.success(`Asset deleted (detached from ${r.detached_from} place${r.detached_from === 1 ? '' : 's'}).`);
+      const r = await del<{ detached_from?: number }>(
+        `/assets/${encodeURIComponent(shown.id)}${forceDetachDelete ? '?force=1' : ''}`
+      );
+      toast.success(
+        r.detached_from
+          ? `Asset deleted (detached from ${r.detached_from} place${r.detached_from === 1 ? '' : 's'}).`
+          : 'Asset deleted.'
+      );
+      forceDetachDelete = false;
+      confirmingDelete = false;
       onsaved();
       onclose();
     } catch (err) {
-      toast.error(errorMessage(err));
+      if (err instanceof APIError && err.status === 409 && !forceDetachDelete) {
+        forceDetachDelete = true;
+        confirmingDelete = true;
+        clearTimeout(confirmTimer);
+        confirmTimer = setTimeout(() => {
+          confirmingDelete = false;
+          forceDetachDelete = false;
+        }, 5000);
+        toast.info('This asset is attached in the project. Click Detach & delete to unlink and remove it.');
+      } else {
+        forceDetachDelete = false;
+        confirmingDelete = false;
+        toast.error(errorMessage(err));
+      }
     } finally {
       deleting = false;
-      confirmingDelete = false;
+    }
+  }
+
+  async function replaceAssetImage(file: File) {
+    if (!shown || replacingImage || tweakingImage) return;
+    const problem = uploadProblem([file]);
+    if (problem) {
+      toast.error(problem);
+      return;
+    }
+    replacingImage = true;
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const updated = await upload<Asset>(`/assets/${encodeURIComponent(shown.id)}/replace-file`, formData);
+      assetFileOverride = updated.file_path ?? null;
+      if (updated.updated_at) form.updated_at = updated.updated_at;
+      toast.success('Image replaced everywhere this asset is used.');
+      onsaved();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      replacingImage = false;
+    }
+  }
+
+  async function tweakAssetImage() {
+    const instruction = tweakPrompt.trim();
+    if (!shown || !instruction || replacingImage || tweakingImage) return;
+    tweakingImage = true;
+    try {
+      const updated = await post<Asset>(`/assets/${encodeURIComponent(shown.id)}/tweak`, { instruction });
+      assetFileOverride = updated.file_path ?? null;
+      if (updated.updated_at) form.updated_at = updated.updated_at;
+      tweakPrompt = '';
+      toast.success('Image tweaked in place.');
+      onsaved();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      tweakingImage = false;
     }
   }
 
@@ -455,7 +530,8 @@
         ? mediaUrl(data.file_path)
         : null
   );
-  const imageSrc = $derived(kind === 'asset' && isImage(data.file_path) ? mediaUrl(data.file_path) : null);
+  const currentAssetPath = $derived(assetFileOverride ?? data.file_path);
+  const imageSrc = $derived(kind === 'asset' && isImage(currentAssetPath) ? mediaUrl(currentAssetPath) : null);
 </script>
 
 <svelte:window onkeydown={onWindowKeydown} />
@@ -610,6 +686,52 @@
           onclick={()=>onopencharacterrefs?.(form.character_id ?? '')}>Character reference images</Button>{/if}
         {#if imageSrc}
           <img src={imageSrc} alt={String(data.label ?? '')} class="w-full rounded-md border border-border object-cover" />
+          <div class="rounded-md border border-border/70 bg-muted/20 p-2.5 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <div class="text-xs font-medium">Update image</div>
+                <div class="text-[11px] text-muted-foreground">Keeps scene &amp; canvas links</div>
+              </div>
+              <input
+                bind:this={replaceInput}
+                type="file"
+                accept="image/png,image/jpeg,image/gif,image/webp"
+                class="hidden"
+                onchange={(e) => {
+                  const f = e.currentTarget.files?.[0];
+                  e.currentTarget.value = '';
+                  if (f) void replaceAssetImage(f);
+                }}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                class="h-7 px-2 text-xs"
+                disabled={replacingImage || tweakingImage || deleting || saving}
+                onclick={() => replaceInput?.click()}
+              >
+                <Upload class="size-3.5 mr-1" />{replacingImage ? 'Replacing…' : 'Replace'}
+              </Button>
+            </div>
+            <div class="flex gap-1.5">
+              <Input
+                class="h-7 text-xs"
+                placeholder="AI tweak (e.g. warmer sunset light)…"
+                disabled={replacingImage || tweakingImage || deleting || saving}
+                bind:value={tweakPrompt}
+                onkeydown={(e) => e.key === 'Enter' && tweakPrompt.trim() && void tweakAssetImage()}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                class="h-7 px-2 text-xs shrink-0"
+                disabled={replacingImage || tweakingImage || deleting || saving || !tweakPrompt.trim()}
+                onclick={() => void tweakAssetImage()}
+              >
+                <Sparkles class="size-3.5 mr-1" />{tweakingImage ? 'Tweaking…' : 'AI tweak'}
+              </Button>
+            </div>
+          </div>
         {/if}
         <div class="grid gap-2 text-sm">
           <div class="flex justify-between gap-2">
@@ -618,7 +740,7 @@
           </div>
           <div class="flex justify-between gap-2">
             <span class="text-muted-foreground">File</span>
-            <span class="truncate">{data.file_path}</span>
+            <span class="truncate">{currentAssetPath}</span>
           </div>
         </div>
         {#if loadingRecord}<p role="status">Loading identity…</p>{:else if recordError}<p role="alert" class="text-destructive">{recordError}</p>{:else}
@@ -653,7 +775,7 @@
 
         <Button variant="destructive" class="hover:text-foreground" onclick={deleteAsset} disabled={deleting}>
           <Trash2 class="size-4 mr-1" />
-          {deleting ? 'Deleting…' : confirmingDelete ? 'Confirm delete' : 'Delete asset'}
+          {deleting ? 'Deleting…' : forceDetachDelete ? 'Detach & delete' : confirmingDelete ? 'Confirm delete' : 'Delete asset'}
         </Button>
       {:else if kind === 'final_video'}
         <!-- svelte-ignore a11y_media_has_caption -->

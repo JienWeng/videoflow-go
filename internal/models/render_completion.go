@@ -1,6 +1,9 @@
 package models
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // CompleteSceneRenders distinguishes a finished plan from one finished subclip.
 // Callers requiring playable outputs filter out jobs without saved outputs first.
@@ -30,6 +33,9 @@ func CompleteSceneRenders(jobs []RenderJob) map[string]bool {
 		if saved.Unit.Key == "" {
 			complete[*job.SceneID] = true
 			continue
+		}
+		if saved.Plan == "" {
+			saved.Plan = strings.SplitN(saved.Unit.Key, ":", 2)[0]
 		}
 		if saved.Plan == "" || saved.Unit.Count < 1 || saved.Unit.Count > 600 || saved.Unit.Index < 0 || saved.Unit.Index >= saved.Unit.Count {
 			continue

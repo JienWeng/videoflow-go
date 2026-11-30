@@ -60,7 +60,7 @@ func TestGuidedCharacterToTwoOutputsAndCombinedExport(t *testing.T) {
 			referenceImages.Add(1)
 			w.Write([]byte(`{"data":[{"b64_json":"iVBORw0KGgo=","media_type":"image/png"}]}`))
 		case r.URL.Path == "/videos/models":
-			w.Write([]byte(`{"data":[{"id":"google/veo-3.1-lite","supported_durations":[1],"supported_aspect_ratios":["16:9"],"supported_frame_images":["first_frame"]}]}`))
+			w.Write([]byte(`{"data":[{"id":"bytedance/seedance-2.0","supported_durations":[1],"supported_aspect_ratios":["16:9"],"supported_frame_images":["first_frame"]}]}`))
 		case r.URL.Path == "/videos":
 			var body map[string]any
 			json.NewDecoder(r.Body).Decode(&body)

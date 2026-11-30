@@ -1,4 +1,4 @@
-import {test} from 'node:test';import assert from 'node:assert/strict';import {parseDescription,formatDescription} from './description.mjs';
+import {test} from 'node:test';import assert from 'node:assert/strict';import {parseDescription,formatDescription} from './description.ts';
 const raw=`Storyboard keyframe of Pawprints to Mama. Pip follows the pawprints.
 A lost stray puppy finds his mother.
 Visual style: warm 2D picture book

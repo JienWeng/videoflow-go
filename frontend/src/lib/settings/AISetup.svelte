@@ -50,6 +50,7 @@
       provider: string;
       service: string;
       ready: boolean;
+      auto_lock?: boolean;
       options: { id: string; label: string; ready: boolean }[];
     };
   };
@@ -71,12 +72,12 @@
     services = $state<Services | null>(null);
   let error = $state(''),
     busy = $state('');
-  // Sign-in state of the local AI tools (Codex, Claude Code) that run the assistant.
+  // Sign-in state of the local AI tools (Codex, Claude Code, Gemini (AGY)) that run the assistant.
   let tools = $state<DirectorStatus | null>(null),
     connectOpen = $state(false),
     connectChecked = false;
   const connectedTools = $derived((tools?.engines ?? []).filter(e => e.signed_in).length);
-  const engineName: Record<string, string> = { claude: 'Claude Code', codex: 'Codex' };
+  const engineName: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', agy: 'Gemini (AGY)' };
   const select = 'h-9 min-w-0 max-w-full rounded-md border border-input bg-background px-2 text-sm';
 
   async function load() {
@@ -129,6 +130,7 @@
   const pictureModel = (model: string) =>
     change('pictures', () => put('/settings/app', { image_model: model, ref_image_model: model }));
   const voice = (provider: string) => change('voice', () => put('/voice/preferences', { primary_provider: provider }));
+  const toggleAutoVoiceLock = (enabled: boolean) => change('voice', () => put('/voice/preferences', { auto_lock: enabled }));
   const listener = (provider: string) => change('listening', () => put('/settings/app', { listen_provider: provider }));
   onMount(() => void load());
   const usable = $derived(services?.services.filter(s => s.usable) ?? []);
@@ -190,13 +192,13 @@
                 </select>
               </label>
             </div>
-            <p class="text-xs text-muted-foreground">Applies to the open conversation. To use {setup.assistant.engine === 'claude' ? 'Codex' : 'Claude Code'} instead, start a new conversation from the picker above the chat. Its characters and reference pictures are chosen there too.</p>
+            <p class="text-xs text-muted-foreground">Applies to the open conversation. To use another AI instead, start a new conversation from the picker above the chat. Its characters and reference pictures are chosen there too.</p>
           {:else}
             <p class="text-sm text-muted-foreground">Open the chat and start a conversation to choose its AI.</p>
           {/if}
         </div>
         <details id="connect" bind:open={connectOpen} class="rounded-md border border-border px-3 lg:col-span-2">
-          <summary class="min-h-11 cursor-pointer py-3 text-sm font-medium">Connect Codex or Claude Code <span
+          <summary class="min-h-11 cursor-pointer py-3 text-sm font-medium">Connect Codex, Claude Code or Gemini (AGY) <span
             class="font-normal text-muted-foreground">· {(tools?.engines ?? [])
                 .map(
                   e =>
@@ -204,14 +206,15 @@
                 )
                 .join(' · ') || 'status unavailable'}</span></summary>
           <div class="grid gap-4 pb-4 text-sm">
-            <p class="max-w-prose text-muted-foreground">The assistant runs on Codex or Claude Code with your own account. Connect at least one; you only need to do this once.</p>
+            <p class="max-w-prose text-muted-foreground">The assistant runs on Codex, Claude Code or Gemini (AGY) with your own account. Connect at least one; you only need to do this once.</p>
             {#if tools?.all_text_local === false}<p role="alert" class="text-destructive">Local planning is disabled in the backend configuration.</p>{/if}
             <AgentConnect engines={tools?.engines ?? []} highlight={setup.assistant.engine ?? ''} onchange={() => void load()} />
             <details>
               <summary class="cursor-pointer py-2 text-muted-foreground">Prefer the terminal?</summary>
               <p class="mt-2 max-w-prose text-muted-foreground">On the computer hosting VideoFlow, run one of these from the project folder:</p>
               <pre class="mt-3 overflow-x-auto rounded-md border border-border bg-muted/30 p-3 text-xs leading-relaxed"><code>docker compose exec backend codex login --device-auth
-docker compose exec backend claude auth login</code></pre>
+docker compose exec backend claude auth login
+docker compose exec backend agy acp --login</code></pre>
               <p class="mt-3 max-w-prose text-muted-foreground">Sign-in is stored in the backend, not your browser, so a login on your own computer doesn't count.</p>
               {#if tools?.host_requirement}<p class="mt-3 max-w-prose text-muted-foreground">{tools.host_requirement}</p>{/if}
               {#each tools?.engines ?? [] as item (item.engine)}{#if item.reason}<p
@@ -304,7 +307,17 @@ docker compose exec backend claude auth login</code></pre>
               {#each setup.voice.options as o (o.id)}<option value={o.id} disabled={!o.ready}>{o.label}{o.ready ? '' : ' (no key saved)'}</option>{/each}
             </select>
           </label>
-          <p class="text-xs text-muted-foreground">Each character's own voice is chosen in <a class="underline" href="/voices">Voices</a>.</p>
+          <label class="flex items-center gap-2 text-xs text-foreground">
+            <input
+              type="checkbox"
+              class="accent-primary"
+              checked={!!setup.voice.auto_lock}
+              disabled={busy === 'voice' || !setup.voice.ready}
+              onchange={e => void toggleAutoVoiceLock(e.currentTarget.checked)}
+            />
+            Auto-lock consistent voices on next run
+          </label>
+          <p class="text-xs text-muted-foreground">Automatically picks distinct voices for each character and uses voice-first lip-sync on ArgoLink. Customize voices anytime in <a class="underline" href="/voices">Voices</a>.</p>
         </div>
       </li>
 

@@ -1,29 +1,30 @@
 # Local director, voices and editing
 
-Current source routes all planning and writing through your selected local **Codex** or **Claude Code** session. OpenRouter remains the vision/transcription route. fal.ai is the default new image/video route; BytePlus direct video remains selectable. Older published v0.3.2 packages do not contain this integration.
+Current source routes all planning and writing through your selected local **Codex**, **Claude Code** or **Gemini (AGY)** (`agy`) session. OpenRouter remains the vision/transcription route. fal.ai is the default new image/video route; BytePlus direct video remains selectable. Older published v0.3.2 packages do not contain this integration.
 
 ## Set up the local engine
 
-For native backends, install and sign in to [Codex CLI](https://developers.openai.com/codex/cli/) or [Claude Code](https://code.claude.com/docs/en/setup) on the **same host and OS account as the VideoFlow backend**. Docker builds bundle Codex 0.169.0 and Claude Code 2.1.325. Installation detection does not prove login, account entitlement, quota or successful inference. The app reports a failed native turn instead of falling back to a paid OpenRouter text call.
+For native backends, install and sign in to [Codex CLI](https://developers.openai.com/codex/cli/), [Claude Code](https://code.claude.com/docs/en/setup) or [Antigravity CLI (`agy`)](https://antigravity.google/docs/install) on the **same host and OS account as the VideoFlow backend**. Docker builds bundle Codex 0.169.0, Claude Code 2.1.325 and Antigravity CLI (`agy`). Installation detection does not prove login, account entitlement, quota or successful inference. The app reports a failed native turn instead of falling back to a paid OpenRouter text call.
 
 A backend inside Docker uses its own bundled CLIs and authentication, not the login on your computer. After rebuilding, sign in from the project folder on the backend host using one of:
 
 ```sh
 docker compose exec backend codex login --device-auth
 docker compose exec backend claude auth login
+docker compose exec backend agy acp --login
 ```
 
 Follow the provider's official flow in your browser/terminal. Codex device login must be enabled for your account/workspace; if unavailable, use the official authentication fallback. The `videoflow-agent-auth` named volume mounts `/home/videoflow`, preserving CLI credentials, configuration and native histories across container recreation. It is separate from public media storage and the project-data volume; keep it private and never export it in a project JSON. `docker compose down -v` deletes both named volumes. No host credentials are imported automatically. Existing installations need `docker compose up --build -d` to receive the bundled tools.
 
-Provider/media keys are configured separately in Settings. Optional executable overrides are `VIDEOFLOW_CODEX_BIN` and `VIDEOFLOW_CLAUDE_BIN`; these are server environment settings, not arbitrary browser commands. Packaged native desktop previews still require separately installed CLIs.
+Provider/media keys are configured separately in Settings. Optional executable overrides are `VIDEOFLOW_CODEX_BIN`, `VIDEOFLOW_CLAUDE_BIN` and `VIDEOFLOW_AGY_BIN`; these are server environment settings, not arbitrary browser commands. Packaged native desktop previews still require separately installed CLIs.
 
-1. Open **Local sessions** (`/director`), choose an engine and create a named session.
+1. Open **Studio** (`/`), open the AI session selector, choose an engine, and create a named session.
 2. Select the characters and reference assets, then save the selection. Full appearance, personality, visual/voice rules, sample dialogue and reference bindings are included. In Assets, open a file and save identity locks such as `kind: car`, `color: red`.
 3. Use Studio chat, Create video, idea development, scene/shot planning, character bibles or refinements. These use the selected native engine. Text tasks retain the project/session captured when the request started, including background work.
 4. Review/edit action cards and press Run. Create pauses after generating keyframes: approve/reject them in Assets, refresh approvals, then explicitly Render each scene. Approval alone never submits video. Native agents prepare structured proposals; they have command tools disabled and cannot execute provider calls through the app. Selected image references and locked traits are passed to keyframe generation. Changing a selected asset/character invalidates earlier chat proposals, including edits while the native agent is responding. Frozen identity/voice bindings are rechecked at the provider submission boundary.
 5. Return to Local sessions to inspect recorded turns, change sessions, cancel an active turn, or acknowledge an interrupted/failed turn after reviewing it. A fresh session has no native ID until its first turn starts. Saved sessions resume the exact native ID; selecting another engine creates a different session.
 
-The native CLI owns its conversation storage. VideoFlow records a project-scoped index, requests/results and recovery states; it does not fabricate a resumed session from browser chat history or parse private native transcript files. The private workspace is beside the database under `.videoflow-agent-workspaces/<project>/<session>/`, outside served media storage. It contains app-owned AGENTS.md, CLAUDE.md, llms.txt and pinned project-local HyperFrames skills. Global agent settings are not overwritten. HyperFrames planning receives the reviewed skill contract directly because planner tools are disabled. Native JSONL events are consumed by the backend; token-by-token chat rendering is not provided.
+The native CLI owns its conversation storage. VideoFlow records a project-scoped index, requests/results and recovery states; it does not fabricate a resumed session from browser chat history or parse private native transcript files. The private workspace is beside the database under `.videoflow-agent-workspaces/<project>/<session>/`, outside served media storage. It contains app-owned AGENTS.md, CLAUDE.md, GEMINI.md, llms.txt and pinned project-local HyperFrames skills. Global agent settings are not overwritten. HyperFrames planning receives the reviewed skill contract directly because planner tools are disabled. Native JSONL events are consumed by the backend; token-by-token chat rendering is not provided.
 
 Interrupted turns are not replayed automatically. Review the saved native session before acknowledging and sending a new instruction. The model's final JSON and the application's operation result are separate: valid JSON alone does not prove a requested generation succeeded. Activity and saved media provide execution status.
 
@@ -37,7 +38,7 @@ Approved script supplies wording. Final audio supplies timing. Alignment produce
 
 ## Local composition editing
 
-Open **Compositions** (`/compositions`). Reuse project uploads and completed video outputs, arrange normal-speed clip/audio rows, edit start/trim/duration and canvas settings, and import approved captions from the selected output. Imported cues retain source IDs and are edited in their source caption editor; trims that cut through a cue require review. Re-import after changing bound clip timing.
+Open **Edit video** (`/?view=edit`). Reuse project uploads and completed video outputs, arrange normal-speed clip/audio rows, edit start/trim/duration and canvas settings, and import approved captions from the selected output. Imported cues retain source IDs and are edited in their source caption editor; trims that cut through a cue require review. Re-import after changing bound clip timing.
 
 Describe an edit and use **Plan with local session** to populate a reviewable draft. Planning neither saves nor renders. **Save source revision**, then lint/check, review snapshots and explicitly render/import a derived asset. Every edit invalidates the prior Run revision. Advanced JSON is optional. Source files and captions are checked for changes before export; originals remain intact.
 
@@ -47,7 +48,7 @@ OpenCut is **not integrated**. Its current repository is being rewritten and the
 
 ## Verification scope
 
-[Component/E2E coverage](audits/component-e2e-coverage.md) records tested routes, controls and gaps. Tests use fake native processes and mocked paid services with real local FFmpeg/Chrome media checks. They do not prove live account access, generated identity/voice quality, every possible browser/device state or an OpenCut round trip. No paid inference is needed to run those fixtures.
+Automated unit and integration tests use fake native processes and mocked paid services with real local FFmpeg/Chrome media checks. They do not prove live account access, generated identity/voice quality, every possible browser/device state, or an OpenCut round trip. No paid inference is needed to run those fixtures.
 
 
 ### Canvas workspace

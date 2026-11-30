@@ -110,10 +110,7 @@ func (s *Server) handleChatReview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 409)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Minute)
-	s.directorCancels.Store(session.ID, cancel)
-	var cleanupOnce sync.Once
-	cleanup := func() { cleanupOnce.Do(func() { cancel(); s.directorCancels.Delete(session.ID) }) }
+	ctx, cleanup := s.withDirectorTurnTimeout(r.Context(), session.ID, 8*time.Minute)
 	defer cleanup()
 	result := specialistReview{Subagents: make([]specialistResult, len(specialistRoles))}
 	contextJSON, _ := json.Marshal(map[string]any{"project": snapshot, "selected_item": selected, "saved_story": story})

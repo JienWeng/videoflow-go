@@ -7,7 +7,7 @@
   import type { ProjectStylePreset, StyleCatalog, StyleFields } from '$lib/api-types';
   import { Button } from '$lib/components/ui/button';
   import StyleCards from './StyleCards.svelte';
-  import { normalizeBrief, missingBriefFields } from './brief.mjs';
+  import { normalizeBrief, missingBriefFields } from './brief';
   type Brief = ReturnType<typeof normalizeBrief>;
   let {
     value = $bindable(normalizeBrief()),

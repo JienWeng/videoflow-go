@@ -10,7 +10,7 @@
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
   import ScriptFitReview from './ScriptFitReview.svelte';
-  import { budgetText, fitBar, moveLine, sceneSpokenLines, secondsText, speakerLabel, type SpokenLine } from './spoken.mjs';
+  import { budgetText, fitBar, moveLine, sceneSpokenLines, secondsText, speakerLabel, type SpokenLine } from './spoken';
 
   // What the scene's characters and narrator say, as the story saved it. The panel loads
   // the scene itself so the story workspace and the canvas panel show the same lines.

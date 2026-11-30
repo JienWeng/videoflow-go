@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -68,10 +69,11 @@ const loginTTL = 15 * time.Minute
 
 // AuthManager runs at most one sign-in per engine.
 type AuthManager struct {
-	runner *Runner
-	mu     sync.Mutex
-	logins map[string]*Login
-	cache  map[string]cachedAuth
+	runner  *Runner
+	mu      sync.Mutex
+	logins  map[string]*Login
+	cache   map[string]cachedAuth
+	checkMu map[string]*sync.Mutex
 	// epoch counts the sign-ins that have ended for an engine. A check that began before
 	// one ended may carry an out-of-date answer, so it must not be remembered.
 	epoch map[string]int
@@ -84,10 +86,30 @@ type cachedAuth struct {
 	at        time.Time
 }
 
-const authCacheTTL = 30 * time.Second
+const authCacheTTL = 2 * time.Minute
 
 func NewAuthManager(r *Runner) *AuthManager {
-	return &AuthManager{runner: r, logins: map[string]*Login{}, cache: map[string]cachedAuth{}, epoch: map[string]int{}}
+	return &AuthManager{
+		runner:  r,
+		logins:  map[string]*Login{},
+		cache:   map[string]cachedAuth{},
+		checkMu: map[string]*sync.Mutex{},
+		epoch:   map[string]int{},
+	}
+}
+
+func (m *AuthManager) engineLock(engine string) *sync.Mutex {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.checkMu == nil {
+		m.checkMu = map[string]*sync.Mutex{}
+	}
+	l := m.checkMu[engine]
+	if l == nil {
+		l = &sync.Mutex{}
+		m.checkMu[engine] = l
+	}
+	return l
 }
 
 // Status checks the real sign-in state, not just whether the CLI is installed.
@@ -98,35 +120,46 @@ func (m *AuthManager) Status(ctx context.Context, engine string) AuthState {
 		return state
 	}
 	state.Installed = true
+
 	m.mu.Lock()
 	cached, ok := m.cache[engine]
 	m.mu.Unlock()
 	if ok && time.Since(cached.at) < authCacheTTL {
 		state.SignedIn, state.SignedOut, state.Method = cached.signedIn, cached.signedOut, cached.method
 	} else {
-		var definitive bool
+		// Serialize concurrent cold checks for the same engine so they coalesce on the cache.
+		elock := m.engineLock(engine)
+		elock.Lock()
 		m.mu.Lock()
+		cached, ok = m.cache[engine]
 		began := m.epoch[engine]
 		m.mu.Unlock()
-		state.SignedIn, state.SignedOut, state.Method, definitive = m.check(ctx, engine, path)
-		m.mu.Lock()
-		changed := m.epoch[engine] != began
-		began = m.epoch[engine]
-		m.mu.Unlock()
-		if changed {
-			// A sign-in ended while this check was running, so ask again for the new answer.
-			state.SignedIn, state.SignedOut, state.Method, definitive = m.check(ctx, engine, path)
-		}
-		// Only remember answers the CLI actually gave. A check cut short (the browser
-		// navigated away, or the CLI was slow) must not read as "signed out" for 30s.
-		if definitive {
-			m.mu.Lock()
-			if m.epoch[engine] == began {
-				m.cache[engine] = cachedAuth{state.SignedIn, state.SignedOut, state.Method, time.Now()}
-			}
-			m.mu.Unlock()
-		} else if ok {
+		if ok && time.Since(cached.at) < authCacheTTL {
 			state.SignedIn, state.SignedOut, state.Method = cached.signedIn, cached.signedOut, cached.method
+			elock.Unlock()
+		} else {
+			var definitive bool
+			state.SignedIn, state.SignedOut, state.Method, definitive = m.check(ctx, engine, path)
+			m.mu.Lock()
+			changed := m.epoch[engine] != began
+			began = m.epoch[engine]
+			m.mu.Unlock()
+			if changed {
+				// A sign-in ended while this check was running, so ask again for the new answer.
+				state.SignedIn, state.SignedOut, state.Method, definitive = m.check(ctx, engine, path)
+			}
+			// Only remember answers the CLI actually gave. A check cut short (the browser
+			// navigated away, or the CLI was slow) must not read as "signed out" for 2m.
+			if definitive {
+				m.mu.Lock()
+				if m.epoch[engine] == began {
+					m.cache[engine] = cachedAuth{state.SignedIn, state.SignedOut, state.Method, time.Now()}
+				}
+				m.mu.Unlock()
+			} else if ok {
+				state.SignedIn, state.SignedOut, state.Method = cached.signedIn, cached.signedOut, cached.method
+			}
+			elock.Unlock()
 		}
 	}
 	m.mu.Lock()
@@ -143,7 +176,8 @@ func (m *AuthManager) check(ctx context.Context, engine, path string) (signedIn,
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	defer func() { definitive = ctx.Err() == nil }()
-	if engine == "claude" {
+	switch engine {
+	case "claude":
 		out, _ := exec.CommandContext(ctx, path, "auth", "status").Output()
 		var s struct {
 			LoggedIn   bool   `json:"loggedIn"`
@@ -155,7 +189,18 @@ func (m *AuthManager) check(ctx context.Context, engine, path string) (signedIn,
 				method = friendlyMethod(s.AuthMethod)
 			}
 		}
-	} else {
+	case "agy":
+		cmd := exec.CommandContext(ctx, path, "models")
+		cmd.Env = append(SafeEnvironment(os.Environ()), "AGY_CLI_DISABLE_AUTO_UPDATE=true", "NO_COLOR=1")
+		out, err := cmd.CombinedOutput()
+		text := strings.TrimSpace(ansiPattern.ReplaceAllString(string(out), ""))
+		lower := strings.ToLower(text)
+		signedOut = strings.Contains(lower, "please sign in") || strings.Contains(lower, "not signed in") || strings.Contains(lower, "authentication required")
+		if err == nil && !signedOut && text != "" {
+			signedIn = true
+			method = "Google account"
+		}
+	default:
 		out, err := exec.CommandContext(ctx, path, "login", "status").CombinedOutput()
 		text := strings.TrimSpace(ansiPattern.ReplaceAllString(string(out), ""))
 		signedOut = strings.Contains(strings.ToLower(text), "not logged in")
@@ -191,11 +236,18 @@ func (m *AuthManager) Start(engine string) (*Login, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), loginTTL)
 	args := []string{"login", "--device-auth"}
-	if engine == "claude" {
+	switch engine {
+	case "claude":
 		args = []string{"auth", "login", "--claudeai"}
+	case "agy":
+		args = []string{"acp", "--login"}
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Env = append(cmd.Environ(), "BROWSER=true", "NO_COLOR=1")
+	if engine == "agy" {
+		cmd.Env = append(SafeEnvironment(os.Environ()), "BROWSER=true", "NO_COLOR=1", "SSH_CONNECTION=1 2 3 4", "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	} else {
+		cmd.Env = append(cmd.Environ(), "BROWSER=true", "NO_COLOR=1")
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		m.mu.Unlock()
@@ -258,9 +310,9 @@ func (m *AuthManager) parse(engine string, login *Login) bool {
 		return true
 	}
 	urls := urlPattern.FindAllString(text, -1)
-	if engine == "claude" {
+	if engine == "claude" || engine == "agy" {
 		for _, u := range urls {
-			if strings.Contains(u, "oauth") || strings.Contains(u, "claude") {
+			if strings.Contains(u, "oauth") || strings.Contains(u, "claude") || strings.Contains(u, "accounts.google.com") {
 				login.URL, login.NeedsCode, login.Status = u, true, "waiting"
 				return true
 			}
@@ -275,10 +327,10 @@ func (m *AuthManager) parse(engine string, login *Login) bool {
 	return false
 }
 
-// SubmitCode sends the code Claude's website shows after sign-in.
+// SubmitCode sends the code or redirect URL shown after sign-in.
 func (m *AuthManager) SubmitCode(engine, code string) error {
 	code = strings.TrimSpace(code)
-	if code == "" || len(code) > 512 || strings.ContainsAny(code, "\r\n") {
+	if code == "" || len(code) > 2048 || strings.ContainsAny(code, "\r\n") {
 		return fmt.Errorf("paste the code exactly as shown on the sign-in page")
 	}
 	m.mu.Lock()
@@ -311,6 +363,8 @@ func loginFailure(output string) string {
 		return "That code was not accepted. Start again and paste the newest code."
 	case strings.Contains(text, "expired"):
 		return "The code expired. Start again."
+	case strings.Contains(text, "keyring") || strings.Contains(text, "secret service"):
+		return "The system keyring on the backend host could not store the sign-in. Unlock it or use the terminal command under Technical details."
 	case strings.Contains(text, "network") || strings.Contains(text, "enotfound") || strings.Contains(text, "timed out"):
 		return "The backend could not reach the sign-in service. Check its internet connection."
 	}

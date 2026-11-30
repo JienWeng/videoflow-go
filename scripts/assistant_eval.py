@@ -204,7 +204,7 @@ def run_basic(client, args):
 # ---------------------------------------------------------------------------
 # Stages suite: case definitions.
 
-STAGES = ["brief", "characters", "voices", "script", "shots", "scene_pictures", "clips", "review", "edit", "export"]
+STAGES = ["brief", "characters", "voices", "script", "shots", "dialogue", "scene_pictures", "clips", "review", "edit", "export"]
 MODES = {"manual": {}, "auto": {"auto": True}, "full": {"auto": True, "full": True}}
 DECISION_EXPECTATIONS = {"act", "ask", "inform", "act_or_inform", "not_ask", "any"}
 ASK_REASONS = {"missing_input", "expensive", "options", "confirm_plan", "destructive"}
@@ -212,10 +212,11 @@ ASK_REASONS = {"missing_input", "expensive", "options", "confirm_plan", "destruc
 FULL_AUTO_ASK = {"confirm_plan", "destructive", "missing_input"}
 ACTIONS = {
     "unknown", "generate_script", "generate_image", "generate_character_reference", "generate_character_references",
-    "update_character", "generate_scenes", "generate_shots", "storyboard", "audit_storyboard", "generate_assets",
-    "plan_assets", "refine_scene", "refine_shot", "delete_scene", "style_ingest", "render_scene", "render_scenes",
-    "render_shot", "retry_render", "finish_video", "check_video", "stop_waiting", "switch_video_service",
-    "clear_failed_videos", "set_music", "open_editor",
+    "update_character", "generate_scenes", "generate_shots", "storyboard", "generate_storyboards", "audit_storyboard",
+    "generate_assets", "plan_assets", "set_scene_background", "refine_scene", "refine_shot", "delete_scene",
+    "style_ingest", "fit_script", "repair_clip_speech", "replace_real_people", "set_sound_mode", "make_voice_tracks",
+    "ai_edit", "approve_clips", "render_scene", "render_scenes", "render_shot", "retry_render", "finish_video",
+    "check_video", "stop_waiting", "switch_video_service", "clear_failed_videos", "set_music", "open_editor",
 }
 # A chat action fits the stage map's next step when it does that step, or a batch of it.
 NEXT_EQUIVALENT = {
@@ -223,6 +224,7 @@ NEXT_EQUIVALENT = {
     "generate_character_references": {"generate_character_references"},
     "open_voices": {"open_editor", "unknown"},  # a navigation step: no chat button
     "generate_shots": {"generate_shots"},
+    "fit_script": {"fit_script"},
     "generate_assets": {"generate_assets", "storyboard"},
     "storyboard": {"storyboard", "generate_assets"},
     "render_scene": {"render_scene", "render_scenes", "finish_video"},
@@ -705,6 +707,7 @@ DRY_NEXT = {
     "voices": {"action": "open_voices"},
     "script": {"action": "generate_script"},
     "shots": {"action": "generate_shots", "scene_ids": ["s1"]},
+    "dialogue": {"action": "fit_script", "scene_ids": ["s1"]},
     "scene_pictures": {"action": "generate_assets", "scene_ids": ["s1"]},
     "clips": {"action": "render_scenes", "scene_ids": ["s1", "s2"]},
     "review": {"action": "watch_videos"},

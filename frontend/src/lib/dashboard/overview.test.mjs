@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { makeOverview } from './overview.mjs';
+import { makeOverview } from './overview.ts';
 
 const now = Date.parse('2026-11-12T10:00:00Z');
 const snapshot = (extra = {}) => ({

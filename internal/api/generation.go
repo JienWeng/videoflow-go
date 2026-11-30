@@ -10,10 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 	"videoflow-go/internal/presets"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"videoflow-go/internal/director"
 	"videoflow-go/internal/media"
@@ -175,10 +177,18 @@ func (s *Server) generateAssets(ctx context.Context, projectID *string, characte
 			return nil, err
 		}
 		if provider != "openai" {
+			system := "Write a precise image-generation prompt from the brief. Preserve the characters, reference consistency, composition and visual style. Return prompt only as JSON."
+			if _, isEdit := ctx.Value(storyboardEditKey{}).(storyboardEditSpec); isEdit {
+				subject := "image"
+				if sceneID != "" {
+					subject = "scene photo"
+				}
+				system = "Write a precise image-editing prompt from the brief. Reference Image 1 is the current " + subject + " to edit: explicitly keep its existing composition, camera framing, characters, poses, setting, lighting, and visual style, changing ONLY what the user's tweak instruction requests. Use any remaining reference images solely to keep character faces, outfits, and prop/location identities consistent. Output ONE single full-frame image (never a collage, before/after, split screen, or grid). Return prompt only as JSON."
+			}
 			var prepared struct {
 				Prompt string `json:"prompt"`
 			}
-			if err = s.agentJSON(ctx, "prompt_agent", "Write a precise image-generation prompt from the brief. Preserve the characters, reference consistency, composition and visual style. Return prompt only as JSON.", prompt, nil, &prepared); err != nil {
+			if err = s.agentJSON(ctx, "prompt_agent", system, prompt, nil, &prepared); err != nil {
 				return nil, err
 			}
 			if strings.TrimSpace(prepared.Prompt) == "" {
@@ -232,6 +242,15 @@ func (s *Server) generateAssets(ctx context.Context, projectID *string, characte
 		fields["director_context_revision"] = frozenIdentity.Revision
 		fields["director_context"] = frozenIdentity
 		fields["consistency_review"] = "ready"
+		if editSpec, isEdit := ctx.Value(storyboardEditKey{}).(storyboardEditSpec); isEdit {
+			if editSpec.SourceAssetID != "" {
+				fields["edited_from_asset_id"] = editSpec.SourceAssetID
+			}
+			if editSpec.Instruction != "" {
+				fields["tweak_instruction"] = editSpec.Instruction
+			}
+			fields["user_tweaked"] = true
+		}
 		metadata, _ = json.Marshal(fields)
 		asset := models.Asset{ID: id, ProjectID: projectID, CharacterID: characterID, Type: kind, Name: name, Description: descriptionPrompt, FilePath: filepath.ToSlash(filepath.Join("storage", "assets", id+ext)), TagsJSON: json.RawMessage(`[]`), MetadataJSON: metadata}
 		if err = s.database.CreateAsset(&asset); err != nil {
@@ -286,6 +305,7 @@ func (s *Server) planAssets(ctx context.Context, scene *models.Scene, instructio
 	}
 	for i := range plan.Assets {
 		asset := &plan.Assets[i]
+		asset.Type = normalizeAssetType(asset.Type)
 		asset.AssetType = asset.Type
 		if asset.ExistingAssetID == "" {
 			asset.ExistingAssetID = matchingStoryAsset(*asset, catalog)
@@ -303,9 +323,45 @@ func (s *Server) planAssets(ctx context.Context, scene *models.Scene, instructio
 			asset.Reuse = true
 		}
 		if strings.TrimSpace(asset.Name) == "" || strings.TrimSpace(asset.Description) == "" || (asset.Type != "prop" && asset.Type != "location") {
-			return nil, fmt.Errorf("OpenRouter returned an invalid asset plan")
+			return nil, fmt.Errorf("AI session returned an invalid asset plan")
 		}
 	}
 	plan.SceneID = scene.ID
 	return plan, nil
+}
+
+func (s *Server) handleGetOp(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	op, err := s.database.GetOp(id)
+	if err != nil {
+		http.Error(w, "op not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, op)
+}
+
+func (s *Server) handleListOps(w http.ResponseWriter, r *http.Request) {
+	projectID := r.URL.Query().Get("project_id")
+	if projectID == "" {
+		projectID, _ = s.activeProjectID(r.Context())
+	}
+	kind := r.URL.Query().Get("kind")
+	limit := 20
+	if l := r.URL.Query().Get("limit"); l != "" {
+		if l == "all" {
+			limit = -1 // Dashboard recovery must include older unresolved work.
+		} else if val, err := strconv.Atoi(l); err == nil && val > 0 {
+			limit = val
+		}
+	}
+
+	ops, err := s.database.ListOpsFiltered(projectID, kind, limit)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if ops == nil {
+		ops = []models.Op{}
+	}
+	writeJSON(w, http.StatusOK, ops)
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 	"videoflow-go/internal/agents"
 	"videoflow-go/internal/models"
 	"videoflow-go/internal/presets"
@@ -20,6 +21,7 @@ type generationBrief struct {
 	Platform           string          `json:"platform,omitempty"`
 	Resolution         string          `json:"resolution,omitempty"`
 	ReviewBeforeRender bool            `json:"review_before_render,omitempty"`
+	FirstImageOnly     bool            `json:"first_image_only,omitempty"`
 	PresetID           string          `json:"style_preset_id,omitempty"`
 	CreativePreset     *presets.Preset `json:"creative_preset,omitempty"`
 	Idea               string          `json:"idea"`
@@ -35,6 +37,8 @@ type generationBrief struct {
 	CreateCharacters   bool            `json:"create_characters"`
 	CharacterNotes     string          `json:"character_notes,omitempty"`
 	ReferenceAssetIDs  []string        `json:"reference_asset_ids,omitempty"`
+	LocationIDs        []string        `json:"location_ids,omitempty"`
+	LocationNotes      string          `json:"location_notes,omitempty"`
 }
 
 func (s *Server) effectiveStyle(projectID, choice string) (string, bool) {
@@ -122,6 +126,30 @@ func (s *Server) prepareBrief(project string, b *generationBrief) error {
 			}
 		}
 	}
+	if len(b.LocationIDs) > 4 {
+		return fmt.Errorf("choose at most 4 backgrounds")
+	}
+	b.LocationNotes = ""
+	if len(b.LocationIDs) > 0 {
+		cleanLocations := make([]string, 0, len(b.LocationIDs))
+		seenLoc := map[string]bool{}
+		var locNotes strings.Builder
+		for _, id := range b.LocationIDs {
+			id = strings.TrimSpace(id)
+			if id == "" || seenLoc[id] {
+				continue
+			}
+			a, err := s.database.GetAsset(id)
+			if err != nil || a.ProjectID == nil || *a.ProjectID != project || !isLocationType(a.Type) {
+				return fmt.Errorf("background does not belong to this project")
+			}
+			seenLoc[id] = true
+			cleanLocations = append(cleanLocations, id)
+			locNotes.WriteString(fmt.Sprintf("\nStory background %s (%s): %s.", a.Name, a.ID, strings.TrimSpace(a.Description)))
+		}
+		b.LocationIDs = cleanLocations
+		b.LocationNotes = locNotes.String()
+	}
 	return nil
 }
 
@@ -146,6 +174,9 @@ func (b generationBrief) prompt() string {
 	text := fmt.Sprintf("%s\nVisual style: %s\nSpoken language: %s\nMode: %s\nDirection: %s\n%s", b.Idea, b.Style, b.Language, b.ConversationMode, b.Instruction, b.CharacterNotes)
 	if direction := b.creativeDirection(); direction != "" {
 		text += "\n" + direction
+	}
+	if b.LocationNotes != "" {
+		text += b.LocationNotes
 	}
 	return text
 }
@@ -188,11 +219,22 @@ func (s *Server) persistDraft(project string, b generationBrief, draft *agents.S
 		if string(cast) == "null" {
 			cast = []byte("[]")
 		}
-		snapshot, _ := json.Marshal(map[string]any{"generation_brief": sceneBrief, "spoken_lines": sc.SpokenLines})
-		scenes = append(scenes, models.Scene{ProjectID: &project, SceneOrder: i + 1, Title: sc.Title, Summary: sc.Summary, Duration: sc.Duration, AspectRatio: sc.AspectRatio, CharacterIDsJSON: cast, SceneJSON: snapshot})
+		var assetIDs []byte
+		snapshotData := map[string]any{"generation_brief": sceneBrief, "spoken_lines": sc.SpokenLines}
+		if len(b.LocationIDs) > 0 {
+			assetIDs, _ = json.Marshal(b.LocationIDs)
+			snapshotData["story_asset_ids"] = b.LocationIDs
+		}
+		snapshot, _ := json.Marshal(snapshotData)
+		scenes = append(scenes, models.Scene{ProjectID: &project, SceneOrder: i + 1, Title: sc.Title, Summary: sc.Summary, Duration: sc.Duration, AspectRatio: sc.AspectRatio, CharacterIDsJSON: cast, AssetIDsJSON: assetIDs, SceneJSON: snapshot})
 	}
 	if err := s.database.SaveStorySnapshot(script, scenes, characters); err != nil {
 		return nil, nil, err
+	}
+	if s.voiceAutoLock() {
+		vctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, _ = s.ensureAutoVoiceLock(vctx, project, scenes, b.Language, false)
 	}
 	return script, scenes, nil
 }

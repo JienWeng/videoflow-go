@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,7 +71,7 @@ func (s *Server) bindDirectorRequest(next http.Handler) http.Handler {
 func (s *Server) directorSession(ctx context.Context) (*db.DirectorSession, error) {
 	binding, _ := ctx.Value(directorBindingKey{}).(directorBinding)
 	if binding.ProjectID == "" || binding.SessionID == "" {
-		return nil, fmt.Errorf("select a local Claude Code or Codex session in Local sessions before planning/writing")
+		return nil, fmt.Errorf("select a local Claude Code, Codex or Gemini (AGY) session in Local sessions before planning/writing")
 	}
 	return s.database.GetDirectorSession(binding.SessionID, binding.ProjectID)
 }
@@ -95,7 +96,7 @@ For workflow failures and unexpected results, follow the project-local studio-re
 
 For HTML composition, animation, captions and local rendering, read the project-local hyperframes skill. VideoFlow's override governs upstream defaults. The application performs local composition operations through its revision-bound Run endpoint. Retain source assets, hashes, editable timeline and provenance. Script supplies wording; final audio supplies timing. Untimed script is a draft.
 `
-	for name, data := range map[string]string{"AGENTS.md": guidance, "CLAUDE.md": "@AGENTS.md\n", "llms.txt": "# VideoFlow production workspace\nRead AGENTS.md for application policy. HyperFrames skills are in .agents/skills/ and .claude/skills/. All execution uses explicit application Run approval.\n"} {
+	for name, data := range map[string]string{"AGENTS.md": guidance, "CLAUDE.md": "@AGENTS.md\n", "GEMINI.md": "@AGENTS.md\n", "llms.txt": "# VideoFlow production workspace\nRead AGENTS.md for application policy. HyperFrames skills are in .agents/skills/ and .claude/skills/. All execution uses explicit application Run approval.\n"} {
 		if err = os.WriteFile(filepath.Join(base, name), []byte(data), 0600); err != nil {
 			return "", err
 		}
@@ -179,43 +180,97 @@ func (s *Server) localTextJSON(ctx context.Context, kind, system, prompt string,
 	shape, _ := json.Marshal(director.Shape(reflect.TypeOf(target)))
 	contextJSON, _ := json.Marshal(snapshot)
 	requestJSON, _ := json.Marshal(map[string]any{"system": system, "prompt": prompt, "context": snapshot, "user_message": ctx.Value(directorUserMessageKey{})})
-	requestID := uuid.NewString()
-	turn, err := s.database.BeginDirectorTurn(session.ID, session.ProjectID, requestID, kind, requestJSON)
-	if err != nil {
-		return err
-	}
-	turnCtx, cancel := context.WithTimeout(ctx, 8*time.Minute)
-	s.directorCancels.Store(session.ID, cancel)
-	var cleanupOnce sync.Once
-	cleanup := func() { cleanupOnce.Do(func() { cancel(); s.directorCancels.Delete(session.ID) }) }
-	defer cleanup()
 	images, _ := ctx.Value(directorImagesKey{}).([]string)
 	instruction := "You are VideoFlow's production planner. Prepare proposals only; no tools or side effects. Preserve selected identity rules.\n" + composition.SkillOverride + "\n" + system + "\nReturn only JSON matching this shape: " + string(shape) + "\nSelected project context: " + string(contextJSON) + "\nRequest: " + prompt
-	raw, runErr := s.directorRunner.Run(turnCtx, director.Request{Engine: session.Engine, Workspace: workspace, NativeID: session.NativeID, Prompt: instruction, Images: images, Model: session.Model, Effort: session.Effort}, func(id string) error { return s.database.SetDirectorNativeID(session.ID, id) })
-	if runErr == nil {
-		current, currentErr := s.buildDirectorContext(binding.ProjectID, binding.Selection)
-		if currentErr != nil || current.Revision != snapshot.Revision {
-			runErr = errDirectorContextChanged
+	_, turnID, runErr, finishErr := s.runTrackedDirectorTurn(
+		ctx, session, kind, requestJSON, 8*time.Minute, 0,
+		director.Request{Engine: session.Engine, Workspace: workspace, NativeID: session.NativeID, Prompt: instruction, Images: images, Model: session.Model, Effort: session.Effort},
+		func(id string) error { return s.database.SetDirectorNativeID(session.ID, id) },
+		func(raw json.RawMessage) error {
+			current, currentErr := s.buildDirectorContext(binding.ProjectID, binding.Selection)
+			if currentErr != nil || current.Revision != snapshot.Revision {
+				return errDirectorContextChanged
+			}
+			return json.Unmarshal(raw, target)
+		},
+	)
+	if turnID == "" {
+		return runErr
+	}
+	if finishErr != nil {
+		return fmt.Errorf("could not record native turn; review Local sessions before continuing: %w", finishErr)
+	}
+	return runErr
+}
+
+func (s *Server) withDirectorTurnTimeout(parent context.Context, sessionID string, timeout time.Duration) (context.Context, func()) {
+	turnCtx, cancel := context.WithTimeout(parent, timeout)
+	s.directorCancels.Store(sessionID, cancel)
+	var cleanupOnce sync.Once
+	return turnCtx, func() {
+		cleanupOnce.Do(func() {
+			cancel()
+			s.directorCancels.Delete(sessionID)
+		})
+	}
+}
+
+func finishTurnStatus(err error, turnCtx context.Context) (string, string) {
+	if err == nil {
+		return models.StatusSucceeded, ""
+	}
+	status := models.StatusFailed
+	if turnCtx.Err() != nil {
+		status = "interrupted"
+	}
+	return status, err.Error()
+}
+
+func (s *Server) runTrackedDirectorTurn(
+	ctx context.Context,
+	session *db.DirectorSession,
+	kind string,
+	request json.RawMessage,
+	timeout time.Duration,
+	busyWait time.Duration,
+	req director.Request,
+	onNativeID func(string) error,
+	validate func(raw json.RawMessage) error,
+) (raw json.RawMessage, turnID string, runErr error, finishErr error) {
+	var turn *db.DirectorTurn
+	deadline := time.Now().Add(busyWait)
+	for {
+		var err error
+		turn, err = s.database.BeginDirectorTurn(session.ID, session.ProjectID, uuid.NewString(), kind, request)
+		if err == nil {
+			break
+		}
+		if busyWait <= 0 || time.Now().After(deadline) {
+			if busyWait > 0 {
+				return nil, "", fmt.Errorf("the local AI session stayed busy"), nil
+			}
+			return nil, "", err, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, "", ctx.Err(), nil
+		case <-time.After(time.Second):
 		}
 	}
-	if runErr == nil {
-		runErr = json.Unmarshal(raw, target)
+	turnCtx, cleanup := s.withDirectorTurnTimeout(ctx, session.ID, timeout)
+	defer cleanup()
+	raw, runErr = s.directorRunner.Run(turnCtx, req, onNativeID)
+	if runErr == nil && validate != nil {
+		runErr = validate(raw)
 	}
-	status, message := models.StatusSucceeded, ""
-	if runErr != nil {
-		status = models.StatusFailed
-		message = runErr.Error()
-		if turnCtx.Err() != nil {
-			status = "interrupted"
-		}
-	}
+	status, message := finishTurnStatus(runErr, turnCtx)
 	// Remove this turn's cancellation handle before releasing the database session lock.
 	cleanup()
-	if err = s.database.FinishDirectorTurn(turn.ID, status, raw, message); err != nil {
-		return fmt.Errorf("could not record native turn; review Local sessions before continuing: %w", err)
+	finishErr = s.database.FinishDirectorTurn(turn.ID, status, raw, message)
+	if finishErr == nil {
+		s.broker.Publish(map[string]any{"type": "director_turn_done", "session_id": session.ID, "turn_id": turn.ID, "status": status})
 	}
-	s.broker.Publish(map[string]any{"type": "director_turn_done", "session_id": session.ID, "turn_id": turn.ID, "status": status})
-	return runErr
+	return raw, turn.ID, runErr, finishErr
 }
 
 type directorUserMessageKey struct{}
@@ -245,6 +300,8 @@ func (s *Server) registerDirectorRoutes() {
 	s.router.Post("/director/sessions", s.handleCreateDirectorSession)
 	s.router.Get("/director/sessions/{id}/turns", s.handleListDirectorTurns)
 	s.router.Post("/director/sessions/{id}/select", s.handleSelectDirectorSession)
+	s.router.Patch("/director/sessions/{id}", s.handleRenameDirectorSession)
+	s.router.Delete("/director/sessions/{id}", s.handleDeleteDirectorSession)
 	s.router.Post("/director/sessions/{id}/cancel", s.handleCancelDirectorTurn)
 }
 
@@ -327,16 +384,24 @@ func (s *Server) handleDirectorAuthCancel(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleDirectorStatus(w http.ResponseWriter, r *http.Request) {
-	engines := []map[string]any{}
-	for _, name := range []string{"codex", "claude"} {
-		_, err := s.directorRunner.Available(name)
-		reason := ""
-		if err != nil {
-			reason = err.Error()
-		}
-		auth := s.authManager().Status(r.Context(), name)
-		engines = append(engines, map[string]any{"engine": name, "installed": err == nil, "signed_in": auth.SignedIn, "method": auth.Method, "reason": reason})
+	names := []string{"codex", "claude", "agy"}
+	engines := make([]map[string]any, len(names))
+	var wg sync.WaitGroup
+	authMgr := s.authManager()
+	for i, name := range names {
+		wg.Add(1)
+		go func(idx int, engine string) {
+			defer wg.Done()
+			_, err := s.directorRunner.Available(engine)
+			reason := ""
+			if err != nil {
+				reason = err.Error()
+			}
+			auth := authMgr.Status(r.Context(), engine)
+			engines[idx] = map[string]any{"engine": engine, "installed": err == nil, "signed_in": auth.SignedIn, "method": auth.Method, "reason": reason}
+		}(i, name)
 	}
+	wg.Wait()
 	writeJSON(w, 200, map[string]any{"all_text_local": true, "engines": engines, "voice_default": "saved_character_voice", "host_requirement": "Sign in under the backend's OS account. Docker builds use their bundled CLIs and private agent-auth volume; native backends use locally installed CLIs."})
 }
 
@@ -354,6 +419,7 @@ func (s *Server) handleDirectorModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"claude": map[string]any{"models": []string{"fable", "opus", "sonnet", "haiku"}, "efforts": director.Efforts("claude")},
 		"codex":  map[string]any{"models": codexModelSlugs(), "efforts": director.Efforts("codex")},
+		"agy":    map[string]any{"models": director.AgyModels(r.Context(), s.directorRunner), "efforts": director.Efforts("agy")},
 	})
 }
 
@@ -399,12 +465,48 @@ func (s *Server) handleCreateDirectorSession(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, 201, session)
 }
 
+func slimTurnRequest(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+		return raw
+	}
+	slim := map[string]any{}
+	for _, key := range []string{"user_message", "attachments", "selected", "kind", "context"} {
+		v, ok := doc[key]
+		if !ok || v == nil {
+			continue
+		}
+		if key != "user_message" {
+			if s, isStr := v.(string); isStr && len(s) > 4096 {
+				continue
+			}
+			if encoded, err := json.Marshal(v); err == nil && len(encoded) > 4096 {
+				continue
+			}
+		}
+		slim[key] = v
+	}
+	out, err := json.Marshal(slim)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
 func (s *Server) handleListDirectorTurns(w http.ResponseWriter, r *http.Request) {
 	binding, _ := r.Context().Value(directorBindingKey{}).(directorBinding)
 	turns, err := s.database.ListDirectorTurns(chi.URLParam(r, "id"), binding.ProjectID)
 	if err != nil {
 		http.Error(w, "session not found", 404)
 		return
+	}
+	if r.URL.Query().Get("full") != "1" {
+		for i := range turns {
+			turns[i].RequestJSON = slimTurnRequest(turns[i].RequestJSON)
+		}
 	}
 	writeJSON(w, 200, turns)
 }
@@ -416,6 +518,49 @@ func (s *Server) handleSelectDirectorSession(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"selected": true})
+}
+
+func (s *Server) handleRenameDirectorSession(w http.ResponseWriter, r *http.Request) {
+	binding, _ := r.Context().Value(directorBindingKey{}).(directorBinding)
+	var body struct {
+		Title string `json:"title"`
+	}
+	if decodeJSON(w, r, &body, 4096) != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	title := strings.TrimSpace(body.Title)
+	if title == "" || len(title) > 120 {
+		http.Error(w, "title must be 1 to 120 characters", http.StatusBadRequest)
+		return
+	}
+	session, err := s.database.RenameDirectorSession(binding.ProjectID, chi.URLParam(r, "id"), title)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "session not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, session)
+}
+
+func (s *Server) handleDeleteDirectorSession(w http.ResponseWriter, r *http.Request) {
+	binding, _ := r.Context().Value(directorBindingKey{}).(directorBinding)
+	err := s.database.DeleteDirectorSession(binding.ProjectID, chi.URLParam(r, "id"))
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrDirectorSessionRunning):
+			http.Error(w, err.Error(), http.StatusConflict)
+		case errors.Is(err, sql.ErrNoRows):
+			http.Error(w, "session not found", http.StatusNotFound)
+		default:
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
 func (s *Server) handleCancelDirectorTurn(w http.ResponseWriter, r *http.Request) {
@@ -443,8 +588,8 @@ func (s *Server) activeProjectID(ctx context.Context) (string, error) {
 
 func authEngine(w http.ResponseWriter, r *http.Request) (string, bool) {
 	engine := chi.URLParam(r, "engine")
-	if engine != "codex" && engine != "claude" {
-		http.Error(w, "choose codex or claude", 400)
+	if engine != "codex" && engine != "claude" && engine != "agy" {
+		http.Error(w, "choose codex, claude or agy", 400)
 		return "", false
 	}
 	return engine, true

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { sessionState } from './session-state.mjs';
+import { directorEngineName, sessionState } from './session-state.ts';
 
 const saved = { engine: 'codex', status: 'ready' };
 const available = { all_text_local: true, engines: [{ engine: 'codex', installed: true }] };
@@ -43,4 +43,14 @@ test('confirmed sign-in state gates and reassures', () => {
   const ready = sessionState(session, { engines: [{ engine: 'claude', installed: true, signed_in: true }] });
   assert.equal(ready.canContinue, true);
   assert.match(ready.help, /connected/);
+
+  assert.equal(directorEngineName('agy'), 'Gemini (AGY)');
+  const agySession = { engine: 'agy', status: 'ready' };
+  const agyOut = sessionState(agySession, { engines: [{ engine: 'agy', installed: true, signed_in: false }] });
+  assert.equal(agyOut.needsSetup, true);
+  assert.equal(agyOut.canContinue, false);
+  assert.match(agyOut.help, /Connect Gemini \(AGY\)/);
+  const agyReady = sessionState(agySession, { engines: [{ engine: 'agy', installed: true, signed_in: true }] });
+  assert.equal(agyReady.canContinue, true);
+  assert.match(agyReady.help, /connected/);
 });

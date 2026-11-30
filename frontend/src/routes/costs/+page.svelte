@@ -65,6 +65,7 @@
     openrouter: 'OpenRouter',
     codex: 'Codex',
     claude: 'Claude Code',
+    agy: 'Gemini (AGY)',
     byteplus: 'BytePlus',
     argolink: 'ArgoLink',
     loopling: 'Loopling',
@@ -492,7 +493,7 @@
 
         <section id="no-charge" class="grid scroll-mt-6 gap-3" aria-labelledby="free-h">
           <div><h2 id="free-h" class="text-lg font-semibold">No extra charge</h2><p
-            class="text-sm text-muted-foreground">Work in the open project covered by your Claude or Codex subscription, so nothing is billed per use.</p></div>
+            class="text-sm text-muted-foreground">Work in the open project covered by your Claude Code, Codex or Gemini (AGY) account, so nothing is billed per use.</p></div>
           {#if data.included.length}
             <ul class="grid gap-1 text-sm">{#each data.included as g (g.key)}<li
               class="flex justify-between gap-4 border-b border-border py-2"><span>{g.label}</span><span

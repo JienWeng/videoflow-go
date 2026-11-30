@@ -18,7 +18,6 @@ import (
 	"videoflow-go/internal/jobs"
 	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
-	"videoflow-go/internal/providers"
 )
 
 func setupTestServer(t *testing.T) (*api.Server, func()) {
@@ -29,9 +28,10 @@ func setupTestServer(t *testing.T) (*api.Server, func()) {
 	cfg.OpenRouterAPIKey = ""
 	cfg.FalAPIKey = ""
 	cfg.BytePlusAPIKey = ""
-	// The real Codex and Claude Code CLIs stay out of reach of these tests.
+	// The real Codex, Claude Code and Gemini (AGY) CLIs stay out of reach of these tests.
 	cfg.CodexExecutable = filepath.Join(t.TempDir(), "codex-is-not-installed")
 	cfg.ClaudeExecutable = filepath.Join(t.TempDir(), "claude-is-not-installed")
+	cfg.AgyExecutable = filepath.Join(t.TempDir(), "agy-is-not-installed")
 
 	database, err := db.Open(testDBPath)
 	if err != nil {
@@ -40,13 +40,12 @@ func setupTestServer(t *testing.T) (*api.Server, func()) {
 
 	broker := events.NewBroker()
 	mediaEngine := media.NewMediaEngine()
-	openrouter := providers.NewOpenRouterClient(cfg.OpenRouterAPIKey)
 	agentsEngine := agents.NewAgentEngine()
 
 	workers := jobs.NewWorkerPool(cfg, database, broker, mediaEngine)
 	workers.Start()
 
-	server := api.NewServer(cfg, database, broker, workers, agentsEngine, openrouter, mediaEngine)
+	server := api.NewServer(cfg, database, broker, workers, agentsEngine, mediaEngine)
 
 	cleanup := func() {
 		server.Close()

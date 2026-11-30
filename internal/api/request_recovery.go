@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"github.com/go-chi/chi/v5"
 	"net/http"
 	"strings"
@@ -33,7 +32,7 @@ func (s *Server) handleAcknowledgeRequest(w http.ResponseWriter, r *http.Request
 		Reason   string `json:"reason"`
 		Reviewed bool   `json:"reviewed_provider_and_saved_work"`
 	}
-	if json.NewDecoder(r.Body).Decode(&body) != nil || !body.Reviewed || len(strings.TrimSpace(body.Reason)) < 10 || len(body.Reason) > 1000 {
+	if decodeJSON(w, r, &body, 0) != nil || !body.Reviewed || len(strings.TrimSpace(body.Reason)) < 10 || len(body.Reason) > 1000 {
 		http.Error(w, "Review provider activity and saved outputs, then record the evidence before unlocking this request", 400)
 		return
 	}

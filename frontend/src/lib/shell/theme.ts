@@ -1,6 +1,5 @@
 /**
- * Theme plumbing shared by the +layout ModeWatcher and the Settings
- * appearance toggle.
+ * Theme plumbing shared by +layout and the Settings appearance toggle.
  *
  * The source of truth is localStorage['videoflow.theme'] which is one of
  * 'light' | 'dark' | 'system' (default 'dark', so the app keeps its current
@@ -10,8 +9,8 @@
  *
  * Cross-component sync: writing the preference dispatches a window
  * 'videoflow:theme' event (same-tab) — the native 'storage' event only fires
- * in *other* tabs — so the Settings toggle and the layout stay in agreement
- * without importing each other.
+ * in *other* tabs — so the Settings toggle, response code blocks, and the layout
+ * stay in agreement without importing each other.
  */
 
 export type Theme = 'light' | 'dark' | 'system';
@@ -37,15 +36,45 @@ function isDark(theme: Theme): boolean {
   return theme === 'dark';
 }
 
-/** Toggle the <html> dark class to match a preference. */
+type Subscriber = (dark: boolean) => void;
+const subscribers = new Set<Subscriber>();
+let darkValue = true;
+
+function notifyDark(theme: Theme = getTheme()) {
+  darkValue = isDark(theme);
+  for (const fn of subscribers) fn(darkValue);
+}
+
+/** Reactive dark-mode store backed by theme preferences and system media changes. */
+export const darkTheme = {
+  subscribe(fn: Subscriber): () => void {
+    if (typeof window !== 'undefined') darkValue = isDark(getTheme());
+    fn(darkValue);
+    subscribers.add(fn);
+    return () => {
+      subscribers.delete(fn);
+    };
+  }
+};
+
+/** Toggle the <html> dark class (and attribute) to match a preference. */
 export function applyTheme(theme: Theme = getTheme()): void {
-  if (typeof document === 'undefined') return;
-  document.documentElement.classList.toggle('dark', isDark(theme));
+  if (typeof document !== 'undefined') {
+    document.documentElement.setAttribute('data-theme', theme);
+    document.documentElement.classList.toggle('dark', isDark(theme));
+  }
+  notifyDark(theme);
 }
 
 /** Persist a preference, apply it, and notify same-tab listeners. */
 export function setTheme(theme: Theme): void {
-  if (typeof localStorage !== 'undefined') localStorage.setItem(THEME_KEY, theme);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      /* Keep running cleanly when storage is unavailable. */
+    }
+  }
   applyTheme(theme);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent<Theme>(THEME_EVENT, { detail: theme }));

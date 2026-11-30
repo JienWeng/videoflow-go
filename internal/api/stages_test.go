@@ -231,7 +231,7 @@ func TestStagesEndpointReadsTheActiveProject(t *testing.T) {
 		}
 	}
 	chars, _ := s.database.ListCharacters(project)
-	profile, _ := json.Marshal(VoiceProfile{CharacterID: chars[1].ID, Provider: "fish", VoiceID: "voice123", Approved: true})
+	profile, _ := json.Marshal(voiceProfile{CharacterID: chars[1].ID, Provider: "fish", VoiceID: "voice123", Approved: true})
 	if _, err := s.database.SaveVoiceDocument(project, "profile", chars[1].ID, 0, profile); err != nil {
 		t.Fatal(err)
 	}

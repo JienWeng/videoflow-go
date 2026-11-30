@@ -42,6 +42,10 @@ export type AssetMetadata = {
   scene_id?: string;
   director_context_revision?: string;
   composition_revision?: string;
+  edited_from_asset_id?: string;
+  tweak_instruction?: string;
+  user_tweaked?: boolean;
+  uploaded?: boolean;
 };
 
 export type Asset = {
@@ -122,6 +126,7 @@ export type RenderJob = {
   error?: string | null;
   created_at: string;
   updated_at: string;
+  outputs?: RenderOutput[] | null;
 };
 
 export type RenderOutput = {
@@ -242,6 +247,8 @@ export type OpResult = {
   script_id?: string;
   cast_character_ids?: string[];
   story_asset_ids?: string[];
+  keyframes_only?: boolean;
+  photos?: { scene_id: string; title: string; asset_id?: string; file_path?: string }[];
   evidence?: string;
   videos_only?: boolean;
   scene_titles?: string[];
@@ -313,11 +320,16 @@ export type GraphNodeData = {
   duration?: number;
   summary?: string;
   scene_id?: string | null;
+  scene_order?: number;
+  script_id?: string;
+  episode_number?: number;
+  episode_title?: string;
   shot_order?: number;
   prompt?: string;
   camera?: string | null;
   movement?: string | null;
   status?: string;
+  is_latest?: boolean;
   video_path?: string;
   thumbnail_path?: string | null;
   captioned_path?: string | null;
@@ -626,6 +638,9 @@ export type ProductionSettings = {
   strategy: string;
   music_prompt: string;
   video_input?: string;
+  transition?: '' | 'last_frame' | 'storyboard';
+  end_transition?: '' | 'next_storyboard' | 'asset';
+  end_frame_asset_id?: string;
 };
 
 /** GET/PUT /scenes/{id}/production */
@@ -657,10 +672,75 @@ export type ProductionPlan = {
   new_seconds: number;
   edited_seconds: number;
   storyboard_ready: boolean;
+  storyboard_required?: boolean;
+  storyboard_message?: string;
+  active_storyboard_id?: string;
   references_ready: boolean;
   blocked?: string;
+  blocked_reason?: 'no_credit' | 'rejected';
   /** Whether the spoken lines can be said in each clip; absent when nothing is said. */
   speech?: SceneSpeech;
   video_input: string;
+  chain_from_output?: string;
+  chain_from_scene?: string;
+  chain_pending?: boolean;
+  end_frame_supported?: boolean;
+  end_frame_asset_id?: string;
+  end_frame_url?: string;
+  end_frame_label?: string;
+  voice_sample_notice?: string;
   pictures?: { asset_id: string; name: string; kind: string; sheet?: boolean; character_id?: string }[];
+};
+
+/** Cost summary on a project stage action (internal/api/stages.go). */
+export type StageCost = {
+  class: string;
+  image_calls?: number;
+  video_seconds?: number;
+  note?: string;
+};
+
+/** Recommended next action for a project stage (GET /stages). */
+export type StageAction = {
+  action: string;
+  label: string;
+  scene_ids?: string[];
+  character_ids?: string[];
+  editor_panel?: string;
+  cost?: StageCost;
+  reversible?: boolean;
+};
+
+/** Flagged item summarized on a stage (review stage findings). */
+export type StageFinding = {
+  kind?: string;
+  id?: string;
+  scene_id?: string;
+  label?: string;
+  verdict?: string;
+  problem?: string;
+  [key: string]: unknown;
+};
+
+/** One stage in GET /stages. */
+export type ProjectStage = {
+  id: string;
+  label: string;
+  status: string;
+  optional?: boolean;
+  done: number;
+  total: number;
+  missing?: string[];
+  next?: StageAction | null;
+  findings?: StageFinding[];
+  sound?: string;
+};
+
+/** Authoritative saved workflow progress returned by GET /stages. */
+export type StageMap = {
+  current: string;
+  complete: boolean;
+  summary: string;
+  next?: StageAction | null;
+  stages: ProjectStage[];
 };

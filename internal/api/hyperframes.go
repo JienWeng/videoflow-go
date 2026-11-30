@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -10,14 +12,18 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"videoflow-go/internal/composition"
 	"videoflow-go/internal/models"
 )
 
-var compositionSlots = make(chan struct{}, 1)
-var compositionImportMu sync.Mutex
+type compositionRunError struct {
+	status  int
+	payload any
+	err     error
+}
+
+func (e *compositionRunError) Error() string { return e.err.Error() }
 
 func (s *Server) registerCompositionRoutes() {
 	s.router.Get("/studio/brand", s.handleStudioBrand)
@@ -40,7 +46,6 @@ func (s *Server) registerCompositionRoutes() {
 	s.router.Post("/compositions/{revision}/run", s.handleCompositionRun)
 	s.registerAIEditRoutes()
 }
-func compositionHash(data []byte) string  { return voiceHash(data) }
 func (s *Server) compositionRoot() string { return filepath.Join(s.cfg.StorageRoot, "compositions") }
 func (s *Server) handleCompositionRuntime(w http.ResponseWriter, r *http.Request) {
 	_, e := composition.Runtime()
@@ -48,7 +53,7 @@ func (s *Server) handleCompositionRuntime(w http.ResponseWriter, r *http.Request
 	if e != nil {
 		message = e.Error()
 	}
-	writeJSON(w, 200, map[string]interface{}{"ready": e == nil, "version": composition.RuntimeVersion, "source_commit": composition.SourceCommit, "message": message, "opencut": "Not integrated: adapter round-trip validation required"})
+	writeJSON(w, 200, map[string]interface{}{"ready": e == nil, "version": composition.RuntimeVersion, "source_commit": composition.SourceCommit, "message": message})
 }
 
 // handleCompositionList exposes only the active project's revision metadata.
@@ -102,34 +107,21 @@ func (s *Server) handleCompositionList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
-func (s *Server) handleCompositionSave(w http.ResponseWriter, r *http.Request) {
-	project, e := s.activeProjectID(r.Context())
-	if e != nil {
-		http.Error(w, "no active project", 400)
-		return
-	}
-	var m composition.Manifest
-	if e = json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&m); e != nil {
-		http.Error(w, "invalid manifest", 400)
-		return
-	}
+func (s *Server) saveComposition(ctx context.Context, project string, m composition.Manifest) (composition.Manifest, int, error) {
 	sources, _, e := s.compositionSources(project)
 	if e != nil {
-		http.Error(w, e.Error(), 500)
-		return
+		return composition.Manifest{}, 500, e
 	}
 	for _, clips := range [][]composition.Clip{m.Clips, m.Audio} {
 		for i := range clips {
 			c := &clips[i]
 			path, ok := sources[c.AssetID]
 			if !ok {
-				http.Error(w, "source asset not in active project", 400)
-				return
+				return composition.Manifest{}, 400, fmt.Errorf("source asset not in active project")
 			}
-			duration, width, height, audio, err := composition.Probe(r.Context(), path)
+			duration, width, height, audio, err := composition.Probe(ctx, path)
 			if err != nil {
-				http.Error(w, err.Error(), 422)
-				return
+				return composition.Manifest{}, 422, err
 			}
 			c.Width = width
 			c.Height = height
@@ -143,10 +135,28 @@ func (s *Server) handleCompositionSave(w http.ResponseWriter, r *http.Request) {
 	}
 	revision, e := composition.Save(s.compositionRoot(), project, m, sources)
 	if e != nil {
-		http.Error(w, e.Error(), 400)
-		return
+		return composition.Manifest{}, 400, e
 	}
 	saved, _ := composition.Load(s.compositionRoot(), project, revision)
+	return saved, 0, nil
+}
+
+func (s *Server) handleCompositionSave(w http.ResponseWriter, r *http.Request) {
+	project, e := s.activeProjectID(r.Context())
+	if e != nil {
+		http.Error(w, "no active project", 400)
+		return
+	}
+	var m composition.Manifest
+	if e = json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&m); e != nil {
+		http.Error(w, "invalid manifest", 400)
+		return
+	}
+	saved, code, e := s.saveComposition(r.Context(), project, m)
+	if e != nil {
+		http.Error(w, e.Error(), code)
+		return
+	}
 	writeJSON(w, 201, saved)
 }
 func (s *Server) handleCompositionGet(w http.ResponseWriter, r *http.Request) {
@@ -162,53 +172,47 @@ func (s *Server) handleCompositionGet(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, m)
 }
-func (s *Server) handleCompositionRun(w http.ResponseWriter, r *http.Request) {
-	project, e := s.activeProjectID(r.Context())
-	if e != nil {
-		http.Error(w, "no active project", 400)
-		return
-	}
-	revision := chi.URLParam(r, "revision")
+
+func (s *Server) runComposition(ctx context.Context, project, revision, operation, expectedRevision string) (map[string]any, error) {
 	m, e := composition.Load(s.compositionRoot(), project, revision)
 	if e != nil {
-		http.Error(w, "composition not found in active project", 404)
-		return
+		return nil, &compositionRunError{status: 404, err: fmt.Errorf("composition not found in active project")}
 	}
-	var body struct {
-		Operation string `json:"operation"`
-		Revision  string `json:"revision"`
-	}
-	if json.NewDecoder(r.Body).Decode(&body) != nil || body.Revision != m.Revision {
-		http.Error(w, "exact source revision required", 409)
-		return
+	if expectedRevision != m.Revision {
+		return nil, &compositionRunError{status: 409, err: fmt.Errorf("exact source revision required")}
 	}
 	// The final video is made only from approved clips.
-	if body.Operation == "render" {
+	if operation == "render" {
 		if unapproved := s.compositionUnapproved(project, m); len(unapproved) > 0 {
-			writeJSON(w, 409, map[string]any{"error": unapprovedMessage(unapproved), "code": "clips_not_approved", "unapproved": unapproved})
-			return
+			msg := unapprovedMessage(unapproved)
+			return nil, &compositionRunError{
+				status:  409,
+				payload: map[string]any{"error": msg, "code": "clips_not_approved", "unapproved": unapproved},
+				err:     fmt.Errorf("%s", msg),
+			}
 		}
 	}
 	// Exports run one at a time on this server; a second one waits its turn.
 	select {
-	case compositionSlots <- struct{}{}:
-		defer func() { <-compositionSlots }()
-	case <-r.Context().Done():
-		http.Error(w, "stopped while waiting for another export to finish", 409)
-		return
+	case s.compositionSlots <- struct{}{}:
+		defer func() { <-s.compositionSlots }()
+	case <-ctx.Done():
+		return nil, &compositionRunError{status: 409, err: fmt.Errorf("stopped while waiting for another export to finish")}
 	}
 	dir := filepath.Join(s.compositionRoot(), project, revision)
 	if e = composition.Verify(dir, m); e != nil {
-		http.Error(w, e.Error(), 409)
-		return
+		return nil, &compositionRunError{status: 409, err: e}
 	}
-	log, e := composition.Run(r.Context(), dir, body.Operation)
+	log, e := composition.Run(ctx, dir, operation)
 	if e != nil {
-		writeJSON(w, 422, map[string]string{"error": e.Error(), "log": log})
-		return
+		return nil, &compositionRunError{
+			status:  422,
+			payload: map[string]string{"error": e.Error(), "log": log},
+			err:     e,
+		}
 	}
-	result := map[string]interface{}{"revision": revision, "operation": body.Operation, "log": log}
-	if body.Operation == "snapshot" {
+	result := map[string]any{"revision": revision, "operation": operation, "log": log}
+	if operation == "snapshot" {
 		files, _ := filepath.Glob(filepath.Join(dir, "snapshots", "*.png"))
 		urls := []string{}
 		for _, file := range files {
@@ -216,37 +220,64 @@ func (s *Server) handleCompositionRun(w http.ResponseWriter, r *http.Request) {
 		}
 		result["snapshots"] = urls
 	}
-	if body.Operation == "render" {
-		compositionImportMu.Lock()
-		defer compositionImportMu.Unlock()
+	if operation == "render" {
+		s.compositionImportMu.Lock()
+		defer s.compositionImportMu.Unlock()
 		p := filepath.Join(dir, "render.mp4")
 		if stat, err := os.Stat(p); err != nil || stat.Size() == 0 {
-			http.Error(w, "render produced no output", 500)
-			return
+			return nil, &compositionRunError{status: 500, err: fmt.Errorf("render produced no output")}
 		}
 		derivedID := "asset_" + uuid.NewString()[:8]
 		derivedPath := filepath.Join(s.cfg.StorageRoot, "assets", derivedID+".mp4")
 		if e = os.MkdirAll(filepath.Dir(derivedPath), 0755); e != nil {
-			http.Error(w, e.Error(), 500)
-			return
+			return nil, &compositionRunError{status: 500, err: e}
 		}
 		data, readErr := os.ReadFile(p)
 		if readErr != nil {
-			http.Error(w, readErr.Error(), 500)
-			return
+			return nil, &compositionRunError{status: 500, err: readErr}
 		}
 		if e = os.WriteFile(derivedPath, data, 0600); e != nil {
-			http.Error(w, e.Error(), 500)
-			return
+			return nil, &compositionRunError{status: 500, err: e}
 		}
-		meta, _ := json.Marshal(map[string]interface{}{"composition_revision": revision, "source_manifest": filepath.Join(dir, "manifest.json"), "hyperframes_version": composition.RuntimeVersion, "source_assets": append(m.Clips, m.Audio...)})
+		meta, _ := json.Marshal(map[string]any{"composition_revision": revision, "source_manifest": filepath.Join(dir, "manifest.json"), "hyperframes_version": composition.RuntimeVersion, "source_assets": append(m.Clips, m.Audio...)})
 		a := &models.Asset{ID: derivedID, ProjectID: &project, Type: "output_video", Name: "Edited video · " + time.Now().Format("Jan 2, 3:04 PM") + ".mp4", FilePath: derivedPath, TagsJSON: []byte("[]"), MetadataJSON: meta}
 		if e = s.database.CreateUploadedAsset(a); e != nil {
-			http.Error(w, e.Error(), 500)
-			return
+			return nil, &compositionRunError{status: 500, err: e}
 		}
 		result["asset"] = a
 		result["asset_url"] = "/storage/assets/" + derivedID + ".mp4"
+	}
+	return result, nil
+}
+
+func (s *Server) handleCompositionRun(w http.ResponseWriter, r *http.Request) {
+	project, e := s.activeProjectID(r.Context())
+	if e != nil {
+		http.Error(w, "no active project", 400)
+		return
+	}
+	revision := chi.URLParam(r, "revision")
+	var body struct {
+		Operation string `json:"operation"`
+		Revision  string `json:"revision"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body) != nil {
+		http.Error(w, "exact source revision required", 409)
+		return
+	}
+	result, err := s.runComposition(r.Context(), project, revision, body.Operation, body.Revision)
+	if err != nil {
+		var runErr *compositionRunError
+		if errors.As(err, &runErr) {
+			if runErr.payload != nil {
+				writeJSON(w, runErr.status, runErr.payload)
+				return
+			}
+			http.Error(w, runErr.Error(), runErr.status)
+			return
+		}
+		http.Error(w, err.Error(), 500)
+		return
 	}
 	writeJSON(w, 200, result)
 }
@@ -254,17 +285,18 @@ func (s *Server) handleCompositionRun(w http.ResponseWriter, r *http.Request) {
 // compositionSources only resolves database-owned sources through the shared
 // storage resolver; client-supplied paths never enter the source map.
 type compositionSource struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Type      string `json:"type"`
-	MediaKind string `json:"media_kind"`
-	URL       string `json:"url"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	MediaKind    string `json:"media_kind"`
+	URL          string `json:"url"`
+	ThumbnailURL string `json:"thumbnail_url,omitempty"`
 }
 
 func (s *Server) compositionSources(project string) (map[string]string, []compositionSource, error) {
 	paths := map[string]string{}
 	items := []compositionSource{}
-	add := func(id, name, kind, path string) {
+	add := func(id, name, kind, path, thumbPath string) {
 		full, e := s.storagePath(path)
 		if e != nil {
 			return
@@ -283,7 +315,10 @@ func (s *Server) compositionSources(project string) (map[string]string, []compos
 		case ".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus":
 			mediaKind = "audio"
 		}
-		items = append(items, compositionSource{ID: id, Name: name, Type: kind, MediaKind: mediaKind, URL: path})
+		if thumbPath == "" && (mediaKind == "video" || mediaKind == "image") {
+			thumbPath = path
+		}
+		items = append(items, compositionSource{ID: id, Name: name, Type: kind, MediaKind: mediaKind, URL: path, ThumbnailURL: thumbPath})
 	}
 	assets, e := s.database.ListAssets(project)
 	if e != nil {
@@ -291,7 +326,7 @@ func (s *Server) compositionSources(project string) (map[string]string, []compos
 	}
 	for _, a := range assets {
 		if a.ProjectID != nil && *a.ProjectID == project {
-			add(a.ID, a.Name, a.Type, a.FilePath)
+			add(a.ID, a.Name, a.Type, a.FilePath, "")
 		}
 	}
 	jobs, e := s.database.ListRenderJobs(project)
@@ -304,14 +339,21 @@ func (s *Server) compositionSources(project string) (map[string]string, []compos
 			sceneTitles[sc.ID] = sc.Title
 		}
 	}
+	succeededJobIDs := []string{}
+	for _, job := range jobs {
+		if job.ProjectID != nil && *job.ProjectID == project && job.Status == models.StatusSucceeded {
+			succeededJobIDs = append(succeededJobIDs, job.ID)
+		}
+	}
+	outputsByJob, e := s.database.ListOutputsByJobIDs(succeededJobIDs)
+	if e != nil {
+		return nil, nil, e
+	}
 	for _, job := range jobs {
 		if job.ProjectID == nil || *job.ProjectID != project || job.Status != models.StatusSucceeded {
 			continue
 		}
-		outputs, e := s.database.ListOutputsForJob(job.ID)
-		if e != nil {
-			return nil, nil, e
-		}
+		outputs := outputsByJob[job.ID]
 		name := "Scene video"
 		if job.SceneID != nil {
 			if title, ok := sceneTitles[*job.SceneID]; ok && title != "" {
@@ -326,7 +368,11 @@ func (s *Server) compositionSources(project string) (map[string]string, []compos
 			if i > 0 {
 				label = fmt.Sprintf("%s (take %d)", name, i+1)
 			}
-			add("output-"+out.ID, label, "output_video", out.VideoPath)
+			thumb := ""
+			if out.ThumbnailPath != nil && *out.ThumbnailPath != "" {
+				thumb = *out.ThumbnailPath
+			}
+			add("output-"+out.ID, label, "output_video", out.VideoPath, thumb)
 		}
 	}
 	return paths, items, nil

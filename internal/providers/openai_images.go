@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -103,6 +104,12 @@ func (c *OpenAIImages) GenerateImages(ctx context.Context, payload map[string]an
 	return []GeneratedImage{{Data: image, MediaType: "image/png", Usage: result.Usage}}, nil
 }
 
+var openAIRasterExt = map[string]string{
+	"image/png":  "png",
+	"image/jpeg": "jpg",
+	"image/webp": "webp",
+}
+
 func (c *OpenAIImages) edit(ctx context.Context, fields map[string]string, refs []map[string]any) ([]byte, error) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
@@ -113,26 +120,18 @@ func (c *OpenAIImages) edit(ctx context.Context, fields map[string]string, refs 
 	}
 	for i, ref := range refs {
 		url, _ := ref["image_url"].(map[string]string)
-		header, encoded, ok := strings.Cut(url["url"], ",")
-		if !ok || !strings.HasPrefix(header, "data:image/") || !strings.HasSuffix(header, ";base64") || len(encoded) > base64.StdEncoding.EncodedLen(50<<20) {
+		_, encoded, ok := parseBase64DataURL(url["url"], "image/")
+		if !ok || exceedsBase64Bytes(encoded, 50<<20) {
 			return nil, fmt.Errorf("OpenAI image edits require local raster references under 50 MiB")
 		}
-		data, err := base64.StdEncoding.DecodeString(encoded)
+		mediaType, data, err := decodeRasterBase64(encoded)
 		if err != nil {
+			if errors.Is(err, errUnsupportedRasterType) {
+				return nil, fmt.Errorf("OpenAI image edits require PNG, JPEG or WebP references")
+			}
 			return nil, fmt.Errorf("invalid image reference")
 		}
-		var ext string
-		mediaType := http.DetectContentType(data)
-		switch mediaType {
-		case "image/png":
-			ext = "png"
-		case "image/jpeg":
-			ext = "jpg"
-		case "image/webp":
-			ext = "webp"
-		default:
-			return nil, fmt.Errorf("OpenAI image edits require PNG, JPEG or WebP references")
-		}
+		ext := openAIRasterExt[mediaType]
 		if body.Len()+len(data) > 64<<20 {
 			return nil, fmt.Errorf("OpenAI image references exceed 64 MiB combined")
 		}

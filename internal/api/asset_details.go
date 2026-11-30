@@ -18,6 +18,7 @@ func (s *Server) handleUpdateAssetDetails(w http.ResponseWriter, r *http.Request
 	var body struct {
 		Expected    time.Time         `json:"expected_updated_at"`
 		Name        *string           `json:"name"`
+		Type        *string           `json:"type"`
 		Description *string           `json:"description"`
 		Locks       map[string]string `json:"locked_traits"`
 	}
@@ -47,12 +48,26 @@ func (s *Server) handleUpdateAssetDetails(w http.ResponseWriter, r *http.Request
 		meta = map[string]any{}
 	}
 	changed := false
+	if body.Type != nil {
+		nextType := normalizeAssetType(*body.Type)
+		editable := func(t string) bool {
+			return t == "character_reference" || t == "location" || t == "prop" || t == "other" || t == "background"
+		}
+		if !editable(asset.Type) || !editable(nextType) {
+			http.Error(w, "asset type can only switch between character_reference, location, prop and other", 400)
+			return
+		}
+		if nextType != asset.Type {
+			asset.Type = nextType
+			changed = true
+		}
+	}
 	if body.Description != nil {
 		if len(*body.Description) > 8000 {
 			http.Error(w, "description is too long", 400)
 			return
 		}
-		changed = *body.Description != asset.Description
+		changed = changed || *body.Description != asset.Description
 		asset.Description = *body.Description
 	}
 	if body.Locks != nil {

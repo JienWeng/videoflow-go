@@ -13,9 +13,6 @@ func voiceFixture(t *testing.T, handler http.HandlerFunc) *Server {
 	t.Cleanup(remote.Close)
 	s.cfg.FalAPIKey = "test"
 	s.cfg.FalBaseURL = remote.URL
-	if err := s.database.EnsureVoiceWorkflow(); err != nil {
-		t.Fatal(err)
-	}
 	return s
 }
 func voiceCharacter(t *testing.T, s *Server) string {

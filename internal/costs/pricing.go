@@ -136,3 +136,20 @@ func Voice(provider, model, text string, seconds float64, at time.Time) (float64
 }
 
 func round(v float64) float64 { return math.Round(v*10000) / 10000 }
+
+const (
+	// OpenAISpeechDollarsPerMin is OpenAI whisper-1 per-minute rate.
+	OpenAISpeechDollarsPerMin = 0.006
+	// GeminiTranscribeDollarsPerMin is Google's per-minute estimate: "$0.003/min" of audio
+	// in plus "$0.002/min" of text out.
+	GeminiTranscribeDollarsPerMin = 0.005
+)
+
+// Listen returns the dollar cost of listening to seconds of a clip on provider.
+func Listen(provider string, seconds float64) float64 {
+	rate := OpenAISpeechDollarsPerMin
+	if provider == "gemini" {
+		rate = GeminiTranscribeDollarsPerMin
+	}
+	return seconds / 60 * rate
+}

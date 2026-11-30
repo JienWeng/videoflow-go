@@ -13,7 +13,7 @@ import {
   runA2UI,
   setAt,
   stepsActivity
-} from './a2ui.mjs';
+} from './a2ui.ts';
 
 const v = '1.0';
 /** @param {any[]} messages */

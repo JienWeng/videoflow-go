@@ -2,7 +2,7 @@
   import { errorMessage } from '../errors';
   import { onMount } from 'svelte';
   import { get, post, put } from '$lib/api';
-  import { layouts, readLayout, useLayout } from './layouts.mjs';
+  import { layouts, readLayout, useLayout } from './layouts';
   import type { Project } from '$lib/api-types';
   import type { CompositionManifest, CompositionSource, Cue } from '$lib/composition/types';
   type Layout = (typeof layouts)[number];

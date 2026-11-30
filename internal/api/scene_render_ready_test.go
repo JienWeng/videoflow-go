@@ -23,7 +23,7 @@ func TestPrepareRenderRefreshesStaleStoryboardAndReusesMatching(t *testing.T) {
 			s := routerServer(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/videos/models":
-					w.Write([]byte(`{"data":[{"id":"google/veo-3.1-lite","supported_durations":[1],"supported_aspect_ratios":["16:9"],"supported_frame_images":["first_frame"]}]}`))
+					w.Write([]byte(`{"data":[{"id":"bytedance/seedance-2.0","supported_durations":[1],"supported_aspect_ratios":["16:9"],"supported_frame_images":["first_frame"]}]}`))
 				case "/images/models":
 					w.Write([]byte(`{"data":[{"id":"openai/gpt-image-2","supported_parameters":{"aspect_ratio":{"type":"enum","values":["16:9"]}}}]}`))
 				case "/images":
@@ -65,11 +65,11 @@ print(json.dumps({'type':'turn.completed'}))
 			s.database.CreateAsset(old)
 			scene.AssetIDsJSON, _ = json.Marshal([]string{old.ID})
 			s.database.UpdateScene(scene)
-			run := func() *models.Op {
+			runOp := func(path, body string) *models.Op {
 				t.Helper()
-				r := call(t, s, "POST", "/scenes/"+scene.ID+"/render?background=true", `{"prepare_storyboard":true}`)
+				r := call(t, s, "POST", path, body)
 				if r.Code != 202 {
-					t.Fatal(r.Code, r.Body.String())
+					t.Fatal(path, r.Code, r.Body.String())
 				}
 				var a struct {
 					ID string `json:"op_id"`
@@ -92,14 +92,13 @@ print(json.dumps({'type':'turn.completed'}))
 					s.database.UpdateScene(current)
 				}
 			}
-			// A stale storyboard is never used as a clip's first frame: the clip request
-			// itself is refused, and a render that was not shown the storyboard update
-			// is refused before anything is spent.
+			// A stale storyboard is never used as a clip's first frame, and /render enforces
+			// reviewing/updating the scene image first rather than generating an unseen board on render.
 			stale := sceneRenderJob(project, scene)
 			if e := s.prepareDirectorVideoJob(context.Background(), stale); e == nil || !strings.Contains(e.Error(), "regenerate a matching storyboard") {
 				t.Fatal("stale reference protection bypassed", e)
 			}
-			blocked := call(t, s, "POST", "/scenes/"+scene.ID+"/render", `{"confirmed_storyboard_calls":0}`)
+			blocked := call(t, s, "POST", "/scenes/"+scene.ID+"/render", `{"prepare_storyboard":true,"confirmed_storyboard_calls":0}`)
 			if jobs, _ := s.database.ListRenderJobs(project); blocked.Code != 409 || images.Load() != 0 || len(jobs) != 0 {
 				t.Fatal("stale reference protection bypassed", blocked.Code, blocked.Body.String())
 			}
@@ -112,7 +111,7 @@ print(json.dumps({'type':'turn.completed'}))
 				current.SceneJSON = voiceJSON(map[string]any{"production": map[string]any{"audio_mode": "saved", "strategy": "auto"}, "spoken_lines": []SpokenLine{{ID: "u", CharacterID: c.ID, Text: "Come home, Pip!", Language: "en"}}})
 				s.database.UpdateScene(current)
 			}
-			op := run()
+			op := runOp("/scenes/"+scene.ID+"/storyboard?background=true", "{}")
 			jobs, _ := s.database.ListRenderJobs(project)
 			if fail || testCase == "changed_during_image" {
 				if op.Status != "failed" || len(jobs) != 0 {
@@ -123,14 +122,14 @@ print(json.dumps({'type':'turn.completed'}))
 					if current.Summary != "Edited while image generated" {
 						t.Fatal("concurrent scene edit overwritten")
 					}
+					if state, e := s.sceneReferenceState(context.Background(), current); e != nil || state["storyboard_ready"] != false {
+						t.Fatal("concurrent edit still marked storyboard ready", state, e)
+					}
 				}
 				return
 			}
-			if op.Status != "succeeded" || images.Load() != 1 || len(jobs) != 1 {
+			if op.Status != "succeeded" || images.Load() != 1 || len(jobs) != 0 {
 				t.Fatal(op.Status, op.Error, images.Load(), len(jobs))
-			}
-			if testCase == "saved_audio" && !strings.Contains(string(jobs[0].RequestJSON), `"audio_mode":"silent"`) {
-				t.Fatal("saved sound choice was not rendered silent", string(jobs[0].RequestJSON))
 			}
 			if !strings.Contains(prompt, shot.Prompt) {
 				t.Fatal("new keyframe ignored current shots", prompt)
@@ -143,9 +142,17 @@ print(json.dumps({'type':'turn.completed'}))
 			if _, e = s.database.GetAsset(old.ID); e != nil {
 				t.Fatal("old image deleted")
 			}
-			op = run()
-			if op.Status != "succeeded" || images.Load() != 1 {
-				t.Fatal("matching image regenerated", op.Status, op.Error, images.Load())
+			renderOp := runOp("/scenes/"+scene.ID+"/render?background=true", "{}")
+			jobs, _ = s.database.ListRenderJobs(project)
+			if renderOp.Status != "succeeded" || images.Load() != 1 || len(jobs) != 1 {
+				t.Fatal(renderOp.Status, renderOp.Error, images.Load(), len(jobs))
+			}
+			if testCase == "saved_audio" && !strings.Contains(string(jobs[0].RequestJSON), `"audio_mode":"silent"`) {
+				t.Fatal("saved sound choice was not rendered silent", string(jobs[0].RequestJSON))
+			}
+			renderOp = runOp("/scenes/"+scene.ID+"/render?background=true", "{}")
+			if renderOp.Status != "succeeded" || images.Load() != 1 {
+				t.Fatal("matching image regenerated", renderOp.Status, renderOp.Error, images.Load())
 			}
 			jobs, _ = s.database.ListRenderJobs(project)
 			if len(jobs) != 1 {
@@ -154,8 +161,8 @@ print(json.dumps({'type':'turn.completed'}))
 			var result struct {
 				Reused bool `json:"reused"`
 			}
-			if json.Unmarshal(op.ResultJSON, &result) != nil || !result.Reused {
-				t.Fatal("second action did not disclose reuse", string(op.ResultJSON))
+			if json.Unmarshal(renderOp.ResultJSON, &result) != nil || !result.Reused {
+				t.Fatal("second action did not disclose reuse", string(renderOp.ResultJSON))
 			}
 
 		})
@@ -169,7 +176,7 @@ func TestShotRenderPromptCarriesTheBrief(t *testing.T) {
 	s := routerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/videos/models":
-			w.Write([]byte(`{"data":[{"id":"google/veo-3.1-lite","supported_durations":[1],"supported_aspect_ratios":["16:9"],"supported_frame_images":["first_frame"]}]}`))
+			w.Write([]byte(`{"data":[{"id":"bytedance/seedance-2.0","supported_durations":[1],"supported_aspect_ratios":["16:9"],"supported_frame_images":["first_frame"]}]}`))
 		case "/videos":
 			var body map[string]any
 			json.NewDecoder(r.Body).Decode(&body)
@@ -190,6 +197,20 @@ func TestShotRenderPromptCarriesTheBrief(t *testing.T) {
 	s.database.CreateShot(shot)
 	s.workers.Start()
 	defer s.workers.Stop()
+	// Shot renders in first-frame mode enforce having a reviewed scene image first.
+	if r := call(t, s, "POST", "/render/from-shot", `{"shot_id":"`+shot.ID+`"}`); r.Code != 409 {
+		t.Fatalf("shot render without storyboard returned %d, want 409 (%s)", r.Code, r.Body.String())
+	}
+	scene, _ = s.database.GetScene(scene.ID)
+	revision, _ := s.sceneInputRevision(scene)
+	os.WriteFile(filepath.Join(s.cfg.StorageRoot, "shot-board.png"), []byte{137, 80, 78, 71, 13, 10, 26, 10}, 0600)
+	board := &models.Asset{ProjectID: &project, Type: "storyboard", Name: "Shot board", FilePath: "storage/shot-board.png", MetadataJSON: voiceJSON(map[string]any{"scene_id": scene.ID, "scene_input_revision": revision, "consistency_review": "approved"})}
+	s.database.CreateAsset(board)
+	scene.AssetIDsJSON = voiceJSON([]string{board.ID})
+	if err := s.database.UpdateScene(scene); err != nil {
+		t.Fatal(err)
+	}
+
 	if r := call(t, s, "POST", "/render/from-shot", `{"shot_id":"`+shot.ID+`"}`); r.Code != 202 {
 		t.Fatal(r.Code, r.Body.String())
 	}

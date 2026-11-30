@@ -25,7 +25,7 @@ revision is required after edits. Imported sources are copied and hashed;
 modified revision files are rejected before local operations. Render imports
 create separate derived assets, with the manifest revision/source references.
 
-The `/compositions` page provides clip/audio timing rows, captions and format
+The **Edit video** workspace (`/?view=edit`) provides clip/audio timing rows, captions and format
 presets. A local-session plan fills a reviewable form without saving or rendering;
 raw manifest editing stays under Advanced. Version 1
 supports normal-speed video/image layers, separate audio, and explicitly timed

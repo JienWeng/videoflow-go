@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"videoflow-go/internal/models"
 
 	"github.com/google/uuid"
 	"videoflow-go/internal/director"
@@ -159,12 +158,9 @@ func (s *Server) codexImage(ctx context.Context, prompt, aspect string, referenc
 	if err != nil {
 		return nil, false, "", err
 	}
-	turnCtx, cancel := context.WithTimeout(ctx, 8*time.Minute)
-	s.directorCancels.Store(session.ID, cancel)
+	turnCtx, cleanup := s.withDirectorTurnTimeout(ctx, session.ID, 8*time.Minute)
+	defer cleanup()
 	raw, runErr := s.directorRunner.Run(turnCtx, director.Request{Engine: "codex", Workspace: workspace, Prompt: instruction, ImageGeneration: true, Images: paths}, func(string) error { return nil })
-	interrupted := turnCtx.Err() != nil
-	cancel()
-	s.directorCancels.Delete(session.ID)
 	var result struct {
 		Status string `json:"status"`
 		Path   string `json:"path"`
@@ -198,14 +194,8 @@ func (s *Server) codexImage(ctx context.Context, prompt, aspect string, referenc
 			runErr = fmt.Errorf("Codex image generation did not complete; check the native image turn before retrying")
 		}
 	}
-	status, message := models.StatusSucceeded, ""
-	if runErr != nil {
-		status = models.StatusFailed
-		message = runErr.Error()
-		if interrupted {
-			status = "interrupted"
-		}
-	}
+	status, message := finishTurnStatus(runErr, turnCtx)
+	cleanup()
 	if e := s.database.FinishDirectorTurn(turn.ID, status, raw, message); e != nil {
 		return nil, false, "", e
 	}

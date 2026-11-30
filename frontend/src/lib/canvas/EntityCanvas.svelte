@@ -44,35 +44,102 @@
     KIND_LABELS,
     type ApiGraph
   } from './transform';
-  import { layout, layoutFresh } from './layout';
+  import { layout, layoutFresh, computeLayoutBands, findSharedAssetIds, type LayoutBand } from './layout';
   import EntityNode from './EntityNode.svelte';
+  import BandNode from './BandNode.svelte';
   import Connections from './Connections.svelte';
-  import { connectionRoute, editableConnection, relationshipLabels } from './connections.mjs';
+  import { connectionRoute, editableConnection, relationshipLabels } from './connections';
   import FlowHelper from './FlowHelper.svelte';
   import CanvasMenu from './CanvasMenu.svelte';
-  import NodePanel from './NodePanel.svelte';
   import { editOutputHref } from '$lib/editor/links';
 
   let {
     onselect,
-    externalPanel = false,
     beforeselect,
     onopenscene,
-    oninspect
+    oninspect,
+    onloaded,
+    onerror
   }: {
     onselect: (node: Node | null) => void;
-    externalPanel?: boolean;
     beforeselect?: (node: Node | null) => boolean;
     onopenscene?: (id: string) => void;
     oninspect?: () => void;
+    onloaded?: (count: number) => void;
+    onerror?: (msg: string) => void;
   } = $props();
 
+  let allNodes = $state.raw<Node[]>([]);
+  let allEdges = $state.raw<Edge[]>([]);
   let nodes = $state.raw<Node[]>([]);
   let edges = $state.raw<Edge[]>([]);
+  let episodeFilter = $state('');
+  let latestOnly = $state(true);
+  let hideUnlinked = $state(false);
+  let cleanWires = $state(true);
   let connectionsOpen = $state(false);
   let connectionBusy = $state(false);
   let flow: ReturnType<typeof useSvelteFlow> | undefined;
   let canvasRoot: HTMLDivElement | undefined = $state();
+
+  const isBand = (n: Node | null | undefined) => n?.type === 'band';
+  const entityNodes = $derived(nodes.filter(n => !isBand(n)));
+  const sharedAssetIds = $derived(findSharedAssetIds(allNodes, allEdges));
+  const ACTIVE_JOB_STATUSES = new Set(['pending', 'running', 'reconciliation_required', 'queued', 'waiting']);
+
+  function isLatestRenderJob(n: Node, hasLatestMarker: boolean): boolean {
+    if (n.data?.is_latest === true) return true;
+    const status = String(n.data?.status ?? '').toLowerCase();
+    if (ACTIVE_JOB_STATUSES.has(status)) return true;
+    return !hasLatestMarker && status === 'succeeded';
+  }
+
+  const olderRenderCount = $derived.by(() => {
+    const hasLatestMarker = allNodes.some(n => n.data?.kind === 'render_job' && n.data?.is_latest === true);
+    let count = 0;
+    for (const n of allNodes) {
+      if (n.data?.kind === 'render_job' && !isLatestRenderJob(n, hasLatestMarker)) count++;
+    }
+    return count;
+  });
+
+  const unlinkedIds = $derived.by(() => {
+    const connected = new Set<string>();
+    for (const e of allEdges) {
+      connected.add(e.source);
+      connected.add(e.target);
+    }
+    for (const n of allNodes) {
+      if (n.data?.kind === 'character' && Array.isArray(n.data?.reference_asset_ids_json)) {
+        for (const id of n.data.reference_asset_ids_json as string[]) connected.add(String(id));
+      }
+    }
+    const orphan = new Set<string>();
+    for (const n of allNodes) {
+      if (n.data?.kind !== 'scene' && !connected.has(n.id)) orphan.add(n.id);
+    }
+    return orphan;
+  });
+
+  function toBandNodes(list: Node[], edgeList: Edge[]): Node[] {
+    return computeLayoutBands(list, edgeList).map((band: LayoutBand) => ({
+      id: band.id,
+      type: 'band',
+      position: { x: band.x, y: band.y },
+      selectable: false,
+      draggable: false,
+      connectable: false,
+      zIndex: -1,
+      data: {
+        kind: band.kind,
+        title: band.title,
+        subtitle: band.subtitle,
+        showColumns: band.showColumns,
+        width: band.width,
+        height: band.height
+      }
+    }));
+  }
 
   // Right-click context menu (CanvasMenu) — null when closed. `view` lets the
   // Delete/Backspace gesture open it straight on the confirm-delete step.
@@ -97,7 +164,7 @@
   let loading = $state(false);
   let previousLayout = $state<Record<string, { x: number; y: number }> | null>(null);
   const finderItems = $derived(
-    nodes
+    entityNodes
       .filter(
         node =>
           (!finderKind || node.data?.kind === finderKind) &&
@@ -138,9 +205,10 @@
   function undoArrange() {
     if (!previousLayout) return;
     const positions = previousLayout;
-    nodes = nodes.map(n => ({ ...n, position: positions[n.id] ?? n.position }));
-    savePositions(nodes);
+    allNodes = allNodes.map(n => ({ ...n, position: positions[n.id] ?? n.position }));
+    savePositions(allNodes);
     previousLayout = null;
+    applyCanvasFilters();
     fitAll();
   }
   // The node whose detail panel is open (docked inside this canvas pane). Driven
@@ -149,7 +217,7 @@
   // True once /graph has answered at least once (so the header reads honestly).
   let loaded = $state(false);
 
-  const nodeTypes = { entity: EntityNode };
+  const nodeTypes = { entity: EntityNode, band: BandNode };
 
   // Currently hovered edge id — used to reveal that edge's relationship label
   // even when nothing is selected.
@@ -164,16 +232,29 @@
 
   /** Pure restyle pass: edges incident to the highlighted node stay vivid +
    * labelled + animated, the rest dim; a hovered/clicked edge reveals its
-   * label. Color/arrowheads come from the relationship type. Operates on the
-   * given list so it can run both reactively and right after a refresh. */
-  function styleEdges(list: Edge[], sel: string | null, hov: string | null, selE: string | null): Edge[] {
+   * label. Color/arrowheads come from the relationship type. When cleanWires is on
+   * and nothing is selected/hovered, cross-scene cast & shared hub lines soften so
+   * left-to-right production flows read cleanly. */
+  function styleEdges(
+    list: Edge[],
+    sel: string | null,
+    hov: string | null,
+    selE: string | null,
+    quietWires = cleanWires,
+    shared: Set<string> = sharedAssetIds
+  ): Edge[] {
     return list.map(e => {
       const rel = String(e.data?.rel ?? '');
       const color = edgeColor(rel || undefined);
       const incident = !sel || e.source === sel || e.target === sel;
       const dim = sel != null && !incident;
       const active = e.id === hov || e.id === selE;
+      const isHub =
+        quietWires && sel == null && !active && (rel === 'casts' || (rel === 'uses' && shared.has(e.target)));
       const showLabel = ((sel != null && incident) || active) && !!rel;
+      const opacity = dim ? 0.12 : isHub ? 0.14 : sel != null && incident ? 1 : 0.85;
+      const width = (incident && sel != null) || active ? 2 : isHub ? 1 : 1.5;
+      const dash = isHub ? ' stroke-dasharray: 4 4;' : '';
       return {
         ...e,
         selected: e.id === selE,
@@ -187,9 +268,7 @@
           color +
           '; white-space: nowrap;',
         animated: false,
-        style: `stroke: ${color}; stroke-opacity: ${dim ? 0.12 : 1}; stroke-width: ${
-          (incident && sel != null) || active ? 2 : 1.5
-        }px;`,
+        style: `stroke: ${color}; stroke-opacity: ${opacity}; stroke-width: ${width}px;${dash}`,
         markerEnd: { ...(typeof e.markerEnd === 'object' ? e.markerEnd : {}), color, width: 16, height: 16 }
       } as Edge;
     });
@@ -197,17 +276,121 @@
 
   // Restyle edges reactively WITHOUT replacing the bound array out from under
   // xyflow: this effect depends only on the highlight inputs (selection / hover
-  // / clicked edge) and reads `edges` via untrack, so xyflow's own writes to
-  // `edges` (geometry, internal selection) never retrigger it — no feedback
-  // loop.
+  // / clicked edge / quiet-wires toggle) and reads `edges` via untrack, so xyflow's own
+  // writes to `edges` (geometry, internal selection) never retrigger it — no feedback loop.
   $effect(() => {
     const sel = selectedNodeId;
     const hov = hoveredEdge;
     const selE = selectedEdge;
+    const quiet = cleanWires;
+    const shared = sharedAssetIds;
     untrack(() => {
-      if (edges.length) edges = styleEdges(edges, sel, hov, selE);
+      if (edges.length) edges = styleEdges(edges, sel, hov, selE, quiet, shared);
     });
   });
+
+  const canvasEpisodes = $derived.by(() => {
+    const map = new Map<string, { number: number; title: string }>();
+    for (const n of allNodes) {
+      if (n.data?.kind === 'scene' && n.data?.script_id) {
+        const sid = String(n.data.script_id);
+        if (!map.has(sid)) {
+          map.set(sid, {
+            number: Number(n.data.episode_number ?? 0),
+            title: String(n.data.episode_title ?? 'Episode')
+          });
+        }
+      }
+    }
+    return [...map.entries()]
+      .map(([id, info]) => ({ id, ...info }))
+      .sort((a, b) => a.number - b.number);
+  });
+
+  const OWNERSHIP_BACKWARD_RELS = new Set(['shot', 'render', 'output', 'joined']);
+
+  function applyCanvasFilters() {
+    if (!allNodes.length) {
+      nodes = [];
+      edges = [];
+      return;
+    }
+    let keep = new Set(allNodes.map(n => n.id));
+    if (episodeFilter) {
+      const seeds = new Set(
+        allNodes.filter(n => String(n.data?.script_id ?? '') === episodeFilter).map(n => n.id)
+      );
+      const next = new Set(seeds);
+      for (let hop = 0; hop < 4; hop++) {
+        for (const e of allEdges) {
+          if (next.has(e.source)) next.add(e.target);
+          if (OWNERSHIP_BACKWARD_RELS.has(String(e.data?.rel ?? '')) && next.has(e.target)) next.add(e.source);
+        }
+      }
+      for (const n of allNodes) {
+        if (next.has(n.id) && n.data?.kind === 'character' && Array.isArray(n.data?.reference_asset_ids_json)) {
+          for (const refId of n.data.reference_asset_ids_json as string[]) next.add(String(refId));
+        }
+      }
+      keep = next;
+    }
+    if (latestOnly) {
+      const hasLatestMarker = allNodes.some(n => n.data?.kind === 'render_job' && n.data?.is_latest === true);
+      const removedJobs = new Set<string>();
+      for (const n of allNodes) {
+        if (n.data?.kind === 'render_job' && !isLatestRenderJob(n, hasLatestMarker)) {
+          keep.delete(n.id);
+          removedJobs.add(n.id);
+        }
+      }
+      const joinedByKeptFinal = new Set<string>();
+      for (const e of allEdges) {
+        if (e.data?.rel === 'joined' && keep.has(e.target)) joinedByKeptFinal.add(e.source);
+      }
+      const byId = new Map(allNodes.map(n => [n.id, n]));
+      for (const e of allEdges) {
+        if (removedJobs.has(e.source)) {
+          const out = byId.get(e.target);
+          if (out?.data?.kind === 'output' && out.data?.is_latest !== true && !joinedByKeptFinal.has(out.id)) {
+            keep.delete(out.id);
+          }
+        }
+      }
+    }
+    if (hideUnlinked) {
+      for (const id of unlinkedIds) keep.delete(id);
+    }
+
+    const keptEdges = allEdges.filter(e => keep.has(e.source) && keep.has(e.target));
+    let keptNodes = allNodes.filter(n => keep.has(n.id)).map(n => ({ ...n, selected: n.id === selectedNodeId }));
+    if (episodeFilter) {
+      keptNodes = layout(keptNodes, keptEdges).map(n => ({ ...n, selected: n.id === selectedNodeId }));
+    }
+    nodes = [...toBandNodes(keptNodes, keptEdges), ...keptNodes];
+    edges = styleEdges(keptEdges, selectedNodeId, hoveredEdge, selectedEdge, cleanWires, sharedAssetIds);
+  }
+
+  $effect(() => {
+    void episodeFilter;
+    void latestOnly;
+    void hideUnlinked;
+    untrack(() => {
+      if (allNodes.length) applyCanvasFilters();
+    });
+  });
+
+  function selectEpisode(id: string) {
+    episodeFilter = id;
+    void tick().then(fitAll);
+  }
+
+  function handleNodeDragStop() {
+    const current = nodes.filter(n => !isBand(n));
+    const draggedPos = new Map(current.map(n => [n.id, n.position]));
+    allNodes = allNodes.map(n => ({ ...n, position: draggedPos.get(n.id) ?? n.position }));
+    if (!episodeFilter) savePositions(allNodes);
+    nodes = [...toBandNodes(current, edges), ...current];
+  }
 
   export async function refresh() {
     loading = true;
@@ -219,43 +402,46 @@
       // Pinned (saved) nodes keep their spots; fresh nodes get collision-free
       // stage positions. After autoArrange clears the saved store, this is a
       // semantic stage layout until the user drags a node again.
-      nodes = layoutFresh(n, e, loadPositions()).map(node => ({
+      allNodes = layoutFresh(n, e, loadPositions()).map(node => ({
         ...node,
         selected: node.id === selectedNodeId,
         data: {
           ...node.data,
-          ...(node.data.kind === 'character' ? { onReferenceImages: () => openCharacterReferences(node) } : {})
+          ...(node.data.kind === 'character' ? { onReferenceImages: () => openCharacterReferences(node) } : {}),
+          ...(node.data.kind === 'scene' && onopenscene ? { onOpenScene: () => onopenscene(node.id) } : {})
         }
       }));
-      // Re-apply the current highlight so a background refresh (SSE job update)
-      // while a node panel is open doesn't flash the dimming/labels away.
-      edges = styleEdges(e, selectedNodeId, hoveredEdge, selectedEdge);
+      allEdges = e;
+      applyCanvasFilters();
       if (panelNode) {
-        const fresh = nodes.find(n => n.id === panelNode?.id) ?? null;
+        const fresh = entityNodes.find(node => node.id === panelNode?.id) ?? null;
         panelNode = fresh;
-        if (externalPanel) onselect(fresh);
+        onselect(fresh);
       }
       loaded = true;
+      onloaded?.(n.length);
       if (firstLoad && n.length) focusNewestScene();
     } catch (err) {
       graphError = `Could not load the canvas. ${errorMessage(err)}`;
       loaded = true;
+      onerror?.(graphError);
     } finally {
       loading = false;
     }
   }
 
   export function autoArrange() {
-    if (!nodes.length) return;
-    previousLayout = Object.fromEntries(nodes.map(n => [n.id, { ...n.position }]));
+    if (!allNodes.length) return;
+    previousLayout = Object.fromEntries(allNodes.map(n => [n.id, { ...n.position }]));
     clearPositions();
-    nodes = layout(nodes, edges);
-    savePositions(nodes);
-    fitAll();
+    allNodes = layout(allNodes, allEdges);
+    savePositions(allNodes);
+    applyCanvasFilters();
+    void tick().then(fitAll);
   }
 
   export function focusNode(id: string): boolean {
-    const node = nodes.find(n => n.id === id);
+    const node = entityNodes.find(n => n.id === id);
     if (!node || !selectNode(node)) return false;
     flow?.fitView({ nodes: [{ id }], duration: reducedMotion ? 0 : 250, maxZoom: 1.2, padding: fitPadding });
     return true;
@@ -265,7 +451,8 @@
    * fit-all (which shrinks a busy graph into illegible specks). Falls back to
    * the plain fitView if there are no scenes yet. */
   function focusNewestScene() {
-    const scenes = nodes.filter(n => String(n.data?.kind ?? '') === 'scene');
+    const current = entityNodes;
+    const scenes = current.filter(n => String(n.data?.kind ?? '') === 'scene');
     if (!scenes.length) return;
     // "Newest" = the scene placed lowest-then-rightmost by the layout, a decent
     // proxy for most-recently-added without a created_at on the graph node.
@@ -274,7 +461,7 @@
     );
     // Pull in the scene plus its direct neighbours so the cluster reads as a unit.
     const around = new Set<string>([newest.id]);
-    const isCharacter = (id: string) => String(nodes.find(n => n.id === id)?.data?.kind ?? '') === 'character';
+    const isCharacter = (id: string) => String(current.find(n => n.id === id)?.data?.kind ?? '') === 'character';
     for (const e of edges) {
       // Cast live in their own band below the scene; leaving them out keeps the first view readable.
       if (e.source === newest.id && !isCharacter(e.target)) around.add(e.target);
@@ -315,7 +502,7 @@
     return true;
   }
   export async function openReferenceImages(id: string) {
-    const node = nodes.find(n => n.id === id && n.data.kind === 'character');
+    const node = entityNodes.find(n => n.id === id && n.data.kind === 'character');
     if (!node) {
       toast.error('Character is not available in this project');
       return false;
@@ -328,25 +515,26 @@
   }
 
   function selectNode(node: Node | null) {
+    if (node && isBand(node)) return false;
     if (beforeselect && !beforeselect(node)) {
-      nodes = nodes.map(n => ({ ...n, selected: n.id === panelNode?.id }));
+      nodes = nodes.map(n => ({ ...n, selected: !isBand(n) && n.id === panelNode?.id }));
       return false;
     }
     panelNode = node;
-    nodes = nodes.map(n => ({ ...n, selected: n.id === node?.id }));
+    nodes = nodes.map(n => ({ ...n, selected: !isBand(n) && n.id === node?.id }));
     onselect(node);
     return true;
   }
 
   function kindOf(id: string): string {
-    return String(nodes.find(n => n.id === id)?.data?.kind ?? '');
+    return String(entityNodes.find(n => n.id === id)?.data?.kind ?? '');
   }
 
   async function handleConnect(conn: Connection) {
     if (connectionBusy) return;
     const route = connectionRoute(
-      nodes.find(n => n.id === conn.source),
-      nodes.find(n => n.id === conn.target)
+      entityNodes.find(n => n.id === conn.source),
+      entityNodes.find(n => n.id === conn.target)
     );
     if (!route) {
       toast.error('Connect scene cast, scene props or locations, or shot assets. Generated links are automatic.');
@@ -359,8 +547,8 @@
             (e.target === conn.source && e.source === conn.target)) &&
           editableConnection(
             e,
-            nodes.find(n => n.id === conn.source),
-            nodes.find(n => n.id === conn.target)
+            entityNodes.find(n => n.id === conn.source),
+            entityNodes.find(n => n.id === conn.target)
           )
       )
     ) {
@@ -386,8 +574,8 @@
   async function detachEdge(edge: Edge): Promise<boolean> {
     const route = editableConnection(
       edge,
-      nodes.find(n => n.id === edge.source),
-      nodes.find(n => n.id === edge.target)
+      entityNodes.find(n => n.id === edge.source),
+      entityNodes.find(n => n.id === edge.target)
     );
     if (!route) return false;
     const body = route.scene
@@ -431,6 +619,7 @@
   }
 
   function openContextMenu({ node, event }: { node: Node; event: MouseEvent }) {
+    if (isBand(node)) return;
     event.preventDefault();
     menu = { node, x: event.clientX, y: event.clientY };
   }
@@ -460,7 +649,7 @@
     ) {
       return;
     }
-    const selNode = nodes.find(n => n.selected) ?? panelNode ?? null;
+    const selNode = entityNodes.find(n => n.selected) ?? panelNode ?? null;
     if (selNode) {
       e.preventDefault();
       const kind = String(selNode.data?.kind ?? '');
@@ -530,10 +719,11 @@
     deleteKey={null}
     {colorMode}
     proOptions={{ hideAttribution: true }}
-    isValidConnection={(conn)=>!!connectionRoute(nodes.find(n=>n.id===conn.source),nodes.find(n=>n.id===conn.target))}
+    isValidConnection={(conn)=>!!connectionRoute(entityNodes.find(n=>n.id===conn.source),entityNodes.find(n=>n.id===conn.target))}
     onconnect={handleConnect}
     ondelete={handleDelete}
     onnodeclick={({ node }) => {
+      if (isBand(node)) return;
       selectedEdge = null;
       selectNode(node);
     }}
@@ -545,7 +735,7 @@
     onedgeclick={({ edge }) => (selectedEdge = edge.id)}
     onedgepointerenter={({ edge }) => (hoveredEdge = edge.id)}
     onedgepointerleave={() => (hoveredEdge = null)}
-    onnodedragstop={() => savePositions(nodes)}
+    onnodedragstop={handleNodeDragStop}
   >
     <FlowHelper register={(f) => (flow = f)} />
 
@@ -553,7 +743,7 @@
       <div class="rounded-lg border border-border bg-card p-2">
         <div class="flex flex-wrap items-center gap-2">
           <span class="mr-auto text-sm font-semibold">Story canvas <span
-            class="font-normal text-muted-foreground">{loaded ? `· ${nodes.length}` : ''}</span></span>
+            class="font-normal text-muted-foreground">{loaded ? `· ${entityNodes.length}` : ''}</span></span>
           <Button
             bind:ref={finderButton}
             variant="ghost"
@@ -635,17 +825,75 @@
           <Button
             variant="ghost"
             size="sm"
-            disabled={!nodes.length}
+            disabled={!entityNodes.length}
             onclick={fitAll}
             title="Show the whole project"><Maximize2 class="size-3.5" />Fit all</Button>
           <Button
             variant="ghost"
             size="sm"
-            disabled={!nodes.length}
+            disabled={!entityNodes.length}
             onclick={autoArrange}
-            title="Organize items without changing their relationships"><LayoutGrid class="size-3.5" />Arrange</Button>
+            title="Organize items cleanly by episode and stage"><LayoutGrid class="size-3.5" />Arrange</Button>
           {#if previousLayout}<Button variant="ghost" size="sm" aria-label="Undo arrange" onclick={undoArrange}><Undo2 class="size-3.5" />Undo</Button>{/if}
           <Button variant="ghost" size="sm" aria-expanded={legendOpen} onclick={()=>legendOpen=!legendOpen}>Guide</Button>
+          {#if canvasEpisodes.length > 1 && canvasEpisodes.length <= 5}
+            <div class="flex flex-wrap items-center gap-0.5 rounded-md border border-border/70 bg-muted/30 p-0.5" role="group" aria-label="Filter by episode">
+              <button
+                type="button"
+                class="rounded px-2 py-0.5 text-xs transition-colors {episodeFilter === '' ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}"
+                onclick={() => selectEpisode('')}
+              >All</button>
+              {#each canvasEpisodes as ep (ep.id)}
+                <button
+                  type="button"
+                  title={ep.title}
+                  class="rounded px-2 py-0.5 text-xs transition-colors {episodeFilter === ep.id ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}"
+                  onclick={() => selectEpisode(ep.id)}
+                >Ep {ep.number}</button>
+              {/each}
+            </div>
+          {:else if canvasEpisodes.length > 5}
+            <select
+              aria-label="Filter episode"
+              value={episodeFilter}
+              onchange={(e) => selectEpisode((e.currentTarget as HTMLSelectElement).value)}
+              class="h-7 max-w-[140px] rounded-md border border-input bg-background px-1.5 text-xs"
+            >
+              <option value="">All episodes</option>
+              {#each canvasEpisodes as ep (ep.id)}
+                <option value={ep.id}>Ep {ep.number}: {ep.title}</option>
+              {/each}
+            </select>
+          {/if}
+          {#if olderRenderCount > 0}
+            <button
+              type="button"
+              class="rounded-md px-2 py-1 text-xs {latestOnly ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent'}"
+              title="Show only each scene's latest/active render and video"
+              onclick={() => (latestOnly = !latestOnly)}
+            >
+              {latestOnly ? `Latest takes (${olderRenderCount} older hidden)` : 'Show latest only'}
+            </button>
+          {/if}
+          {#if unlinkedIds.size > 0}
+            <button
+              type="button"
+              class="rounded-md px-2 py-1 text-xs {hideUnlinked ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent'}"
+              title="Toggle unlinked library cards"
+              onclick={() => (hideUnlinked = !hideUnlinked)}
+            >
+              {hideUnlinked ? `Show unlinked (${unlinkedIds.size})` : `Hide unlinked (${unlinkedIds.size})`}
+            </button>
+          {/if}
+          <button
+            type="button"
+            aria-pressed={cleanWires}
+            class="rounded-md px-2 py-1 text-xs {cleanWires ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent'}"
+            title="Soften cross-scene cast & shared location lines until selected"
+            onclick={() => (cleanWires = !cleanWires)}
+          >
+            Clean wires
+          </button>
         </div>
 
         {#if graphError}<div
@@ -700,7 +948,7 @@
 
     {#if panelNode&&connectionsOpen}<Panel position="top-right" class="z-20"><Connections
       node={panelNode}
-      {nodes}
+      nodes={entityNodes}
       {edges}
       busy={connectionBusy}
       onconnect={(source,target)=>handleConnect({source,target,sourceHandle:null,targetHandle:null})}
@@ -742,17 +990,8 @@
 
     <Background />
     <Controls showFitView={false} />
-    {#if nodes.length > 8}<MiniMap class="canvas-minimap" pannable zoomable nodeColor={(n) => kindColor(String(n.data?.kind ?? ''))} />{/if}
+    {#if entityNodes.length > 8}<MiniMap class="canvas-minimap" pannable zoomable nodeColor={(n) => (isBand(n) ? 'transparent' : kindColor(String(n.data?.kind ?? '')))} />{/if}
   </SvelteFlow>
-
-  <!-- Docked detail panel: absolutely positioned inside this pane (top-right),
-    NOT a viewport-fixed full-height slab, so the chat + minimap stay reachable. -->
-  {#if !externalPanel}<NodePanel
-    onopencharacterrefs={id=>{void openReferenceImages(id)}}
-    node={panelNode}
-    onclose={() => selectNode(null)}
-    onsaved={refresh}
-  />{/if}
 </div>
 
 <svelte:window onpointerdown={addClickAway} onkeydown={onWindowKeydown} />
@@ -763,7 +1002,7 @@
     x={menu.x}
     y={menu.y}
     initialView={menu.view ?? 'root'}
-    {nodes}
+    nodes={entityNodes}
     {edges}
     onclose={() => (menu = null)}
     onselect={selectNode}
@@ -772,7 +1011,7 @@
 {/if}
 
 <style>
-  .canvas-surface :global(.canvas-toolbar) { width: min(380px, calc(100% - 24px)); }
+  .canvas-surface :global(.canvas-toolbar) { width: min(500px, calc(100% - 24px)); }
   .canvas-surface :global(.canvas-minimap) { width: 130px; height: 90px; }
   @media(max-width: 640px) { .canvas-surface :global(.canvas-minimap) { display:none; } }
 </style>

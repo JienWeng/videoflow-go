@@ -21,6 +21,12 @@
   let adding = $state(''),
     key = $state('');
   const usd = (v: number, digits = 2) => '$' + v.toFixed(digits);
+  const modelLabel = (f: { id: string; label: string }) =>
+    f.id === 'seedance-2.0'
+      ? `${f.label} (previous generation · recommended)`
+      : f.id === 'seedance-2.5'
+        ? `${f.label} (latest)`
+        : f.label;
 
   let refreshing = $state(false);
   function ago(v?: string) {
@@ -105,10 +111,15 @@
   {#if !data && !error}
     <div role="status" aria-busy="true" aria-label="Loading prices" class="grid gap-2"><Skeleton class="h-9 w-72" /><Skeleton class="h-48 w-full" /></div>
   {:else if data}
+    <div class="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs">
+      <Badge variant="secondary">Currently in use</Badge>
+      <span class="font-medium text-foreground">{data.current.label}</span>
+      <span class="text-muted-foreground">· {data.current.model}</span>
+    </div>
     <div class="flex flex-wrap items-end gap-3">
       <label class="grid gap-1 text-xs font-medium">Video model
         <select class="h-9 rounded-md border border-input bg-background px-2 text-sm font-normal" bind:value={model} onchange={modelChanged}>
-          {#each data.families as f (f.id)}<option value={f.id}>{f.label}</option>{/each}
+          {#each data.families as f (f.id)}<option value={f.id}>{modelLabel(f)}</option>{/each}
         </select>
       </label>
       <label class="grid gap-1 text-xs font-medium">Quality

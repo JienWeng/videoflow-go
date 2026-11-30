@@ -8,6 +8,7 @@
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import { Button } from '$lib/components/ui/button';
   import type { DirectorSession, DirectorStatus } from '$lib/api-types';
+  import { directorEngineName } from '$lib/director/session-state';
   let { compact = false, minimal = false }: { compact?: boolean; minimal?: boolean } = $props();
   let sessions: DirectorSession[] = $state([]),
     engines: DirectorStatus['engines'] = $state([]),
@@ -72,6 +73,11 @@
     refresh()
       .catch(e => (error = errorMessage(e)))
       .finally(() => (loaded = true));
+    const syncSessions = () => {
+      refresh().catch(() => {});
+    };
+    window.addEventListener('videoflow-session-changed', syncSessions);
+    return () => window.removeEventListener('videoflow-session-changed', syncSessions);
   });
   const available = $derived(engines.some(e => e.engine === engine && e.installed));
   const connected = $derived(engines.some(e => e.engine === engine && e.signed_in));
@@ -90,7 +96,7 @@
               : current
                 ? minimal
                   ? current.title || 'Untitled'
-                  : `${current.title || 'Untitled'} · ${current.engine}`
+                  : `${current.title || 'Untitled'} · ${directorEngineName(current.engine)}`
                 : 'Choose conversation'}</span><ChevronDown
           class="size-4 shrink-0" />
       </DropdownMenu.Trigger>
@@ -106,14 +112,14 @@
           }}>
           {#each sessions as session}<DropdownMenu.RadioItem value={session.id} closeOnSelect><span
             class="min-w-0"><span class="block truncate">{session.title||'Untitled'}</span><span
-            class="block text-xs text-muted-foreground">{session.engine==='claude'?'Claude Code':'Codex'} · {({ready:'Ready',running:'Working…'} as Record<string,string>)[session.status]??session.status}</span></span></DropdownMenu.RadioItem>{/each}
+            class="block text-xs text-muted-foreground">{directorEngineName(session.engine)} · {({ready:'Ready',running:'Working…'} as Record<string,string>)[session.status]??session.status}</span></span></DropdownMenu.RadioItem>{/each}
         </DropdownMenu.RadioGroup>
         {#if !sessions.length}<p class="px-2 py-2 text-sm text-muted-foreground">No saved conversations</p>{/if}
         {#if current}{@const options=catalog[current.engine]}
         <DropdownMenu.Separator />
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="grid gap-2 px-2 py-2" onkeydown={e=>e.stopPropagation()}>
-          <p class="text-xs text-muted-foreground">How {current.engine==='claude'?'Claude Code':'Codex'} thinks in this conversation</p>
+          <p class="text-xs text-muted-foreground">How {directorEngineName(current.engine)} thinks in this conversation</p>
           <label class="grid gap-1 text-xs font-medium">Model
             <select
               class="min-h-9 rounded-md border border-input bg-background px-2 text-sm font-normal"
@@ -146,7 +152,7 @@
               aria-label="New conversation AI"
               bind:value={engine}
               class="min-h-9 rounded-md border border-input bg-background px-2 text-sm"
-              disabled={busy}>{#each [['codex','Codex'],['claude','Claude Code']] as [id,name]}<option
+              disabled={busy}>{#each [['codex','Codex'],['claude','Claude Code'],['agy','Gemini (AGY)']] as [id,name]}<option
                 value={id}>{name}{engines.some(e=>e.engine===id&&e.signed_in)?' · connected':''}</option>{/each}</select>
             <input
               aria-label="New conversation name"
@@ -180,7 +186,7 @@
         aria-label="New session engine"
         bind:value={engine}
         class="min-h-10 rounded-lg border border-input bg-background px-2 text-sm"
-        disabled={busy}><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
+        disabled={busy}><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="agy">Gemini (AGY)</option></select>
       <Button size="sm" disabled={busy||!available} onclick={start}>{busy?'Creating…':'Start session'}</Button>
     </div>
     <p class="text-xs text-muted-foreground">{connected?'Connected and ready.':available?'Not connected yet.':'Not available on this server.'} {#if !connected}<a

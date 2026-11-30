@@ -2,16 +2,16 @@
   import { errorMessage } from '$lib/errors';
   import { randomId } from '$lib/ids';
   import { editHref, editOutputHref, editSceneHref } from '$lib/editor/links';
-  import { editChanges, applyEditProposal } from '$lib/composition/proposals.mjs';
+  import { editChanges } from '$lib/composition/proposals';
   import StyleReference from '$lib/brief/StyleReference.svelte';
   import * as Dialog from '$lib/components/ui/dialog';
-  import Paperclip from '@lucide/svelte/icons/paperclip';
   import FinishCost from '$lib/costs/FinishCost.svelte';
   import ScenesCard from './ScenesCard.svelte';
   import VideoSwitchCard from './VideoSwitchCard.svelte';
   import StuckVideo from '$lib/production/StuckVideo.svelte';
   import SelfCheck from '$lib/selfcheck/SelfCheck.svelte';
   import { upload as apiUpload } from '$lib/api';
+  import { directorEngineName } from '$lib/director/session-state';
   import type { Op } from '$lib/ops';
   import type { ApiGraph } from '$lib/canvas/transform';
   import type { CompositionManifest } from '$lib/composition/types';
@@ -28,6 +28,7 @@
     SceneProgress,
     SelfCheckFlag,
     ProjectStylePreset,
+    StageMap,
     StyleFields,
     StyleGuide
   } from '$lib/api-types';
@@ -56,27 +57,109 @@
           : 'manual';
   } catch {}
   const autoMode = $derived(mode !== 'manual');
-  const MODE_LABEL: Record<Mode, string> = { manual: 'Manual', auto: 'Auto', full: 'Full auto' };
-  const MODE_HELP: Record<Mode, string> = {
-    manual: 'Manual: every step waits for your click, and you review before any video is made.',
-    auto: 'Auto: the assistant does free steps itself (rewriting scenes, planning shots). Anything that uses credits waits for you.',
-    full: 'Full auto: confirm the plan once, then the assistant makes the pictures, renders every scene, edits them together with captions and exports the final video. Uses image and video credits without asking again. If the speech check flags a clip, it shortens the lines and re-renders that scene once (at most twice the video seconds in all), then asks.'
-  };
-  function nextMode() {
-    mode = mode === 'manual' ? 'auto' : mode === 'auto' ? 'full' : 'manual';
+  function setMode(next: Mode) {
+    mode = next;
     try {
-      localStorage.setItem('videoflow.chat.mode', mode);
+      localStorage.setItem('videoflow.chat.mode', next);
     } catch {}
   }
   // Make scene videos hands-free on the server: finish a story (render every scene, join,
   // caption and export) or make the videos of chosen scenes side by side.
   // character_pictures: Full auto first makes the missing reference pictures of the scenes' cast.
   // full_auto: the run checks the pictures before any video and the clips after (self-check).
-  type VideoRun = { script_id?: string; scene_ids?: string[]; videos_only?: boolean; character_pictures?: boolean };
+  type VideoRun = {
+    script_id?: string;
+    scene_ids?: string[];
+    videos_only?: boolean;
+    keyframes_only?: boolean;
+    character_pictures?: boolean;
+  };
+  async function applyAutopilotOutcome(m: Msg, op: Op) {
+    const rj = op.result_json ?? {};
+    m.activity = stripStaleAutopilotActivity(m.activity);
+    if (op.status === 'succeeded' && rj.needs_review) {
+      // Full auto's clip check flagged something: nothing is re-made by itself; ask.
+      if (m.op) m.op.status = 'done';
+      m.text = rj.summary ?? 'The videos are made. The check found something worth a look before going on.';
+      if (!messages.some(x => x.role === 'assistant' && x.selfChecks?.length && x.text.startsWith('Here is what the check saw.'))) {
+        messages.push({
+          role: 'assistant',
+          text: 'Here is what the check saw. Re-rendering uses video credits, so it is your call.',
+          intent: { action: 'unknown', decision: rj.decision } as ChatIntent,
+          selfChecks: rj.self_check ?? []
+        });
+      }
+      await onmutate?.();
+      void refreshChips();
+      return;
+    }
+    if (op.status === 'succeeded' && rj.keyframes_only) {
+      if (m.op) m.op.status = 'done';
+      m.photos = (rj.photos as Msg['photos']) ?? [];
+      m.text = `${rj.summary ? rj.summary + ' ' : ''}Review or tweak each scene photo below or in Story before spending video credits.`;
+      m.chips = [{ label: 'Review in Story', href: '/?view=story' }];
+      const nextScript = (rj.script_id as string | undefined) || m.run?.script_id;
+      if (nextScript && !messages.some(x => x.intent?.action === 'finish_video' && x.intent.script_id === nextScript && !x.dismissed)) {
+        messages.push({
+          role: 'assistant',
+          text: 'Ready to turn these scene photos into the final video?',
+          intent: { action: 'finish_video', script_id: nextScript }
+        });
+      }
+      await onmutate?.();
+      void refreshChips();
+      return;
+    }
+    if (op.status === 'succeeded' && rj.videos_only) {
+      if (m.op) m.op.status = 'done';
+      const titles = (rj.scene_titles ?? []).map(t => `“${t}”`).join(', ');
+      m.text = `The videos are ready for ${titles}. ${rj.summary ? rj.summary + ' ' : ''}Say “finish the video” when you want them joined and exported.`;
+      m.chips = [
+        { label: 'Edit video', href: '/?view=edit' },
+        { label: 'All videos', href: '/render' }
+      ];
+      await onmutate?.();
+      void refreshChips();
+      return;
+    }
+    if (op.status === 'succeeded') {
+      if (m.op) m.op.status = 'done';
+      m.video = rj.video_url;
+      m.text = `Your video is ready. ${rj.summary ? rj.summary + ' ' : ''}Watch it here, download it, or open it in the editor to change anything.`;
+      m.chips = [
+        { label: 'Edit this video', href: `/?view=edit&script_id=${encodeURIComponent(rj.script_id ?? '')}` },
+        { label: 'All videos', href: '/render' }
+      ];
+      await onmutate?.();
+      void refreshChips();
+      return;
+    }
+    if (m.op) {
+      m.op.status = 'failed';
+      m.op.detail = op.error ?? 'stopped';
+    }
+    m.text = (op.error ?? 'The video could not be finished.') + ' Everything made so far is kept.' + (rj.summary ? ' ' + rj.summary : '');
+    m.chips = autopilotFailureChips(op.error);
+    if (rj.stuck?.job_id) m.stuck = rj.stuck;
+    if (rj.self_check?.length) {
+      // The picture check stopped the run before any video: show what it saw, then offer to carry on.
+      m.selfChecks = rj.self_check;
+      if (m.run && !messages.some(x => x.text === 'Keep the pictures or make them again, then carry on.'))
+        messages.push({
+          role: 'assistant',
+          text: 'Keep the pictures or make them again, then carry on.',
+          intent: m.run.videos_only
+            ? { action: 'render_scenes', scene_ids: m.run.scene_ids, scenes: (m.run.scene_ids ?? []).map(id => ({ id, title: '' })) }
+            : { action: 'finish_video', script_id: m.run.script_id }
+        });
+    }
+  }
   async function watchAutopilot(m: Msg) {
     const id = m.autopilotOp;
     if (!id) return;
+    const generation = conversationGeneration;
     for (let i = 0; i < 900; i++) {
+      if (generation !== conversationGeneration) return;
       let op: Op;
       try {
         op = await get<Op>('/ops/' + encodeURIComponent(id));
@@ -84,64 +167,10 @@
         await new Promise(r => setTimeout(r, 5000));
         continue;
       }
+      if (generation !== conversationGeneration) return;
       const rj = op.result_json ?? {};
-      if (op.status === 'succeeded' && rj.needs_review) {
-        // Full auto's clip check flagged something: nothing is re-made by itself; ask.
-        if (m.op) m.op.status = 'done';
-        m.text = rj.summary ?? 'The videos are made. The check found something worth a look before going on.';
-        messages.push({
-          role: 'assistant',
-          text: 'Here is what the check saw. Re-rendering uses video credits, so it is your call.',
-          intent: { action: 'unknown', decision: rj.decision } as ChatIntent,
-          selfChecks: rj.self_check ?? []
-        });
-        await onmutate?.();
-        void refreshChips();
-        return;
-      }
-      if (op.status === 'succeeded' && rj.videos_only) {
-        if (m.op) m.op.status = 'done';
-        const titles = (rj.scene_titles ?? []).map(t => `“${t}”`).join(', ');
-        m.text = `The videos are ready for ${titles}. ${rj.summary ? rj.summary + ' ' : ''}Say “finish the video” when you want them joined and exported.`;
-        m.chips = [
-          { label: 'Edit video', href: '/?view=edit' },
-          { label: 'All videos', href: '/render' }
-        ];
-        await onmutate?.();
-        void refreshChips();
-        return;
-      }
-      if (op.status === 'succeeded') {
-        if (m.op) m.op.status = 'done';
-        m.video = rj.video_url;
-        m.text = `Your video is ready. ${rj.summary ? rj.summary + ' ' : ''}Watch it here, download it, or open it in the editor to change anything.`;
-        m.chips = [
-          { label: 'Edit this video', href: `/?view=edit&script_id=${encodeURIComponent(rj.script_id ?? '')}` },
-          { label: 'All videos', href: '/render' }
-        ];
-        await onmutate?.();
-        void refreshChips();
-        return;
-      }
       if (op.status !== 'running') {
-        if (m.op) {
-          m.op.status = 'failed';
-          m.op.detail = op.error ?? 'stopped';
-        }
-        m.text = (op.error ?? 'The video could not be finished.') + ' Everything made so far is kept.' + (rj.summary ? ' ' + rj.summary : '');
-        if (rj.stuck?.job_id) m.stuck = rj.stuck;
-        if (rj.self_check?.length) {
-          // The picture check stopped the run before any video: show what it saw, then offer to carry on.
-          m.selfChecks = rj.self_check;
-          if (m.run)
-            messages.push({
-              role: 'assistant',
-              text: 'Keep the pictures or make them again, then carry on.',
-              intent: m.run.videos_only
-                ? { action: 'render_scenes', scene_ids: m.run.scene_ids, scenes: (m.run.scene_ids ?? []).map(id => ({ id, title: '' })) }
-                : { action: 'finish_video', script_id: m.run.script_id }
-            });
-        }
+        await applyAutopilotOutcome(m, op);
         return;
       }
       if (rj.stage) m.text = rj.stage + '…';
@@ -149,29 +178,94 @@
     }
     m.text = 'Still working. Ask me how the videos are doing in a few minutes.';
   }
+  async function reconcileAutopilotOps() {
+    const generation = conversationGeneration;
+    try {
+      const project = await get<Project | null>('/projects/active');
+      if (!project?.id || generation !== conversationGeneration) return;
+      const ops = await get<Op[] | null>(`/ops?project_id=${encodeURIComponent(project.id)}&kind=autopilot&limit=5`);
+      if (generation !== conversationGeneration || !Array.isArray(ops) || !ops.length) return;
+      const byId = new Map(ops.map(op => [op.id, op]));
+      for (const m of messages) {
+        if (!isStaleAutopilotMessage(m)) continue;
+        let op = m.autopilotOp ? byId.get(m.autopilotOp) : ops[0];
+        if (!op && m.autopilotOp) {
+          op = await get<Op>('/ops/' + encodeURIComponent(m.autopilotOp)).catch(() => undefined);
+        }
+        if (generation !== conversationGeneration || !op) continue;
+        const label =
+          m.op?.label ||
+          (op.result_json?.keyframes_only
+            ? 'Making scene photos'
+            : op.result_json?.videos_only
+              ? 'Making scene videos'
+              : 'Finishing your video');
+        m.activity = stripStaleAutopilotActivity(m.activity);
+        m.autopilotOp = op.id;
+        if (op.status === 'running') {
+          m.op = { id: op.id, label, status: 'running' };
+          if (op.result_json?.stage) m.text = op.result_json.stage + '…';
+          void watchAutopilot(m);
+        } else {
+          if (!m.op) m.op = { id: op.id, label, status: 'running' };
+          await applyAutopilotOutcome(m, op);
+        }
+      }
+      const latest = ops[0];
+      if (latest?.status === 'running' && !messages.some(m => m.autopilotOp === latest.id)) {
+        const label = latest.result_json?.keyframes_only
+          ? 'Making scene photos'
+          : latest.result_json?.videos_only
+            ? 'Making scene videos'
+            : 'Finishing your video';
+        messages.push({
+          role: 'assistant',
+          text: (latest.result_json?.stage ?? 'Working on your video') + '…',
+          autopilotOp: latest.id,
+          op: { id: latest.id, label, status: 'running' }
+        });
+        void watchAutopilot(messages[messages.length - 1]);
+      }
+    } catch {
+      /* Reconciliation stays non-fatal if /ops is momentarily unavailable. */
+    }
+  }
   async function startVideos(run: VideoRun) {
-    const key = run.videos_only ? 'scenes:' + (run.scene_ids ?? []).join(',') : 'story:' + run.script_id;
+    const key = run.keyframes_only
+      ? 'photos:' + (run.script_id ?? (run.scene_ids ?? []).join(','))
+      : run.videos_only
+        ? 'scenes:' + (run.scene_ids ?? []).join(',')
+        : 'story:' + run.script_id;
     if (messages.some(m => m.autopilotScript === key && m.op?.status === 'running')) return;
-    const m: Msg = run.videos_only
+    const m: Msg = run.keyframes_only
       ? {
           role: 'assistant',
-          text: 'Starting: making the scene videos side by side…',
-          op: { id: randomId(), label: 'Making scene videos', status: 'running' },
+          text: 'Starting: making opening photos for every scene (no video credits)…',
+          op: { id: randomId(), label: 'Making scene photos', status: 'running' },
           autopilotScript: key,
           run
         }
-      : {
-          role: 'assistant',
-          text: 'Starting: making the video for every scene…',
-          op: { id: randomId(), label: 'Finishing your video', status: 'running' },
-          autopilotScript: key,
-          run
-        };
+      : run.videos_only
+        ? {
+            role: 'assistant',
+            text: 'Starting: making the scene videos side by side…',
+            op: { id: randomId(), label: 'Making scene videos', status: 'running' },
+            autopilotScript: key,
+            run
+          }
+        : {
+            role: 'assistant',
+            text: 'Starting: making the video for every scene…',
+            op: { id: randomId(), label: 'Finishing your video', status: 'running' },
+            autopilotScript: key,
+            run
+          };
     messages.push(m);
     const live = messages[messages.length - 1];
     try {
       const started = await post<OpStarted>('/autopilot/finish?background=true', {
         ...run,
+        ...(run.keyframes_only ? { character_pictures: true } : {}),
         ...(mode === 'full' ? { character_pictures: true, full_auto: true } : {})
       });
       live.autopilotOp = started.op_id;
@@ -181,10 +275,12 @@
         live.op.status = 'failed';
         live.op.detail = errorMessage(e);
       }
-      live.text = 'Could not start making the videos. ' + errorMessage(e);
+      live.text = (run.keyframes_only ? 'Could not start making scene photos. ' : 'Could not start making the videos. ') + errorMessage(e);
     }
   }
   const startAutopilot = (scriptId: string) => (scriptId ? startVideos({ script_id: scriptId }) : undefined);
+  const startKeyframes = (scriptId: string) =>
+    scriptId ? startVideos({ script_id: scriptId, keyframes_only: true, character_pictures: true }) : undefined;
   const startScenes = (ids: string[]) => (ids.length ? startVideos({ scene_ids: ids, videos_only: true }) : undefined);
   // Once the scene a run stopped on is settled, offer to carry on with the same run.
   function offerResume(m: Msg, check: StuckCheck) {
@@ -230,8 +326,7 @@
   let attachments = $state<Attached[]>([]),
     attaching = $state(0),
     attachError = $state(''),
-    dragging = $state(false),
-    filePicker = $state<HTMLInputElement | null>(null);
+    dragging = $state(false);
   const attachKind = (path: string) => (/\.(png|jpe?g|gif|webp)$/i.test(path) ? 'image' : 'video');
   function attached(asset: Asset) {
     if (attachments.some(a => a.id === asset.id)) return;
@@ -346,44 +441,44 @@
       reusePrompt('Help me plan a story using the project reference style: ');
     }
   }
-  import { completeSceneRenders } from '$lib/production/completion.mjs';
-  import { conversationTurns, conversationView } from './history.mjs';
-  import { answerChips, assumptionLine, decisionLabel, isAsking, normalizeDecision, rejectionKey } from './decision.mjs';
+  import { completeSceneRenders } from '$lib/production/completion';
+  import { conversationTurns, conversationView } from './history';
+  import { answerChips, assumptionLine, decisionLabel, isAsking, normalizeDecision, rejectionKey } from './decision';
+  import {
+    autopilotFailureChips,
+    isStaleAutopilotMessage,
+    restoredTurnDecision,
+    reviewFindingsCount,
+    stageNextChip,
+    stripStaleAutopilotActivity
+  } from './resume';
   import type { DecisionAnswer, ProjectDecision } from './types';
   import { subscribeJobs } from '$lib/sse';
   import { runBackgroundOp } from '$lib/ops';
-  import { workflowNext, storyReferencesApproved, hasPendingSceneReferences } from './workflow.mjs';
+  import { workflowNext, storyReferencesApproved, hasPendingSceneReferences } from './workflow';
   import { protectDraft } from '$lib/protect-draft';
-  import { storyCreation } from '$lib/create/story-creation.svelte';
   import { onMount, tick } from 'svelte';
-  import { API_BASE, APIError, del, get, mediaUrl, post, put } from '$lib/api';
-  import { A2UIRunError, A2UIUnavailable, CARD_RESULT_ACTION, CARD_ID, REPLY_ACTION, actionEvent, localSurface, runA2UI, stepsActivity } from '$lib/a2ui/a2ui.mjs';
-  import type { Surface } from '$lib/a2ui/a2ui.d.mts';
+  import { API_BASE, APIError, del, get, mediaUrl, post, put, thumbUrl } from '$lib/api';
+  import { A2UIRunError, A2UIUnavailable, CARD_RESULT_ACTION, CARD_ID, REPLY_ACTION, actionEvent, localSurface, runA2UI, stepsActivity } from '$lib/a2ui/a2ui';
+  import type { Surface } from '$lib/a2ui/a2ui';
   import A2UINode from '$lib/a2ui/A2UINode.svelte';
   import ActionCard from '$lib/chat/ActionCard.svelte';
+  import ChatComposer from '$lib/chat/ChatComposer.svelte';
+  import ChatEditProposal from '$lib/chat/ChatEditProposal.svelte';
   import Response from '$lib/components/ai-elements/response/response.svelte';
   import { Button } from '$lib/components/ui/button';
   import * as Tooltip from '$lib/components/ui/tooltip';
   import * as Message from '$lib/components/ui/message';
-  import * as Attachment from '$lib/components/ui/attachment';
   import * as Bubble from '$lib/components/ui/bubble';
   import * as MessageScroller from '$lib/components/ui/message-scroller';
   import ScrollFollow from './ScrollFollow.svelte';
-  import * as InputGroup from '$lib/components/ui/input-group';
   import * as Trace from '$lib/components/ui/trace';
   import * as Marker from '$lib/components/ui/marker';
-  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import ActivityView from './ActivityView.svelte';
-  import { normalizeActivity } from './activity.mjs';
-  import ArrowUp from '@lucide/svelte/icons/arrow-up';
+  import { normalizeActivity } from './activity';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
-  import ChevronDown from '@lucide/svelte/icons/chevron-down';
-  import Eraser from '@lucide/svelte/icons/eraser';
   import MessageSquare from '@lucide/svelte/icons/message-square';
-  import Maximize2 from '@lucide/svelte/icons/maximize-2';
-  import Minimize2 from '@lucide/svelte/icons/minimize-2';
-  import PanelRightClose from '@lucide/svelte/icons/panel-right-close';
   import X from '@lucide/svelte/icons/x';
   import PenLine from '@lucide/svelte/icons/pen-line';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
@@ -398,11 +493,6 @@
   import CornerDownLeft from '@lucide/svelte/icons/corner-down-left';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import Sparkles from '@lucide/svelte/icons/sparkles';
-  import Square from '@lucide/svelte/icons/square';
-  import Hand from '@lucide/svelte/icons/hand';
-  import Zap from '@lucide/svelte/icons/zap';
-  import Rocket from '@lucide/svelte/icons/rocket';
-  import SearchCheck from '@lucide/svelte/icons/search-check';
   import IconTip from './IconTip.svelte';
 
   /**
@@ -434,6 +524,7 @@
     autopilotOp?: string;
     autopilotScript?: string;
     video?: string;
+    photos?: { scene_id: string; title: string; asset_id?: string; file_path?: string }[];
     /** A video run stopped on a scene the video service never answered about. */
     stuck?: { job_id: string; scene_id?: string; service: string; message: string };
     /** Pictures or clips Full auto's self-check flagged. */
@@ -479,24 +570,20 @@
     onfocus,
     onguide,
     onmutate,
-    onhide,
     onclear,
-    onresize,
-    embedded = false,
-    expanded = false,
     selected = null,
-    editing
+    editing,
+    hideExtras = false,
+    wide = false
   }: {
     onfocus?: (id: string) => void;
     onguide?: (id: string) => void;
     onmutate?: () => void | Promise<void>;
-    onhide?: () => void;
     onclear?: () => void;
-    onresize?: () => void;
-    embedded?: boolean;
-    expanded?: boolean;
     selected?: SelectedNode | null;
     editing?: { draft: CompositionManifest; selected: string; apply: (draft: CompositionManifest) => void };
+    hideExtras?: boolean;
+    wide?: boolean;
   } = $props();
 
   const greeting = (): Msg => ({
@@ -566,16 +653,18 @@
       }
     }
   }
-  function subagentEvents(list: SpecialistResult[]) {
+  function subagentEvents(list: unknown[]) {
     return normalizeActivity(
-      (list ?? []).map(a => ({
-        kind: 'subagent',
-        id: a.id,
-        title: a.name ?? a.role ?? 'Specialist',
-        status: a.status,
-        detail: [a.summary, a.error].filter(Boolean).join('\n'),
-        suggestions: a.suggestions
-      }))
+      (list ?? [])
+        .filter((a): a is SpecialistResult => !!a && typeof a === 'object')
+        .map(a => ({
+          kind: 'subagent',
+          id: a.id,
+          title: a.name ?? a.role ?? 'Specialist',
+          status: a.status,
+          detail: [a.summary, a.error].filter(Boolean).join('\n'),
+          suggestions: a.suggestions
+        }))
     );
   }
   function messageActivity(m: Msg) {
@@ -618,7 +707,6 @@
   // Keyed per project; restore on mount (last 30), save on every change.
   // ---------------------------------------------------------------------
   let storageKey = $state<string | null>(null);
-  let localSessionLabel = $state('Local sessions');
 
   /** Drop the non-serializable / refetched parts (state, callbacks live in
    * the template anyway — cards re-render fine from intent + options). */
@@ -631,6 +719,13 @@
       warnings,
       chips,
       op,
+      autopilotOp,
+      autopilotScript,
+      run,
+      video,
+      photos,
+      stuck,
+      selfChecks,
       thumbs,
       retry,
       activity,
@@ -653,6 +748,13 @@
       warnings,
       chips,
       op,
+      autopilotOp,
+      autopilotScript,
+      run,
+      video,
+      photos,
+      stuck,
+      selfChecks,
       thumbs,
       retry,
       activity: normalizeActivity(activity),
@@ -698,7 +800,7 @@
         const ensured = await post<EnsuredSession>('/director/sessions/ensure', {}).catch(() => null);
         if (generation !== conversationGeneration) return;
         switchedNote = ensured?.switched_from
-          ? `${ensured.switched_from === 'claude' ? 'Claude Code' : 'Codex'} is signed out, so this chat now uses ${ensured.session?.engine === 'claude' ? 'Claude Code' : 'Codex'}.`
+          ? `${directorEngineName(ensured.switched_from)} is signed out, so this chat now uses ${directorEngineName(ensured.session?.engine ?? '')}.`
           : '';
         const sessions = await get<DirectorSession[]>('/director/sessions');
         if (generation !== conversationGeneration) return;
@@ -710,13 +812,10 @@
         }
         signInNeeded =
           status.engines?.find(item => item.engine === session.engine)?.signed_in === false
-            ? session.engine === 'claude'
-              ? 'Claude Code'
-              : 'Codex'
+            ? directorEngineName(session.engine)
             : '';
         activeSessionId = session.id;
         loadCheckpoints('videoflow.chat.' + session.id);
-        localSessionLabel = `${session.engine} · ${session.title}`;
         const turns = await get<DirectorTurn[]>(`/director/sessions/${session.id}/turns`);
         if (generation !== conversationGeneration) return;
         const restored: Msg[] = [];
@@ -727,13 +826,15 @@
               role: 'assistant',
               text: 'I prepared an edit proposal. Apply it to the current edit, then save or undo as needed.'
             });
-          else if (turn.result_json?.reply)
+          else if (turn.result_json?.reply) {
+            const decision = restoredTurnDecision(turn.result_json);
             restored.push({
               role: 'assistant',
               text: turn.result_json.reply,
+              ...(decision ? { intent: { action: 'unknown', decision } } : {}),
               activity: subagentEvents(turn.result_json.subagents ?? [])
             });
-          else if (turn.error) restored.push({ role: 'assistant', text: turn.error });
+          } else if (turn.error) restored.push({ role: 'assistant', text: turn.error });
         }
         const key = 'videoflow.chat.' + session.id;
         let cached: unknown;
@@ -822,6 +923,7 @@
     a2uiOn = localStorage.getItem('videoflow.chat.a2ui') !== 'off';
   } catch {}
   let stageSummary = $state('');
+  let stageData = $state<StageMap | null>(null);
   /** Open requests that follow a card's background op; aborted when the panel goes. */
   const followers = new Set<AbortController>();
   const MAX_FOLLOWERS = 2;
@@ -941,14 +1043,6 @@
   }
   let styleData = $state<StyleGuide | null>(null);
   let progressData = $state<ProjectProgress | null>(null);
-  const KIND_NAMES: Record<string, string> = {
-    asset: 'Image',
-    scene: 'Scene',
-    shot: 'Shot',
-    character: 'Character',
-    output: 'Video',
-    render_job: 'Render'
-  };
 
   /**
    * One pass over /graph (scenes, shots, storyboards and render jobs are all
@@ -1008,7 +1102,7 @@
    * Suggest the next steps from the analyzed graph plus /style. When a canvas
    * node is selected, chips target that node instead.
    */
-  function computeChips(graph: ApiGraph | null, style: StyleGuide | null, sel: SelectedNode | null): Chip[] {
+  function computeChips(graph: ApiGraph | null, style: StyleGuide | null, sel: SelectedNode | null, stages: StageMap | null = stageData): Chip[] {
     const { byId, characters, scenes, outputs, scenesWithShots, scenesWithStoryboard, renderedScenes, sceneNextChip } =
       analyzeGraph(graph);
 
@@ -1064,52 +1158,70 @@
     }
 
     const out: Chip[] = [];
-    if (!characters.length) out.push({ label: 'Add characters first', href: '/library?tab=characters' });
+    const pushUnique = (chip: Chip | null | undefined) => {
+      if (chip && !out.some(c => c.label === chip.label)) out.push(chip);
+    };
+    if (!characters.length) pushUnique({ label: 'Add characters first', href: '/library?tab=characters' });
     if (!scenes.length) {
-      out.push({ label: 'Write a story', send: 'Help me write a short story with one scene' });
+      pushUnique({ label: 'Write a story', send: 'Help me write a short story with one scene' });
     } else {
+      if (stages && !stages.complete) {
+        pushUnique(stageNextChip(stages));
+        const findingsCount = reviewFindingsCount(stages);
+        if (findingsCount > 0) {
+          pushUnique({
+            label: `Review ${findingsCount} clip notes`,
+            send: 'Show me the flagged clips and help me decide what to keep, fix, or export.'
+          });
+        }
+      }
       if (!style?.style_prompt) {
-        out.push({ label: 'Ingest style from story', send: 'ingest style from story' });
+        pushUnique({ label: 'Ingest style from story', send: 'ingest style from story' });
       }
       // The shared progress check decides the next step so chips match Studio and the assistant.
       const next = progressData?.next;
-      if (projectNext) out.push(projectNext);
-      const noShots = next ? null : scenes.find(s => !scenesWithShots.has(s.id));
-      if (noShots) out.push({ label: `Plan shots for ${noShots.label}`, send: `Plan shots for ${noShots.label}` });
-      const noStoryboard = next ? null : scenes.find(s => scenesWithShots.has(s.id) && !scenesWithStoryboard.has(s.id));
+      if (projectNext) pushUnique(projectNext);
+      const noShots = next ? null : scenes.find(s => !renderedScenes.has(s.id) && !scenesWithShots.has(s.id));
+      if (noShots) pushUnique({ label: `Plan shots for ${noShots.label}`, send: `Plan shots for ${noShots.label}` });
+      const noStoryboard = next
+        ? null
+        : scenes.find(s => !renderedScenes.has(s.id) && scenesWithShots.has(s.id) && !scenesWithStoryboard.has(s.id));
       if (noStoryboard)
-        out.push({
+        pushUnique({
           label: `Prepare keyframes for ${noStoryboard.label}`,
           send: `Prepare keyframes for ${noStoryboard.label}`
         });
       const notRendered = next ? null : scenes.find(s => scenesWithStoryboard.has(s.id) && !renderedScenes.has(s.id));
-      if (notRendered) out.push({ label: `Render “${notRendered.label}”`, send: `Render scene “${notRendered.label}”` });
+      if (notRendered) pushUnique({ label: `Render “${notRendered.label}”`, send: `Render scene “${notRendered.label}”` });
 
       // Captions are added in the editor; link the latest video there.
       const latest = outputs[outputs.length - 1];
       if (latest && !latest.data?.captioned_path) {
-        out.push({ label: 'Add captions to the latest video', href: `${editOutputHref(latest.id)}&panel=text` });
+        pushUnique({ label: 'Add captions to the latest video', href: `${editOutputHref(latest.id)}&panel=text` });
       }
       if (scenes.every(s => renderedScenes.has(s.id))) {
-        out.push({ label: 'Start another story', fill: 'Write a new story: ' });
-        out.push({ label: 'Suggest props', send: 'Suggest props' });
+        pushUnique({ label: 'Start another story', fill: 'Write a new story: ' });
+        pushUnique({ label: 'Suggest props', send: 'Suggest props' });
       }
     }
     return out.slice(0, 4);
   }
 
   const guidedSteps = $derived(workflowNext(graphData));
-  let chips = $derived(computeChips(graphData, styleData, selected));
+  let chips = $derived(computeChips(graphData, styleData, selected, stageData));
 
   async function refreshChips() {
     try {
-      const [graph, style, progress] = await Promise.all([
+      const [graph, style, progress, stages] = await Promise.all([
         get<ApiGraph>('/graph'),
         get<StyleGuide>('/style').catch(() => null),
-        get<ProjectProgress>('/production/progress').catch(() => null)
+        get<ProjectProgress>('/production/progress').catch(() => null),
+        get<StageMap>('/stages').catch(() => null)
       ]);
       graphData = graph;
       progressData = progress;
+      stageData = stages;
+      if (stages?.summary) stageSummary = stages.summary;
       await refreshStoryApprovals();
       styleData = style;
     } catch {
@@ -1132,14 +1244,17 @@
   }
 
   onMount(() => {
-    refreshChips();
+    const chipsPromise = refreshChips();
     void initPersistence()
-      .then(restoreGuidedOperation)
-      .then(() => {
-        for (const m of messages) if (m.autopilotOp && !m.video && m.op?.status === 'running') void watchAutopilot(m);
-      });
+      .then(reconcileAutopilotOps)
+      .then(() => chipsPromise)
+      .then(restoreGuidedOperation);
     const update = () => {
-      void initPersistence().then(restoreGuidedOperation);
+      const refreshed = refreshChips();
+      void initPersistence()
+        .then(reconcileAutopilotOps)
+        .then(() => refreshed)
+        .then(restoreGuidedOperation);
     };
     const stop = subscribeJobs(
       () => {
@@ -1203,7 +1318,7 @@
   }
 
   /** Attach result thumbnails + onward-navigation chips to the op row. */
-  async function attachOpResults(m: Msg | undefined, ctx: RunContext, result: Op | null | undefined) {
+  async function attachOpResults(m: Msg | undefined, ctx: RunContext, result: Op | null | undefined, restored = false) {
     if (!m) return;
     const rj = result?.result_json ?? {};
     if (ctx.action === 'audit_storyboard') {
@@ -1241,13 +1356,22 @@
       if (scene)
         m.chips.push({ label: 'Show story on canvas', focusId: scene, fill: 'What is the next step for this story?' });
       await refreshStoryApprovals();
-      if (mode === 'full') {
-        if (rj.status === 'awaiting_character_review' && m.storyReady) {
-          m.text = 'Characters are ready. Continuing to the scene pictures…';
-          void continueStory(m);
-        } else if (['awaiting_reference_review', 'ready_to_render'].includes(rj.status ?? '') && rj.script_id) {
-          m.text = 'Your story and pictures are ready. Full auto is now making the video.';
-          void startAutopilot(rj.script_id);
+      if (!restored) {
+        if (mode === 'auto') {
+          if (rj.status === 'awaiting_character_review' && m.storyReady) {
+            m.text = 'Characters are ready. Generating opening scene photo(s) for you to review…';
+            void continueStory(m);
+          } else if (['awaiting_reference_review', 'ready_to_render'].includes(rj.status ?? '')) {
+            m.text = 'Your story and opening photo(s) are ready. Review or tweak images, backgrounds, or transitions before rendering video.';
+          }
+        } else if (mode === 'full') {
+          if (rj.status === 'awaiting_character_review' && m.storyReady) {
+            m.text = 'Characters are ready. Continuing to the scene pictures…';
+            void continueStory(m);
+          } else if (['awaiting_reference_review', 'ready_to_render'].includes(rj.status ?? '') && rj.script_id) {
+            m.text = 'Your story and pictures are ready. Full auto is now making the video.';
+            void startAutopilot(rj.script_id);
+          }
         }
       }
       return;
@@ -1322,7 +1446,13 @@
   async function restoreGuidedOperation() {
     const generation = conversationGeneration;
     try {
-      const project = await get<Project>('/projects/active');
+      const [project, stages, graph] = await Promise.all([
+        get<Project>('/projects/active'),
+        stageData ? Promise.resolve(stageData) : get<StageMap>('/stages').catch(() => null),
+        graphData ? Promise.resolve(graphData) : get<ApiGraph>('/graph').catch(() => null)
+      ]);
+      if (generation !== conversationGeneration) return;
+      if (stages?.complete || ['review', 'edit', 'export'].includes(stages?.current ?? '')) return;
       const ops = await get<Op[] | null>(`/ops?project_id=${encodeURIComponent(project.id)}&kind=video_generation&limit=1`);
       if (generation !== conversationGeneration) return;
       const op = ops?.[0];
@@ -1332,9 +1462,15 @@
         messages.some(m => m.storyOperationId === op.id)
       )
         return;
+      const { renderedScenes } = analyzeGraph(graph);
+      const scriptId = op.result_json?.script_id;
+      const scriptSceneIds = scriptId
+        ? (graph?.nodes ?? []).filter(n => n.type === 'scene' && n.data?.script_id === scriptId).map(n => n.id)
+        : (op.result_json?.scene_ids ?? []);
+      if (scriptSceneIds.length > 0 && scriptSceneIds.every(id => renderedScenes.has(id))) return;
       const m: Msg = { role: 'assistant', text: '' };
       messages.push(m);
-      await attachOpResults(messages[messages.length - 1], { action: 'generate_script' }, op);
+      await attachOpResults(messages[messages.length - 1], { action: 'generate_script' }, op, true);
     } catch {
       /* Regular chat stays usable if progress cannot be restored. */
     }
@@ -1692,6 +1828,11 @@
         void startScenes(intent.scene_ids);
         return;
       }
+      if (intent.action === 'generate_storyboards' && intent.script_id && mode !== 'manual' && !asking) {
+        messages.push({ role: 'assistant', text: intent.reply, dismissed: true, intent, surface: r.surface });
+        void startKeyframes(intent.script_id);
+        return;
+      }
       messages.push({
         role: 'assistant',
         text: intent.reply,
@@ -1726,16 +1867,40 @@
   }
 </script>
 
-{#snippet actionCard(m: Msg)}
+{#snippet activeActionBody(m: Msg)}
             {#if !editing && m.intent?.action === 'finish_video' && m.intent.script_id && !m.dismissed}
+              <div class="mt-2 space-y-2">
+                {#if m.intent.needs_storyboards}
+                  <p class="text-xs text-amber-700 dark:text-amber-300">
+                    Review &amp; tweak scene photos first before spending video credits{m.intent.missing_storyboard_scenes?.length ? `: ${m.intent.missing_storyboard_scenes.join(', ')}` : '.'}
+                  </p>
+                {/if}
+                <div class="flex flex-wrap items-center gap-2"><Button
+                  size="sm"
+                  variant={m.intent.needs_storyboards ? 'outline' : 'default'}
+                  class="rounded-full px-4"
+                  disabled={!!m.intent.needs_storyboards}
+                  onclick={()=>{m.dismissed=true;void startAutopilot(m.intent?.script_id ?? '')}}><Sparkles class="size-3.5" />Finish the video for me</Button><Button
+                  size="sm"
+                  variant={m.intent.needs_storyboards ? 'default' : 'outline'}
+                  class="rounded-full px-3"
+                  onclick={()=>{m.dismissed=true;void startKeyframes(m.intent?.script_id ?? '')}}>Make scene photos first</Button><FinishCost
+                    scriptId={m.intent.script_id} /><span
+                    class="text-xs text-muted-foreground">Makes every missing scene video, joins them with captions and exports. Uses video credits (making scene photos first uses picture credits only).</span></div>
+              </div>
+            {:else if !editing && m.intent?.action === 'generate_storyboards' && m.intent.script_id && !m.dismissed}
               <div class="mt-2 flex flex-wrap items-center gap-2"><Button
                 size="sm"
                 class="rounded-full px-4"
-                onclick={()=>{m.dismissed=true;void startAutopilot(m.intent?.script_id ?? '')}}><Sparkles class="size-3.5" />Finish the video for me</Button><FinishCost
-                  scriptId={m.intent.script_id} /><span
-                  class="text-xs text-muted-foreground">Makes every missing scene video, joins them with captions and exports. Uses video credits.</span></div>
+                onclick={()=>{m.dismissed=true;void startKeyframes(m.intent?.script_id ?? '')}}><Sparkles class="size-3.5" />Make all scene photos</Button><span
+                  class="text-xs text-muted-foreground">Generates the opening photo for each scene so you can review framing before paying for video. Picture credits only.</span></div>
             {:else if !editing && m.intent?.action === 'render_scenes' && m.intent.scene_ids?.length && !m.dismissed}
-              <ScenesCard scenes={m.intent.scenes ?? []} onstart={()=>{m.dismissed=true;void startScenes(m.intent?.scene_ids ?? [])}} />
+              <ScenesCard
+                scenes={m.intent.scenes ?? []}
+                needsStoryboards={!!m.intent.needs_storyboards}
+                missingStoryboards={m.intent.missing_storyboard_scenes ?? []}
+                onMakePhotos={()=>{m.dismissed=true;void startVideos({scene_ids:m.intent?.scene_ids,keyframes_only:true,character_pictures:true})}}
+                onstart={()=>{m.dismissed=true;void startScenes(m.intent?.scene_ids ?? [])}} />
             {:else if !editing && (m.intent?.action === 'check_video' || m.intent?.action === 'stop_waiting') && m.intent.job_id && !m.dismissed}
               <StuckVideo
                 jobId={m.intent.job_id}
@@ -1767,7 +1932,6 @@
  onbriefchange={brief=>{if(m.intent)m.intent={...m.intent,creation_brief:brief,idea:brief.idea}}}
  onreference={referenceSaved}
                 options={m.options!}
-                projectState={m.state}
                 onfocus={onguide??onfocus}
                 onran={(result, ctx) => handleRan(result, ctx, m)}
                 onop={(label, ctx) => handleOpStart(label, ctx, m)}
@@ -1778,6 +1942,19 @@
               class="text-xs text-muted-foreground">{m.briefSuperseded?'Earlier creative brief · updated below':'Proposal dismissed from this view.'}</p>{/if}
 {/snippet}
 
+{#snippet actionCard(m: Msg, isLatest = true)}
+  {#if !editing && m.intent && m.intent.action !== 'unknown' && !m.dismissed && hideExtras && !isLatest}
+    <details class="mt-1 rounded-md border border-border/70 bg-muted/20 px-2.5 py-1 text-xs">
+      <summary class="cursor-pointer select-none text-muted-foreground hover:text-foreground">
+        Show earlier proposal ({m.intent.action.replace(/_/g, ' ')})
+      </summary>
+      <div class="pt-2">{@render activeActionBody(m)}</div>
+    </details>
+  {:else}
+    {@render activeActionBody(m)}
+  {/if}
+{/snippet}
+
 {#snippet chipRow(list: Chip[])}
   {#each list as c (c.label)}
     {#if c.href}
@@ -1786,7 +1963,7 @@
         variant="secondary"
         size="sm"
         href={c.href}
-        class="min-h-9 h-auto whitespace-normal text-left shrink-0 rounded-full px-3 text-xs font-normal"
+        class="min-h-8 h-auto whitespace-nowrap text-left shrink-0 rounded-full px-2.5 py-1 text-xs font-normal"
       >
         {c.label}
         <ArrowUpRight class="size-3" />
@@ -1802,7 +1979,7 @@
       <Button
         variant="outline"
         size="sm"
-        class="min-h-9 h-auto whitespace-normal text-left shrink-0 rounded-full border-dashed px-3 text-xs font-normal text-muted-foreground"
+        class="min-h-8 h-auto whitespace-nowrap text-left shrink-0 rounded-full border-dashed px-2.5 py-1 text-xs font-normal text-muted-foreground"
         disabled={busy}
         onclick={() => applyChip(c)}
       >
@@ -1814,7 +1991,7 @@
       <Button
         variant="secondary"
         size="sm"
-        class="min-h-9 h-auto whitespace-normal text-left shrink-0 rounded-full px-3 text-xs font-normal"
+        class="min-h-8 h-auto whitespace-nowrap text-left shrink-0 rounded-full px-2.5 py-1 text-xs font-normal"
         disabled={busy}
         onclick={() => applyChip(c)}
       >
@@ -1827,57 +2004,19 @@
 
 
 <div class="h-full flex flex-col">
-  {#if !embedded}<div class="flex items-center gap-2 border-b border-border px-4 py-2">
-    {#if !embedded}
-    <MessageSquare class="size-4 shrink-0 text-muted-foreground" />
-    <div class="min-w-0">
-      <div class="text-sm font-semibold leading-tight">Chat</div>
-      <div class="truncate text-[11px] leading-tight text-muted-foreground">
-        <a href="/settings#ai" class="underline" title="AI setup">{localSessionLabel}</a>
-      </div>
-      {#if switchedNote}<p class="mt-1 text-[11px] text-muted-foreground">{switchedNote}</p>{/if}{#if signInNeeded}<a
+  {#if switchedNote || signInNeeded}
+    <div class="flex flex-wrap items-center gap-2 border-b border-border/60 px-3 py-1.5 text-[11px]">
+      {#if switchedNote}<p class="text-muted-foreground">{switchedNote}</p>{/if}
+      {#if signInNeeded}<a
         href="/settings#ai"
-        class="mt-1 inline-flex items-center rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">{signInNeeded} isn't connected · Connect</a>{/if}
+        class="inline-flex items-center rounded-md bg-amber-500/15 px-2 py-0.5 font-medium text-amber-800 dark:text-amber-300">{signInNeeded} isn't connected · Connect</a>{/if}
     </div>
-    {/if}
-    <div class="ml-auto flex items-center gap-1">
-      {#if !embedded}
-      <IconTip
-        icon={expanded ? Minimize2 : Maximize2}
-        label={expanded ? 'Restore chat panel size' : 'Expand chat panel'}
-        onclick={onresize} />
-      <IconTip icon={PanelRightClose} label="Hide chat panel" onclick={onhide} />
-      {/if}
-      <Tooltip.Provider delayDuration={300}>
-        <Tooltip.Root>
-          <Tooltip.Trigger>
-            {#snippet child({ props })}
-              <Button
-                {...props}
-                variant="ghost"
-                size="icon"
-                class="size-7 text-muted-foreground"
-                aria-label="Clear chat"
-                onclick={clearChat}
-              >
-                <Eraser class="size-3.5" />
-              </Button>
-            {/snippet}
-          </Tooltip.Trigger>
-          <Tooltip.Content side="bottom">
-            Clear chat — history is kept for this session
-          </Tooltip.Content>
-        </Tooltip.Root>
-      </Tooltip.Provider>
-    </div>
-  </div>
-
   {/if}
   <MessageScroller.Provider autoScroll>
   <ScrollFollow key={`${activeSessionId}:${messages.length}:${busy}:${pendingOps.length}`} />
   <MessageScroller.Root class="flex-1 min-h-0">
     <MessageScroller.Viewport role="log" aria-label="Story conversation" class="motion-reduce:scroll-auto">
-    <MessageScroller.Content class="gap-5 px-4 pt-5 pb-4">
+    <MessageScroller.Content class="{wide ? 'mx-auto w-full max-w-3xl ' : ''}gap-4 px-4 pt-4 pb-3">
       {#if historyLoading}<div
         role="status"
         class="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle
@@ -1889,7 +2028,7 @@
         variant="outline" onclick={initPersistence}><RotateCcw class="size-4" />Retry conversation</Button></div>
       {:else if sessionRequired}<div class="space-y-3 py-4"><MessageSquare
         class="size-7 text-muted-foreground" /><h3 class="font-semibold">Connect your story assistant</h3><p
-        class="text-sm text-muted-foreground">Choose a session above, or set up Codex or Claude Code to start planning.</p><Button
+        class="text-sm text-muted-foreground">Choose a session above, or set up Codex, Claude Code or Gemini (AGY) to start planning.</p><Button
         variant="outline" href="/settings#ai">Open AI setup</Button></div>
       {:else if isEmpty}
         <div class="flex flex-col gap-4 py-3">
@@ -1931,7 +2070,6 @@
                 onclick={()=>reusePrompt(starter.prompt)}>{starter.title}</button>
             {/each}
           </div>
-          {#if !selected&&!embedded}<Button variant="outline" class="self-start" onclick={()=>storyCreation.show()}>Create story</Button>{/if}
         </div>
       {:else}
       {#each messages as m, i (i)}
@@ -1949,7 +2087,7 @@
                   class="whitespace-pre-wrap break-words leading-relaxed">{#if m.attachments?.length}<span
                   class="mb-2 flex flex-wrap gap-2">{#each m.attachments as a (a.id)}{#if a.kind==='image'}<img
                 class="size-20 rounded-md object-cover"
-                src={mediaUrl(a.file_path)??''}
+                src={thumbUrl(a.file_path,160)??mediaUrl(a.file_path)??''}
                 alt={a.name}/>{:else}<video
                 class="size-20 rounded-md object-cover"
                 src={mediaUrl(a.file_path)??''}
@@ -2025,24 +2163,24 @@
                 {/each}
               </div>
             {/if}
-            {#if m.editProposal}<section
-              class="mt-3 space-y-3 rounded-md border border-border p-3"
-              aria-label="Proposed edit changes"><h3 class="text-sm font-medium">Proposed changes</h3><ul
-                class="list-inside list-disc text-xs">{#each m.editProposal.changes as change}<li>{change}</li>{/each}</ul>{#if !m.editProposal.changes.length}<p
-                class="text-xs text-muted-foreground">No changes proposed.</p>{/if}
- {#if editing}<Button
-   size="sm"
-   disabled={!!m.editProposal.applied||!m.editProposal.changes.length}
-   onclick={() => {
-     try {
-       editing?.apply(applyEditProposal(editing.draft, m.editProposal));
-       m.editProposal!.applied = true;
-     } catch (e) {
-       m.editProposal!.error = errorMessage(e);
-     }
-   }}>{m.editProposal.applied?'Applied · Undo in editor':'Apply edit changes'}</Button>{:else}<a
-     class="text-xs underline" href="/?view=edit">Open editing workspace</a>{/if}
- {#if m.editProposal.error}<p role="alert" class="text-xs text-destructive">{m.editProposal.error}</p>{/if}</section>{/if}
+            {#if m.editProposal}
+              <ChatEditProposal bind:proposal={m.editProposal} {editing} />
+            {/if}
+            {#if m.photos?.length}
+              <div class="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {#each m.photos as p (p.scene_id)}
+                  <a
+                    href={`/?view=story&scene_id=${encodeURIComponent(p.scene_id)}`}
+                    class="overflow-hidden rounded-md border border-border bg-muted/20 hover:border-foreground/50"
+                  >
+                    {#if p.file_path && mediaUrl(p.file_path)}
+                      <img src={thumbUrl(p.file_path, 360) ?? mediaUrl(p.file_path) ?? ''} alt={p.title} loading="lazy" class="aspect-video w-full object-cover" />
+                    {/if}
+                    <p class="truncate px-2 py-1 text-xs">{p.title}</p>
+                  </a>
+                {/each}
+              </div>
+            {/if}
             {#if m.video}
               <!-- svelte-ignore a11y_media_has_caption -->
               <video class="mt-2 max-h-96 w-full rounded-md bg-black" src={mediaUrl(m.video)??''} controls playsinline></video>
@@ -2060,8 +2198,8 @@
               surface={m.surface}
               id="body"
               disabled={busy}
-              onaction={(name, source, context) => surfaceAction(m, name, source, context)}>{#snippet custom()}{@render actionCard(m)}{/snippet}</A2UINode>
-            {:else}{@render actionCard(m)}{/if}
+              onaction={(name, source, context) => surfaceAction(m, name, source, context)}>{#snippet custom()}{@render actionCard(m, i === messages.length - 1)}{/snippet}</A2UINode>
+            {:else}{@render actionCard(m, i === messages.length - 1)}{/if}
             {#if m.role==='user'}<Message.Footer
               class="opacity-0 transition-opacity group-hover/turn:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"><IconTip
               icon={Pencil}
@@ -2086,7 +2224,7 @@
         </MessageScroller.Item>
       {/each}
       {/if}
-      {#if !editing&&guidedSteps.length&&!busy}<section
+      {#if !hideExtras&&!editing&&guidedSteps.length&&!busy}<section
         aria-label="Suggested next steps"
         class="space-y-2 border-t pt-3"><h4 class="text-sm font-medium">Next step</h4><div
           class="flex flex-wrap gap-2">{@render chipRow(guidedSteps)}</div><p
@@ -2106,169 +2244,51 @@
   </MessageScroller.Root>
   </MessageScroller.Provider>
 
-  <div class="p-3 pt-2" bind:this={inputWrapper}>
-    {#if selected||!isEmpty}<div class="mb-2 flex min-w-0 items-center justify-between gap-2">
-      {#if selected}<Attachment.Root size="sm" class="min-w-0 max-w-full"><Attachment.Content class="min-w-0"><Attachment.Title
-        class="truncate"
-        title={`The assistant will focus on this ${KIND_NAMES[selected.kind]?.toLowerCase() ?? 'item'}. Clear it to talk about the whole project.`}><span
-          class="font-normal text-muted-foreground">Focused on {KIND_NAMES[selected.kind]?.toLowerCase() ?? 'item'}:</span> {selected.label}</Attachment.Title></Attachment.Content>{#if onclear}<Attachment.Actions><Attachment.Action
-            aria-label="Clear selection"
-            class="size-9 shrink-0"
-            onclick={onclear}><X class="size-3.5" /></Attachment.Action></Attachment.Actions>{/if}</Attachment.Root>{:else}<span></span>{/if}
-      {#if embedded&&!isEmpty}<IconTip
-        icon={Eraser}
-        iconClass="size-4"
-        size="icon"
-        class="size-9 shrink-0 text-muted-foreground"
-        label="Clear chat"
-        tip="Clear visible chat; saved session history is kept"
-        disabled={busy||historyLoading||isEmpty}
-        onclick={clearChat} />{/if}
-    </div>{/if}
-    {#if !editing&&stageSummary}<p
-      class="mb-1 text-[11px] text-muted-foreground"
-      aria-live="polite">{stageSummary}</p>{/if}
-    {#if !editing&&decisions.length}<details
-      class="mb-2 rounded-md border border-border px-2 py-1 text-xs"><summary
-        class="cursor-pointer select-none text-muted-foreground">What I know about this project ({decisions.length})</summary><ul
-        class="mt-1 max-h-40 space-y-0.5 overflow-y-auto"
-        aria-label="What the assistant knows about this project">{#each decisions as d (d.key)}<li
-          class="flex items-start gap-1"><span class="min-w-0 flex-1 break-words"><span
-            class="font-medium">{decisionLabel(d.key, decisionNames)}</span>: {d.value}</span><button
-            type="button"
-            class="grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted"
-            aria-label={`Forget ${decisionLabel(d.key, decisionNames)}`}
-            title="Forget this; the assistant may ask again"
-            onclick={()=>forgetDecision(d.key)}><X class="size-3" /></button></li>{/each}</ul></details>{/if}
-    {#if !editing&&!guidedSteps.length&&chips.length&&(!isEmpty||selected)}<div
-      aria-label="Suggested prompts"
-      class="mb-2 flex flex-wrap items-center gap-2">{@render chipRow(chips)}</div>{/if}
-    {#if !editing&&(attachments.length||attaching||attachError)}<div class="mb-2 space-y-1"><ul
-      class="flex flex-wrap gap-2"
-      aria-label="Attached to your next message">{#each attachments as a (a.id)}<li class="relative">{#if a.kind==='image'}<img
-      class="size-16 rounded-md border border-border object-cover"
-      src={mediaUrl(a.file_path)??''}
-      alt={a.name}
-      title={a.name}/>{:else}<video
-      class="size-16 rounded-md border border-border object-cover"
-      src={mediaUrl(a.file_path)??''}
-      muted
-      preload="metadata"
-      title={a.name}></video>{/if}<button
-      type="button"
-      class="absolute -right-2 -top-2 grid size-7 place-items-center rounded-full border border-border bg-background shadow-sm hover:bg-muted"
-      aria-label={`Remove ${a.name}`}
-      onclick={()=>attachments=attachments.filter(x=>x.id!==a.id)}><X class="size-3.5"/></button></li>{/each}{#if attaching}<li
-      class="grid size-16 place-items-center rounded-md border border-dashed border-border text-xs text-muted-foreground"
-      role="status">Adding…</li>{/if}</ul>{#if attachError}<p role="alert" class="text-xs text-destructive">{attachError}</p>{/if}</div>{/if}
-    <input
-      bind:this={filePicker}
-      type="file"
-      class="hidden"
-      multiple
-      accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/quicktime,video/webm"
-      onchange={e => {
-        void attachFiles([...(e.currentTarget.files ?? [])]);
-        e.currentTarget.value = '';
-      }} />
-    <form
-      class={dragging?'rounded-2xl outline-2 outline-dashed outline-ring':''}
-      onsubmit={e=>{e.preventDefault();void send();}}
-      ondragover={e => {
-        if (!editing && e.dataTransfer?.types.some(t => t === 'Files' || t === 'text/uri-list')) {
-          e.preventDefault();
-          dragging = true;
-        }
-      }}
-      ondragleave={()=>dragging=false}
-      ondrop={onComposerDrop}>
-      <InputGroup.Root class="rounded-2xl bg-background shadow-none has-disabled:opacity-100 has-disabled:bg-background dark:has-disabled:bg-background">
-        <InputGroup.Textarea
-          aria-label="Message story assistant"
-          bind:value={input}
-          class="min-h-24 max-h-40 px-3 pt-3"
-          placeholder={editing
-            ? 'Describe an edit to this video…'
-            : selected
-              ? `What should change in ${selected.label}?`
-              : attachments.length
-                ? 'What should I do with this? e.g. “write a scene about him”'
-                : 'Tell me your idea… paste a picture or link to use it'}
-          onpaste={onComposerPaste}
-          onkeydown={e => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-              e.preventDefault();
-              void send();
-            }
-          }} />
-        <InputGroup.Addon align="block-end" class="gap-2">
-          <DropdownMenu.Root><DropdownMenu.Trigger>{#snippet child({props})}<InputGroup.Button
-            {...props}
-            type="button"
-            size="icon-sm"
-            aria-label="Attach"
-            title="Attach a picture or video. You can also paste or drag one in."
-            disabled={busy||pendingOps.length>0}><Paperclip class="size-4"/></InputGroup.Button>{/snippet}</DropdownMenu.Trigger>
-            <DropdownMenu.Content align="start" side="top" class="w-72 max-w-[calc(100vw-2rem)]">
-              <DropdownMenu.Item
-                disabled={!!editing}
-                onclick={()=>filePicker?.click()}><span class="grid"><span>Picture or video</span><span
-                  class="text-xs text-muted-foreground">Show it to the assistant or build a scene around it. Paste and drag-and-drop work too.</span></span></DropdownMenu.Item>
-              <DropdownMenu.Item onclick={()=>{referenceURL='';referenceOpen=true}}><span
-                class="grid"><span>Match a look</span><span
-                class="text-xs text-muted-foreground">Copy the art style of an image, video or link</span></span></DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Root>
-          {#if !editing}<InputGroup.Button
-            type="button"
-            size="sm"
-            aria-label={`Mode: ${MODE_LABEL[mode]}. ${MODE_HELP[mode]} Click to change.`}
-            title={MODE_HELP[mode]+' Click to change.'}
-            class={mode==='full'?'bg-primary text-primary-foreground hover:bg-primary/90':mode==='auto'?'bg-secondary':''}
-            onclick={nextMode}>{#if mode==='full'}<Rocket class="size-3.5" />{:else if mode==='auto'}<Zap class="size-3.5" />{:else}<Hand class="size-3.5" />{/if}<span class="max-[380px]:sr-only">{MODE_LABEL[mode]}</span></InputGroup.Button>{/if}
-          <DropdownMenu.Root><DropdownMenu.Trigger>{#snippet child({props})}<InputGroup.Button
-            {...props}
-            type="button"
-            size="sm"
-            aria-label="Assistant mode"
-            disabled={busy}>{#if reviewMode}<SearchCheck class="size-3.5" />{:else}<MessageSquare class="size-3.5" />{/if}<span class="max-[380px]:sr-only">{reviewMode?'Review':'Chat'}</span><ChevronDown class="size-3.5" /></InputGroup.Button>{/snippet}</DropdownMenu.Trigger>
-            <DropdownMenu.Content align="start" side="top" class="w-64 max-w-[calc(100vw-2rem)]">
-              <DropdownMenu.RadioGroup value={reviewMode?'specialists':'assistant'} onValueChange={value=>reviewMode=value==='specialists'}>
-                <DropdownMenu.RadioItem value="assistant"><span class="grid"><span>Chat</span><span
-                  class="text-xs text-muted-foreground">Plan, change and fix your story</span></span></DropdownMenu.RadioItem>
-                <DropdownMenu.RadioItem
-                  value="specialists"
-                  disabled={!specialistSupported}><span class="grid"><span>Specialist review</span><span
-                    class="text-xs text-muted-foreground">Get story and continuity feedback; changes nothing</span></span>{#if !specialistSupported}<span
-                    class="ml-auto text-xs text-muted-foreground">Unavailable</span>{/if}</DropdownMenu.RadioItem>
-              </DropdownMenu.RadioGroup>
-              <DropdownMenu.Separator />
-              <DropdownMenu.Item>{#snippet child({props})}<a {...props} href="/settings#ai">AI setup</a>{/snippet}</DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Root>
-          <!-- Stop is offered only when the backend has a concrete local session to cancel. -->
-          {#if busy&&activeSessionId}<InputGroup.Button
-            type="button"
-            size="icon-sm"
-            variant="outline"
-            class="ml-auto"
-            aria-label={cancelling?'Stopping…':'Stop planning'}
-            title={cancelling?'Stopping…':'Stop planning'}
-            disabled={cancelling}
-            onclick={stopPlanning}>{#if cancelling}<LoaderCircle class="size-4 animate-spin motion-reduce:animate-none" />{:else}<Square class="size-3.5 fill-current" />{/if}</InputGroup.Button>{:else}<InputGroup.Button
-            type="submit"
-            size="icon-sm"
-            variant="default"
-            class="ml-auto"
-            aria-label="Send message"
-            disabled={busy||pendingOps.length>0||historyLoading||sessionRequired||!!historyError||!input.trim()}>{#if busy}<LoaderCircle
-              class="size-4 animate-spin motion-reduce:animate-none" />{:else}<ArrowUp class="size-4" />{/if}</InputGroup.Button>{/if}
-        </InputGroup.Addon>
-      </InputGroup.Root>
-    </form>
-    {#if cancelError}<p role="alert" class="mt-2 text-xs text-destructive">{cancelError}</p>{/if}
-    <p class="mt-2 px-1 text-[11px] text-muted-foreground">Enter to send · Shift + Enter for a new line</p>
-  </div>
+  <ChatComposer
+    bind:input
+    bind:inputWrapper
+    bind:dragging
+    bind:reviewMode
+    bind:attachments
+    bind:referenceURL
+    bind:referenceOpen
+    {mode}
+    {attaching}
+    {attachError}
+    editing={!!editing}
+    {selected}
+    {isEmpty}
+    {busy}
+    pendingCount={pendingOps.length}
+    {historyLoading}
+    {sessionRequired}
+    {historyError}
+    {activeSessionId}
+    {cancelling}
+    {cancelError}
+    {stageSummary}
+    {stageData}
+    {decisions}
+    {decisionNames}
+    {guidedSteps}
+    {chips}
+    {specialistSupported}
+    {hideExtras}
+    {wide}
+    {chipRow}
+    {onclear}
+    onclearChat={clearChat}
+    onforgetDecision={forgetDecision}
+    onaskOptions={() =>
+      void send('Summarize where this project stands right now, list any problems or flagged clips, and give me clear options to decide what to do next.')}
+    onquickSend={text => void send(text)}
+    onattachFiles={attachFiles}
+    oncomposerPaste={onComposerPaste}
+    oncomposerDrop={onComposerDrop}
+    onsetMode={setMode}
+    onsend={send}
+    onstopPlanning={stopPlanning}
+  />
 </div>
 <Dialog.Root bind:open={referenceOpen}><Dialog.Content
   class="max-h-[90dvh] overflow-y-auto sm:max-w-xl"><Dialog.Header><Dialog.Title>Style reference</Dialog.Title><Dialog.Description>Start with an image, video or public link. Edit the extracted direction before using it.</Dialog.Description></Dialog.Header><StyleReference

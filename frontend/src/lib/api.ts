@@ -3,7 +3,7 @@
 // Follow the page's hostname (localhost vs 127.0.0.1 are different origins —
 // using the same host keeps CORS consistent however the app was opened).
 export const API_BASE =
-  import.meta.env.VITE_API_BASE ??
+  (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE ??
   (typeof window !== 'undefined'
     ? ['5173', '4173'].includes(window.location.port)
       ? `http://${window.location.hostname}:8000`
@@ -11,13 +11,13 @@ export const API_BASE =
     : 'http://localhost:8000');
 
 export class APIError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-    public code?: string
-  ) {
+  status: number;
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(`${status}: ${message}`);
     this.name = 'APIError';
+    this.status = status;
+    this.code = code;
   }
 }
 
@@ -61,8 +61,41 @@ function formatDetail(detail: unknown): string {
   return String(detail);
 }
 
-/** Response bodies are typed by the caller: `get<Scene[]>('/scenes')`. */
-export const get = <T = unknown>(path: string): Promise<T> => fetch(`${API_BASE}${path}`).then(r => handle<T>(r));
+function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return fetch(`${API_BASE}${path}`, {
+    method,
+    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  }).then(r => handle<T>(r));
+}
+
+const inFlightGet = new Map<string, Promise<unknown>>();
+
+function cloneValue<T>(value: T): T {
+  if (typeof structuredClone === 'function') {
+    try {
+      return structuredClone(value);
+    } catch {
+      /* fallback below */
+    }
+  }
+  return value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T);
+}
+
+/** Response bodies are typed by the caller: `get<Scene[]>('/scenes')`.
+ * Concurrent identical GET calls share one in-flight request while cloning
+ * results so separate components never alias mutable state.
+ */
+export function get<T = unknown>(path: string): Promise<T> {
+  const existing = inFlightGet.get(path);
+  if (existing) {
+    return existing.then(val => cloneValue(val as T));
+  }
+  const req = request<T>('GET', path).finally(() => {
+    inFlightGet.delete(path);
+  });
+  inFlightGet.set(path, req);
+  return req.then(val => cloneValue(val));
+}
 
 // Keep the same request key after a lost response, including page reloads.
 async function localPost<T>(path: string, body?: unknown): Promise<T> {
@@ -103,25 +136,11 @@ async function localPost<T>(path: string, body?: unknown): Promise<T> {
 }
 export const post = <T = unknown>(path: string, body?: unknown): Promise<T> => localPost<T>(path, body);
 
-export const put = <T = unknown>(path: string, body: unknown): Promise<T> =>
-  fetch(`${API_BASE}${path}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  }).then(r => handle<T>(r));
+export const put = <T = unknown>(path: string, body: unknown): Promise<T> => request<T>('PUT', path, body);
 
-export const patch = <T = unknown>(path: string, body: unknown): Promise<T> =>
-  fetch(`${API_BASE}${path}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  }).then(r => handle<T>(r));
+export const patch = <T = unknown>(path: string, body: unknown): Promise<T> => request<T>('PATCH', path, body);
 
-export const del = <T = unknown>(path: string, body?: unknown): Promise<T> =>
-  fetch(`${API_BASE}${path}`, {
-    method: 'DELETE',
-    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-  }).then(r => handle<T>(r));
+export const del = <T = unknown>(path: string, body?: unknown): Promise<T> => request<T>('DELETE', path, body);
 
 export const upload = <T = unknown>(path: string, form: FormData): Promise<T> =>
   fetch(`${API_BASE}${path}`, { method: 'POST', body: form }).then(r => handle<T>(r));
@@ -134,5 +153,17 @@ export function mediaUrl(filePath: string | null | undefined): string | null {
   return `${API_BASE}/${filePath.slice(i)}`;
 }
 
+/** Thumbnail URL for stored images or videos, served as a cached resized JPEG. */
+export function thumbUrl(filePath: string | null | undefined, width = 320): string | null {
+  const base = mediaUrl(filePath);
+  if (!base) return null;
+  if (isImage(filePath) || isVideo(filePath)) {
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}w=${width}`;
+  }
+  return base;
+}
+
 export const isImage = (p: string | null | undefined) => !!p && /\.(png|jpe?g|webp|gif)$/i.test(p);
 export const isVideo = (p: string | null | undefined) => !!p && /\.(mp4|webm|mov)$/i.test(p);
+export const isAudio = (p: string | null | undefined) => !!p && /\.(mp3|m4a|aac|wav|ogg|flac|opus)$/i.test(p);

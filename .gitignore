@@ -13,9 +13,10 @@ bin/
 storage/
 test_db.sqlite*
 
-# Environment
+# Environment & local overrides
 .env
 .env.local
+compose.override.yml
 
 # Frontend
 frontend/node_modules/
@@ -23,9 +24,10 @@ frontend/.svelte-kit/
 frontend/build/
 frontend/.env
 frontend/.env.*
-!frontend/.env.example
 
-# OS / Editor
+# Agent & OS / Editor
+.claude/
+.impeccable/
 .idea/
 .vscode/
 *.swp
@@ -36,7 +38,3 @@ dist/
 
 # Python build-script caches
 __pycache__/
-
-# Electron build dependencies and native payload
-electron/node_modules/
-electron/payload/

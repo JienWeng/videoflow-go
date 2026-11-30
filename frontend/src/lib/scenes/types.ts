@@ -21,3 +21,10 @@ export type SceneRenderRequest = Scene & {
   confirmed_seconds?: number;
   confirmed_storyboard_calls?: number;
 };
+
+/** Options for creating or tweaking a scene's opening image via POST /scenes/{id}/storyboard. */
+export type StoryboardTweakOptions = {
+  instruction?: string;
+  edit_current?: boolean;
+  source_asset_id?: string;
+};

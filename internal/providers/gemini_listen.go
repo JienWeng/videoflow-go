@@ -20,10 +20,6 @@ import (
 // supplies the words.
 const GeminiTranscribeModel = "gemini-3.5-transcribe"
 
-// GeminiTranscribeDollarsPerMin is Google's per-minute estimate: "$0.003/min" of audio in
-// plus "$0.002/min" of text out.
-const GeminiTranscribeDollarsPerMin = 0.005
-
 // GeminiTranscribeWords listens to WAV audio and returns each word with when it is
 // spoken. language is a BCP-47 code such as "en", or empty to let Google detect it.
 func GeminiTranscribeWords(ctx context.Context, key, base string, wav []byte, language string) ([]SpokenWord, error) {

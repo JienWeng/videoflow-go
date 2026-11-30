@@ -8,11 +8,9 @@ Release packages: https://github.com/JienWeng/videoflow-go/releases
 
 ## Availability
 
-Latest Electron preview: https://github.com/JienWeng/videoflow-go/releases/tag/v0.4.0-electron-preview.1. It contains verified Mac DMG/ZIP (arm64 Apple Silicon and x64 Intel), llms.txt and SHA256SUMS.txt. New Linux installers are not included: CI could not resolve Ubuntu package servers during installation tests. Use the current source/browser route for Linux. Mac downloads are ad-hoc previews, not Apple-notarized. See docs/ELECTRON-START-HERE.txt. Windows installers are not included.
+The recommended runtime is Docker Compose from source (includes Go backend, SvelteKit frontend, HyperFrames composition renderer, Chromium, FFmpeg/FFprobe, Codex, and Claude Code). Native browser-launcher ZIPs (`v0.3.2-browser-preview.1`) are older previews without current local director, Gemini/Seedance/ArgoLink, or Full auto features.
 
-The older v0.3.2 browser-launcher ZIP remains available at https://github.com/JienWeng/videoflow-go/releases/tag/v0.3.2-browser-preview.1 but does not contain the new local director architecture or redesigned workspace.
-
-Current source uses signed-in local Codex built-in image generation first when available. Image APIs are the fallback for unavailable/unsupported native generation; native errors pause for review rather than automatically creating a second image. Claude Code sessions use the configured image API. Video generation uses your fal.ai key/credits by default, with optional direct BytePlus video. A selected local Claude Code/Codex session handles text planning/writing; OpenRouter handles vision and transcription. See docs/PROVIDERS.md. The older v0.3.2 download uses OpenRouter only. AI generation and transcription need internet and can incur charges. Local installation and ordinary navigation do not require a paid generation.
+Current source uses signed-in local Codex or Claude Code sessions for all text planning/writing (with Codex built-in image generation first when available). Image APIs (OpenAI, Google Gemini, fal.ai, OpenRouter) handle fallback/configured images; video generation supports fal.ai, BytePlus ModelArk, Google Gemini Omni Flash, OpenRouter, and ArgoLink (`seedance-2.0` / `2.5`); TTS supports Fish Audio, ElevenLabs, and Google Gemini; audio listening uses OpenAI Whisper or Gemini Transcribe; OpenRouter handles vision QA/reference analysis. See docs/PROVIDERS.md. AI generation and transcription need internet and can incur charges. Local installation and ordinary navigation do not require a paid generation.
 
 ## Install the browser version from source
 
@@ -49,19 +47,7 @@ Update an existing clean checkout, then rebuild:
 
 Preserve any local edits and back up your data before updating. Do not reset or delete local work merely to make an update succeed. Updating GitHub source alone does not replace a running container or previously downloaded app.
 
-## Install the Electron desktop preview
-
-Open the releases page above and read the release notes and checksums. Choose a package built from the intended tested revision:
-
-- Apple Silicon Mac: mac-arm64 DMG.
-- Intel Mac: mac-x64 DMG.
-- Linux: current Electron installer publication is blocked; use the source/browser route above.
-
-Mac: open the DMG, drag VideoFlow to Applications, then open it. Linux: install the DEB with your system software installer, then open VideoFlow. Signing/notarization status belongs in the actual release notes; do not claim an unpublished package is notarized. Windows native installers are not currently provided by the documented packaging workflow; use the Docker/browser route.
-
-Packaged desktop builds include the backend, frontend, FFmpeg, FFprobe and fonts. Users do not install those tools separately. Closing Electron stops its backend. Native desktop data lives in ~/Library/Application Support/VideoFlow on macOS, or ~/.config/VideoFlow (or $XDG_CONFIG_HOME/VideoFlow) on Linux. Keep that folder private and back it up. Do not run Electron and the native browser launcher against the same data folder simultaneously. Docker uses its separate named volume.
-
-If a native browser-launcher ZIP is published instead, extract the entire archive and open Start VideoFlow. Keep its terminal open and visit http://127.0.0.1:8000. This port applies to that launcher, not Docker. Follow the included START HERE.txt.
+If a native browser-launcher ZIP is published, extract the entire archive and open Start VideoFlow. Keep its terminal open and visit http://127.0.0.1:8000. This port applies to that launcher, not Docker. Follow the included START HERE.txt (`docs/QUICKSTART.txt`). Native data lives in `~/Library/Application Support/VideoFlow` on macOS or `~/.config/VideoFlow` (or `$XDG_CONFIG_HOME/VideoFlow`) on Linux.
 
 ## Later test checklist
 
@@ -74,31 +60,22 @@ Start with checks that do not submit generation:
 
 Only when ready to spend a small test budget:
 
-5. Configure the provider keys required by the version you installed in Settings. Current source defaults media to fal.ai; older v0.3.2 packages use OpenRouter. Media configuration/catalog checks do not verify real account access. Set a small provider-side spending limit before generation.
-6. Start with one scene, one character and a duration/aspect supported by the configured model. Review the preflight before submitting. The local studio's configured models are distinct from SaaS server-controlled model policy.
-7. In current local Create story runs, missing character reference sheets generate automatically first and can incur image charges. Approve them in Library, then choose Continue storyboarding to generate scene images using those references. Existing sheets are reused. Essential props and locations are identified against the project Library; suitable existing images are reused and missing images are generated. Review each reference and its reuse reason before continuing; Remove from story detaches an unsuitable prop/location without deleting the library asset. Image generation can incur charges. Voice setup is separate. Confirm shots, reference-conditioned keyframes, clip status and playback. One scene render is one generated clip; model output is not guaranteed to match exact camera cuts or character identity.
-8. Open Studio → Edit video, choose Captions from script, adjust the captions on the timeline, then save and export. Timing captions by listening to a clip is also a provider request.
-9. When ready for a second paid clip, generate it, select both outputs in playback order in My videos, assemble them, and check the combined download including audio and captions.
+5. Configure the provider keys required in Settings (**AI connections** / **AI setup**). Current source defaults media to fal.ai. Media configuration/catalog checks do not verify real account access. Set a small provider-side spending limit before generation.
+6. Start with one scene, one character and a duration/aspect supported by the configured model. Review the preflight before submitting.
+7. In current Create story runs, missing character reference sheets, props, locations, and scene images are generated automatically without intermediate approval stops, and saved images are ready to use right away unless explicitly excluded. Existing character sheets, props, and locations in the Library are reused when suitable; **Remove from story** detaches an unsuitable prop/location without deleting the Library asset. Image generation can incur charges. Voice setup is separate. Confirm shots, reference-conditioned keyframes/photos, clip status and playback. One scene render produces one generated clip (with optional first/last-frame chaining across consecutive scenes); model output is not guaranteed to match exact camera cuts or character identity.
+8. Open Studio → Edit video (`/?view=edit`), choose Captions from script (or use AI edit / Full auto), adjust captions on the timeline, then save and export. Timing captions by listening to a clip uses your configured Listening service and can consume credits.
+9. When ready for additional clips, generate them, select outputs in playback order in `/render`, assemble them, and check the combined download including audio, music bed and captions.
 10. Restart and confirm saved work persists. If a request becomes uncertain, check Activity, saved outputs and provider activity. Reconcile the existing provider job or follow Settings recovery; do not repeatedly submit paid work because a response was lost.
 
-The repair was verified with local provider mocks, real FFmpeg, automated tests and a browser workflow. Live model quality, your installation and your device still need the checks above; no live-paid test has been claimed.
+Verification uses mocked provider responses, real FFmpeg, automated Go/Svelte/Python checks, and manual browser verification; live paid model quality still requires your own check.
 
 ## Detailed repository documentation
 
-- docs/LOCAL-DIRECTOR.md — local engine setup, exact saved sessions, selected identity constraints and editing.
-- docs/audits/component-e2e-coverage.md — reproducible mocked E2E coverage and limits.
-
+- [docs/LOCAL-DIRECTOR.md](https://github.com/JienWeng/videoflow-go/blob/main/docs/LOCAL-DIRECTOR.md) — local engine setup, saved sessions, identity locks and editing.
 - [Provider setup and supported routes](https://github.com/JienWeng/videoflow-go/blob/main/docs/PROVIDERS.md)
-
 - [Browser generation and recovery workflow](https://github.com/JienWeng/videoflow-go/blob/main/docs/BROWSER-WORKFLOW.md)
-- [Desktop quick start](https://github.com/JienWeng/videoflow-go/blob/main/docs/DESKTOP-QUICKSTART.txt)
 - [Native browser-launcher quick start](https://github.com/JienWeng/videoflow-go/blob/main/docs/QUICKSTART.txt)
-- [Desktop builds and Docker web setup](https://github.com/JienWeng/videoflow-go/blob/main/docs/ELECTRON-AND-WEB.md)
-- [Audit and verification limits](https://github.com/JienWeng/videoflow-go/blob/main/docs/audits/2026-11-11-browser-generation-audit.md)
-
-For maintainers, build/package commands are in ELECTRON-AND-WEB.md. Do not run release publication, destructive cleanup or paid model tests merely because this guide mentions them.
-
-- docs/audits/2026-11-11-local-integration.md — independent review fixes, verification evidence, architectural decisions and live-test limits.
+- [Integrated editing studio](https://github.com/JienWeng/videoflow-go/blob/main/docs/INTEGRATED-EDITING-STUDIO.md)
 
 ## Scene studios and shared assets
 

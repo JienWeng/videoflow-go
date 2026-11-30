@@ -4,7 +4,7 @@
   import type { SavedSpokenLine, SceneSpeech, ScriptFit } from '$lib/api-types';
   import { errorMessage } from '$lib/errors';
   import { Button } from '$lib/components/ui/button';
-  import { speakerLabel } from './spoken.mjs';
+  import { speakerLabel } from './spoken';
 
   // The spoken lines of one or more scenes before and after Fit script to clips. Nothing
   // is saved until Use fitted script is pressed.

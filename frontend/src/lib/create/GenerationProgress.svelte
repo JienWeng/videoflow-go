@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Check, LoaderCircle, LockKeyhole, TriangleAlert, ArrowRight } from '@lucide/svelte';
-  import { creationProgress, stepsForCreation } from './progress.mjs';
+  import { creationProgress, stepsForCreation } from './progress';
   let {
     status = 'running',
     stages = [],

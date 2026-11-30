@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { serviceName } from './services.mjs';
+import { serviceName } from './services.ts';
 
 test('video services are named the way the owner knows them', () => {
  assert.equal(serviceName('fal'), 'fal.ai');

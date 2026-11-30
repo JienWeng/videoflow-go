@@ -121,19 +121,23 @@ func clipReviewDecision(f selfCheckFlag) chatDecision {
 	if change == "" {
 		change = "fix this: " + f.firstIssue()
 	}
-	checker, ask, label, tried := "check", "Re-render it with a fix?", "Re-render with this change", false
+	checker, ask, label, tried := "check", "Re-render it with a fix?", "Re-render with this change", f.Retried
 	if f.Kind == selfCheckClipAudio {
 		checker = "speech check"
 		if hasIssue(f.Issues, "speech_cut_off") {
 			ask, label = "Re-render it with a shorter line?", "Re-render with a shorter line"
 		}
-		if f.Retried {
-			tried, ask, label = true, "Re-render it again?", "Re-render again"
-		}
+	}
+	if tried {
+		ask, label = "Re-render it again?", "Re-render again"
 	}
 	question := fmt.Sprintf("The %s flagged the %s: %s %s That uses video credits.", checker, f.Label, strings.TrimRight(f.firstIssue(), ".")+".", ask)
 	if tried {
-		question = fmt.Sprintf("I already shortened its lines and re-rendered it once, and the %s still flagged the %s: %s %s That uses video credits.", checker, f.Label, strings.TrimRight(f.firstIssue(), ".")+".", ask)
+		actionDesc := "re-rendered it once with a fix"
+		if f.Kind == selfCheckClipAudio {
+			actionDesc = "shortened its lines and re-rendered it once"
+		}
+		question = fmt.Sprintf("I already %s, and the %s still flagged the %s: %s %s That uses video credits.", actionDesc, checker, f.Label, strings.TrimRight(f.firstIssue(), ".")+".", ask)
 	}
 	return chatDecision{
 		Mode:        decisionAsk,
@@ -172,30 +176,23 @@ func currentSceneClipJobs(jobs []models.RenderJob) map[string][]models.RenderJob
 	}
 	groups := map[string]*group{}
 	for _, job := range jobs {
-		if job.Status != models.StatusSucceeded || job.SceneID == nil || job.ShotID != nil {
+		plan, unit, single, ok := scenePlanUnit(job)
+		if !ok {
 			continue
 		}
-		r := renderRequestRef(job.RequestJSON)
-		if r.Unit.Key == "" {
+		if single {
 			groups["job:"+job.ID] = &group{scene: *job.SceneID, count: 1, units: map[int]models.RenderJob{0: job}, single: true}
-			continue
-		}
-		plan := r.Plan
-		if plan == "" {
-			plan = strings.SplitN(r.Unit.Key, ":", 2)[0]
-		}
-		if plan == "" || r.Unit.Count < 1 || r.Unit.Index < 0 || r.Unit.Index >= r.Unit.Count {
 			continue
 		}
 		key := *job.SceneID + ":" + plan
 		g := groups[key]
 		if g == nil {
-			g = &group{scene: *job.SceneID, count: r.Unit.Count, units: map[int]models.RenderJob{}}
+			g = &group{scene: *job.SceneID, count: unit.Count, units: map[int]models.RenderJob{}}
 			groups[key] = g
 		}
-		if g.count == r.Unit.Count {
-			if old, ok := g.units[r.Unit.Index]; !ok || job.UpdatedAt.After(old.UpdatedAt) {
-				g.units[r.Unit.Index] = job
+		if g.count == unit.Count {
+			if old, ok := g.units[unit.Index]; !ok || job.UpdatedAt.After(old.UpdatedAt) {
+				g.units[unit.Index] = job
 			}
 		}
 	}
@@ -299,7 +296,7 @@ func (a *autopilotRunner) autopilotPictureTargets(ctx context.Context) []*selfCh
 			}
 			for _, ref := range models.IDList(c.ReferenceAssetIDsJSON) {
 				asset, err := a.s.database.GetAsset(ref)
-				if err != nil || seen[ref] || asset.Type != "character_reference" || !models.ReferenceApproved(asset.MetadataJSON) {
+				if err != nil || seen[ref] || asset.Type != "character_reference" || !models.ReferenceApproved(asset.MetadataJSON) || isUploadedAsset(asset.MetadataJSON) {
 					continue
 				}
 				if t, err := a.s.characterSheetTarget(a.project, ref); err == nil {
@@ -315,6 +312,9 @@ func (a *autopilotRunner) autopilotPictureTargets(ctx context.Context) []*selfCh
 			continue
 		}
 		if board, _ := state["active_storyboard_id"].(string); board != "" && !seen[board] {
+			if asset, err := a.s.database.GetAsset(board); err != nil || isUploadedAsset(asset.MetadataJSON) {
+				continue
+			}
 			if t, err := a.s.scenePictureTarget(a.project, board); err == nil {
 				seen[board] = true
 				targets = append(targets, t)
@@ -328,7 +328,7 @@ func (a *autopilotRunner) autopilotPictureTargets(ctx context.Context) []*selfCh
 // picture is checked, one worth retrying is made again once with the reviewer's change
 // and checked again, and anything still flagged stops the run with its findings.
 func (a *autopilotRunner) checkPictures(ctx context.Context) (any, error) {
-	if !a.body.FullAuto || a.body.JoinOnly {
+	if !a.body.FullAuto || a.body.JoinOnly || a.s.selfCheckMode() == "off" {
 		return nil, nil
 	}
 	flagged := []selfCheckFlag{}
@@ -432,6 +432,7 @@ func (a *autopilotRunner) checkClips(ctx context.Context) []selfCheckFlag {
 	if !a.body.FullAuto {
 		return nil
 	}
+	visualCheck := a.s.selfCheckMode() != "off"
 	jobs, _ := a.s.database.ListRenderJobs(a.project)     // no jobs means no clips to check
 	decisions, _ := a.s.database.ListDecisions(a.project) // an unreadable log keeps nothing
 	current := currentSceneClipJobs(jobs)
@@ -444,10 +445,12 @@ func (a *autopilotRunner) checkClips(ctx context.Context) []selfCheckFlag {
 				if err != nil {
 					continue
 				}
-				a.stage("Checking the " + t.Label)
-				record, _, err := a.s.runSelfCheck(ctx, t, selfCheckOptions{})
-				if err == nil && clipSelfCheckStep(true, record, clipKeptInLog(decisions, out.ID)) == selfCheckAsk {
-					flagged = append(flagged, newSelfCheckFlag(t, record))
+				if visualCheck {
+					a.stage("Checking the " + t.Label)
+					record, _, err := a.s.runSelfCheck(ctx, t, selfCheckOptions{})
+					if err == nil && clipSelfCheckStep(true, record, clipKeptInLog(decisions, out.ID)) == selfCheckAsk {
+						flagged = append(flagged, newSelfCheckFlag(t, record))
+					}
 				}
 				// A clip with its own sound is listened to: were the lines said, whole,
 				// in the right language? The transcript is kept for the captions.
@@ -459,7 +462,7 @@ func (a *autopilotRunner) checkClips(ctx context.Context) []selfCheckFlag {
 					continue
 				}
 				a.stage("Listening to the " + t.Label)
-				record, _, err = a.s.runSelfCheck(ctx, heard, selfCheckOptions{})
+				record, _, err := a.s.runSelfCheck(ctx, heard, selfCheckOptions{})
 				if err == nil && clipSelfCheckStep(true, record, clipKeptInLog(decisions, out.ID)) == selfCheckAsk {
 					flagged = append(flagged, newSelfCheckFlag(heard, record))
 				}

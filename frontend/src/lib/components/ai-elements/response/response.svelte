@@ -8,7 +8,7 @@
 	// import { cjk } from '@streamdown-svelte/cjk';
 	// import 'katex/dist/katex.min.css';
 
-	import { mode } from 'mode-watcher';
+	import { darkTheme } from '$lib/shell/theme';
 	import githubDarkDefault from '@shikijs/themes/github-dark-default';
 	import githubLightDefault from '@shikijs/themes/github-light-default';
 	import { cn } from '$lib/utils';
@@ -16,7 +16,7 @@
 
 	let { content, class: className, components, ...restProps }: Props = $props();
 	let currentTheme = $derived(
-		mode.current === 'dark' ?  'github-dark-default' : 'github-light-default'
+		$darkTheme ? 'github-dark-default' : 'github-light-default'
 	);
 </script>
 
