@@ -17,10 +17,10 @@ const ShotRules = `Write each shot for the Seedance video model:
 - prompt: what is seen, in this order: who (by name, as already described), doing what, where, light and colour. Describe the scene's look once in shot 1 and do not repeat the style or the frame shape in later shots.
 - Keep every character's hair, face and clothing faithful to their cast profile (do not invent conflicting outfits or slip real people's names into prompts or camera notes).
 - Keep each shot visually achievable for AI video: focus on one clear main beat per shot, avoid asking for readable text, numbers, equations or tiny phone UI, and avoid intricate fine-finger mechanical interactions.
-- Actions are specific and small: name the body part and the speed or force ("slowly raises his right hand", "turns her head a little"). Prefer slow, gentle, continuous movement; avoid sprints, jumps and violent motion. Say how one action flows into the next.
-- Show feelings through the body, not adjectives: "shoulders drop, eyes redden, fingers grip the railing" instead of "very sad". Keep emotional words mild ("amazed", not "extremely shocked").
-- camera: shot size and angle only (wide shot, medium shot, close-up, low angle, over-the-shoulder).
-- movement: exactly ONE camera move per shot in standard terms (slow push-in, pull back, pan left, tracking shot, orbit, fixed camera, handheld). Never combine moves.
+- Match movement energy to the story: for calm talking scenes keep gestures small and steady ("slowly raises a hand", "turns her head") so faces and lips stay stable; for epic action, martial arts, fantasy or aerial battles, direct sweeping continuous blockbuster momentum — soaring trajectories through churning clouds, billowing capes and banners, heavy weapon clashes with expanding shockwaves and dramatic volumetric lighting — as one clear, readable physical trajectory per shot rather than chaotic rapid cuts. Always say how one motion flows into the next.
+- Show feelings through the body, not adjectives: "shoulders drop, eyes redden, fingers grip the railing" instead of "very sad", and match intensity to the scene.
+- camera: shot size and angle only (wide shot, medium shot, close-up, low angle, over-the-shoulder, aerial view).
+- movement: exactly ONE camera move per shot in standard terms (slow push-in, pull back, pan left, continuous tracking shot, aerial tracking, sweeping crane, low-angle heroic orbit, FPV dive, fixed camera, handheld). Never combine moves.
 - Do not write spoken lines, subtitles, captions or on-screen text into the prompt, and do not mention music. Speech and music are added separately.
 - Use positive descriptions; do not list things to avoid. Give each shot enough to fill its seconds, and no more.`
 

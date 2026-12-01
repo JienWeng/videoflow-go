@@ -1,7 +1,6 @@
 ## Camera
 
-- Standard terms can be written directly. Shot size: extreme wide shot, wide shot, medium shot, medium close-up, close-up. Movement: push in, pull out, pan, track, follow, orbit, tilt up, pull back, fixed shot, handheld. Angle: low angle, overhead shot, eye level, over-the-shoulder, first-person perspective.
-- Specify only ONE type of camera movement in a single shot. Asking for push, pull, pan and move together makes the image unstable.
-- Common techniques also work by name: one-shot / long take, dolly zoom, aerial perspective, FPV, bullet time, speed ramp.
-- For niche or technical terms write [term + plain explanation]: "Rack focus: the focus shifts smoothly; the trees in the foreground blur while the person behind them becomes clear."
-- Prefer a calm camera (fixed, slow push-in, smooth tracking) when people speak, so faces and lips stay stable.
+- Shot sizes: extreme wide shot, wide shot, medium shot, medium close-up, close-up. Angles: low angle, overhead, eye level, over-the-shoulder, first-person perspective. Movements: push in, pull out, pan, track, follow, orbit, tilt up, fixed shot, handheld, aerial tracking, sweeping crane, low-angle orbit.
+- Specify only ONE type of camera movement per shot (combining moves destabilizes the frame).
+- Techniques work by name: long take / one-shot, dolly zoom, aerial perspective, FPV, bullet time, speed ramp. Explain rare terms briefly in brackets.
+- For epic action/mythology/flight: use foreground cloud parallax, low-angle upward reveals, volumetric rim light, and deep atmospheric haze for theatrical scale. Prefer calm cameras (fixed, slow push-in) on close dialogue so faces and lips stay stable.

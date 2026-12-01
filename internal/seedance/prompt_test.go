@@ -307,3 +307,77 @@ func TestChainedClipContinuityGuidance(t *testing.T) {
 		t.Fatalf("Brief missing chained first_frame guidance:\n%s", facts)
 	}
 }
+
+func TestChineseModelUsesChinesePromptAndCheckValidatesChinese(t *testing.T) {
+	c2 := Clip{
+		Family:     "seedance-2.0",
+		Style:      "东方神话电影级实拍质感",
+		Summary:    "孙悟空与二郎神在南天门云海激战",
+		Audio:      Native,
+		References: []Reference{{Kind: "character", Name: "孙悟空", Sheet: true}},
+		Voices:     []string{"孙悟空"},
+		Shots: []Shot{
+			{Seconds: 4, Action: "Wukong soars through storm clouds"},
+			{Seconds: 5, Action: "Staff meets three-pointed blade with a shockwave"},
+		},
+		Lines: []Line{
+			{Speaker: "孙悟空", Text: "看俺老孙的金箍棒！", Shot: 2},
+		},
+	}
+	sys2, _ := Brief(c2)
+	if !strings.Contains(sys2, "电影级中文分镜提示词") || !strings.Contains(sys2, "镜头1：") {
+		t.Fatalf("seedance-2.0 Brief did not ask for Chinese prompt:\n%s", sys2)
+	}
+	if len(sys2) > 13500 {
+		t.Fatalf("seedance-2.0 system prompt too large: %d", len(sys2))
+	}
+
+	c25 := c2
+	c25.Family = "seedance-2.5"
+	sys25, _ := Brief(c25)
+	if !strings.Contains(sys25, "电影级中文分镜提示词") || !strings.Contains(sys25, "镜头1 (0-Ns)：") {
+		t.Fatalf("seedance-2.5 Brief did not ask for timed Chinese prompt:\n%s", sys25)
+	}
+
+	omni := c2
+	omni.Family = "gemini-omni-flash"
+	sysOmni, _ := Brief(omni)
+	if !strings.Contains(sysOmni, "Write in English") || strings.Contains(sysOmni, "电影级中文分镜提示词") {
+		t.Fatalf("gemini-omni-flash Brief should stay in English:\n%s", sysOmni)
+	}
+
+	validZH := "东方神话电影级实拍质感，孙悟空（@Image 1）用@Audio 1声音在南天门云海腾云激战。镜头1：低机位仰拍凌空高速跟拍，孙悟空脚踏祥云穿过翻涌雷云，披风猎猎作响。镜头2：长焦推近，金箍棒与三尖两刃刀重重相撞炸开气浪冲击波，孙悟空冷笑喝道：{看俺老孙的金箍棒！} 无背景音乐，仅保留雷鸣风啸、兵器碰撞声与人声。无字幕，无屏幕文字，无Logo，无水印。"
+	if err := Check(c2, validZH); err != nil {
+		t.Fatalf("Check rejected valid Chinese prompt: %v", err)
+	}
+
+	badCases := map[string]string{
+		"missing shot 2":     strings.Replace(validZH, "镜头2：", "随后，", 1),
+		"extra shot 3":       validZH + " 镜头3：云海散去。",
+		"missing image tag":  strings.Replace(validZH, "@Image 1", "人物图", 1),
+		"missing audio tag":  strings.Replace(validZH, "@Audio 1", "原声", 1),
+		"missing line":       strings.Replace(validZH, "看俺老孙的金箍棒！", "吃俺一棒！", 1),
+		"duplicated line":    validZH + " 看俺老孙的金箍棒！",
+		"missing no music":   strings.Replace(validZH, "无背景音乐，", "", 1),
+		"missing no subs":    strings.Replace(validZH, "无字幕，", "", 1),
+		"leaked internal id": validZH + " scene_1234abcd",
+	}
+	for name, bad := range badCases {
+		if err := Check(c2, bad); err == nil {
+			t.Errorf("Check accepted invalid Chinese prompt (%s)", name)
+		}
+	}
+
+	silent := Clip{
+		Family: "seedance-2.0",
+		Audio:  Silent,
+		Shots:  []Shot{{Seconds: 4, Action: "Cloud sea"}, {Seconds: 4, Action: "Gate opens"}},
+	}
+	silentZH := "南天门云海翻涌。镜头1：全景俯拍云海破开。镜头2：大门缓缓开启。无音频，纯画面。无字幕，无水印。"
+	if err := Check(silent, silentZH); err != nil {
+		t.Fatalf("Check rejected valid silent Chinese prompt: %v", err)
+	}
+	if err := Check(silent, strings.Replace(silentZH, "无音频，纯画面。", "", 1)); err == nil {
+		t.Fatal("Check accepted silent Chinese prompt without no-audio statement")
+	}
+}

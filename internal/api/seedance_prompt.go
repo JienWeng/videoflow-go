@@ -87,12 +87,16 @@ func (s *Server) writeScenePrompt(ctx context.Context, job *models.RenderJob, wr
 	if provider == "" {
 		provider, model = s.routes().MediaSelection("video")
 	}
+	family := costs.FamilyOf(provider, model)
+	if family == "" {
+		family = strings.ToLower(strings.TrimSpace(model))
+	}
 	style := s.sceneVisualStyle(scene)
 	if style == defaultStyleGuide(*scene.ProjectID).StylePrompt {
 		style = "" // no look was chosen; the placeholder is advice for a writer, not a look
 	}
 	clip := seedance.Clip{
-		Family: costs.FamilyOf(provider, model), Style: style, Summary: scene.Summary, Tone: brief.Tone,
+		Family: family, Style: style, Summary: scene.Summary, Tone: brief.Tone,
 		Narration: brief.ConversationMode == "narration", Language: brief.Language, Audio: seedance.Silent,
 	}
 	if policy, _ := payload["voice_policy"].(map[string]any); policy["mode"] == "native" {
