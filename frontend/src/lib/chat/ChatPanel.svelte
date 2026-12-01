@@ -1424,6 +1424,27 @@
       }
       return;
     }
+    if (ctx.action === 'insert_scenes') {
+      const titles = rj.scene_titles ?? [];
+      const sceneIds = rj.scene_ids ?? [];
+      const newChars = rj.character_ids ?? [];
+      const count = sceneIds.length || titles.length || 1;
+      const list = titles.length ? `: ${titles.join(', ')}` : '';
+      m.text = `Added ${count} ${count === 1 ? 'scene' : 'scenes'}${list} with shots.`;
+      const chips: Chip[] = [];
+      if (sceneIds[0]) {
+        chips.push({
+          label: 'Open added scene',
+          href: `/?view=story&scene_id=${encodeURIComponent(sceneIds[0])}`,
+          focusId: sceneIds[0]
+        });
+      }
+      if (newChars.length) {
+        chips.push({ label: 'Make pictures for all characters', send: 'Make pictures for all missing characters' });
+      }
+      m.chips = chips;
+      return;
+    }
     if (ctx.action === 'generate_character_references') {
       const made = rj.made ?? [],
         failed = rj.failed ?? [];
@@ -1780,7 +1801,7 @@
       return;
     }
     if (!ctx) return;
-    if (['generate_script', 'generate_character_reference', 'generate_character_references'].includes(ctx.action)) return;
+    if (['generate_script', 'insert_scenes', 'generate_character_reference', 'generate_character_references'].includes(ctx.action)) return;
     const follow = buildFollowUp(ctx);
     if (follow) messages.push(follow);
   }
@@ -1790,6 +1811,13 @@
     if (intent.scene_id) {
       const s = options?.scenes?.find(x => x.id === intent.scene_id);
       lines.push(`Scene: ${s?.title ?? 'Selected scene'}`);
+    }
+    if (intent.after_scene_id) {
+      const after =
+        intent.after_scene_id === 'start'
+          ? 'Start of episode'
+          : (options?.scenes?.find(x => x.id === intent.after_scene_id)?.title ?? intent.after_scene_id);
+      lines.push(`Insert after: ${after}`);
     }
     if (intent.character_id) {
       const c = options?.characters?.find(x => x.id === intent.character_id);

@@ -236,11 +236,15 @@ func (g *videoGeneration) writeStory(ctx context.Context) (*models.Script, []mod
 
 // writeShots breaks each scene into shots.
 func (g *videoGeneration) writeShots(ctx context.Context, scenes []models.Scene) error {
+	return g.s.generateShotsForScenes(ctx, g.project, scenes)
+}
+
+func (s *Server) generateShotsForScenes(ctx context.Context, project string, scenes []models.Scene) error {
 	for i := range scenes {
 		scene := &scenes[i]
 		localBrief := sceneBrief(scene)
-		sceneCtx := localBrief.context(guidedStoryContext(ctx, g.project, localBrief.CharacterIDs))
-		drafts, err := g.s.agents.GenerateShots(sceneCtx, scene.Title, scene.Summary+"\n"+localBrief.prompt(), scene.Duration, g.s.shotLines(scene)...)
+		sceneCtx := localBrief.context(guidedStoryContext(ctx, project, localBrief.CharacterIDs))
+		drafts, err := s.agents.GenerateShots(sceneCtx, scene.Title, scene.Summary+"\n"+localBrief.prompt(), scene.Duration, s.shotLines(scene)...)
 		if err != nil {
 			return err
 		}
@@ -250,13 +254,13 @@ func (g *videoGeneration) writeShots(ctx context.Context, scenes []models.Scene)
 			shots = append(shots, models.Shot{ShotOrder: d.Order, Duration: d.Duration, Prompt: d.Prompt, Camera: &camera, Movement: &movement})
 		}
 		placeDraftLines(scene, shots, drafts)
-		if err = g.s.database.ReplaceSceneShots(scene, shots); err != nil {
+		if err = s.database.ReplaceSceneShots(scene, shots); err != nil {
 			return err
 		}
 		// A new story's script is checked against its shots once: a scene with a line
 		// that cannot be said in its shot gets one rewrite of its spoken lines.
-		if speechNeedsFit(g.s.sceneSpeechFor(sceneCtx, scene, nil)) {
-			if _, err = g.s.fitSceneScript(sceneCtx, scene); err != nil {
+		if speechNeedsFit(s.sceneSpeechFor(sceneCtx, scene, nil)) {
+			if _, err = s.fitSceneScript(sceneCtx, scene); err != nil {
 				slog.Warn("the new script was not fitted to its shots; it is flagged before rendering", "scene", scene.ID, "reason", err.Error())
 			}
 		}

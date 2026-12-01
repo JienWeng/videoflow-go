@@ -50,6 +50,7 @@ export interface ChatIntent {
   asset_name?: string;
   director_proposal?: string;
   scene_id?: string | null;
+  after_scene_id?: string | null;
   character_id?: string | null;
   cast_ids?: string[];
   shot_id?: string | null;

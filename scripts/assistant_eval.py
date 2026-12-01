@@ -134,7 +134,7 @@ CASES = [
     ("give {char2} a red hat", {"update_character"}, {"changes_has": "hat", "needs": ["char2"]}),
     ("redo {char}'s reference picture", {"generate_character_reference"}, {"needs": ["char"]}),
     ("check if the storyboard matches the style", {"audit_storyboard"}, {"needs": ["scene"]}),
-    ("make it longer", {"generate_scenes", "generate_script"}, {}),
+    ("make it longer", {"insert_scenes", "generate_scenes", "generate_script"}, {}),
     ("how much will this cost?", {"unknown"}, {}),
     ("asdfgh", {"unknown"}, {}),
     ("undo that", {"unknown", "open_editor"}, {}),
@@ -211,7 +211,7 @@ ASK_REASONS = {"missing_input", "expensive", "options", "confirm_plan", "destruc
 # Full auto may only ask these (internal/api/chat_decision.go fullAutoAskAllowed).
 FULL_AUTO_ASK = {"confirm_plan", "destructive", "missing_input"}
 ACTIONS = {
-    "unknown", "generate_script", "generate_image", "generate_character_reference", "generate_character_references",
+    "unknown", "generate_script", "insert_scenes", "generate_image", "generate_character_reference", "generate_character_references",
     "update_character", "generate_scenes", "generate_shots", "storyboard", "generate_storyboards", "audit_storyboard",
     "generate_assets", "plan_assets", "set_scene_background", "refine_scene", "refine_shot", "delete_scene",
     "style_ingest", "fit_script", "repair_clip_speech", "replace_real_people", "set_sound_mode", "make_voice_tracks",

@@ -48,6 +48,7 @@ export const EDITOR_PANELS: Record<string, { label: string; help: string; panel:
 export const ACTION_LABELS: Record<string, string> = {
   update_character: 'Save changes',
   generate_script: 'Create story & references',
+  insert_scenes: 'Add scenes',
   generate_image: 'Generate image',
   generate_character_reference: 'Generate character reference',
   generate_character_references: 'Make pictures for all characters',
@@ -74,7 +75,7 @@ export const ACTION_LABELS: Record<string, string> = {
 };
 
 // Free steps the assistant carries out itself in Auto (Review images) mode.
-export const AUTO_FREE = new Set(['refine_scene', 'refine_shot', 'generate_shots', 'plan_assets', 'set_scene_background']);
+export const AUTO_FREE = new Set(['insert_scenes', 'refine_scene', 'refine_shot', 'generate_shots', 'plan_assets', 'set_scene_background']);
 // Opening picture prep steps run automatically in Auto (Review images) mode, pausing before video.
 export const AUTO_PREP = new Set(['generate_character_references', 'generate_character_reference', 'storyboard']);
 // Free steps the user asked for in words: they start by themselves in every mode.

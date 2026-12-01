@@ -1,26 +1,56 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"time"
 	"videoflow-go/internal/models"
 )
 
+func insertStoryCharacters(tx *sql.Tx, projectID string, characters []models.Character) error {
+	for i := range characters {
+		if characters[i].ProjectID == nil || *characters[i].ProjectID != projectID {
+			return fmt.Errorf("story character project mismatch")
+		}
+		if err := insertCharacter(tx, &characters[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateSceneCast(tx *sql.Tx, projectID string, characterIDsJSON []byte) error {
+	var cast []string
+	if len(characterIDsJSON) > 0 {
+		if err := json.Unmarshal(characterIDsJSON, &cast); err != nil {
+			return err
+		}
+	}
+	for _, id := range cast {
+		var owner string
+		if err := tx.QueryRow(`SELECT project_id FROM characters WHERE id=?`, id).Scan(&owner); err != nil {
+			return err
+		}
+		if owner != projectID {
+			return fmt.Errorf("story cast belongs to another project")
+		}
+	}
+	return nil
+}
+
 // SaveStorySnapshot commits the planned cast and story as one unit.
 func (d *DB) SaveStorySnapshot(script *models.Script, scenes []models.Scene, characters []models.Character) error {
+	if script.ProjectID == nil {
+		return fmt.Errorf("story script project mismatch")
+	}
 	tx, err := d.conn.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for i := range characters {
-		if script.ProjectID == nil || characters[i].ProjectID == nil || *characters[i].ProjectID != *script.ProjectID {
-			return fmt.Errorf("story character project mismatch")
-		}
-		if err = insertCharacter(tx, &characters[i]); err != nil {
-			return err
-		}
+	if err = insertStoryCharacters(tx, *script.ProjectID, characters); err != nil {
+		return err
 	}
 	if err = insertScript(tx, script); err != nil {
 		return err
@@ -28,20 +58,47 @@ func (d *DB) SaveStorySnapshot(script *models.Script, scenes []models.Scene, cha
 	for i := range scenes {
 		scenes[i].ScriptID = &script.ID
 		scenes[i].ProjectID = script.ProjectID
-		var cast []string
-		if len(scenes[i].CharacterIDsJSON) > 0 {
-			if err = json.Unmarshal(scenes[i].CharacterIDsJSON, &cast); err != nil {
+		if err = validateSceneCast(tx, *script.ProjectID, scenes[i].CharacterIDsJSON); err != nil {
+			return err
+		}
+		if err = insertScene(tx, &scenes[i]); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// InsertEpisodeScenes atomically inserts new scenes after insertAfterOrder in an existing
+// episode (shifting subsequent scenes forward) along with any newly created characters.
+func (d *DB) InsertEpisodeScenes(projectID, scriptID string, insertAfterOrder int, scenes []models.Scene, characters []models.Character) error {
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = insertStoryCharacters(tx, projectID, characters); err != nil {
+		return err
+	}
+	if len(scenes) > 0 {
+		if scriptID != "" {
+			if _, err = tx.Exec(`UPDATE scenes SET scene_order = scene_order + ? WHERE project_id = ? AND script_id = ? AND scene_order > ?`, len(scenes), projectID, scriptID, insertAfterOrder); err != nil {
+				return err
+			}
+		} else {
+			if _, err = tx.Exec(`UPDATE scenes SET scene_order = scene_order + ? WHERE project_id = ? AND script_id IS NULL AND scene_order > ?`, len(scenes), projectID, insertAfterOrder); err != nil {
 				return err
 			}
 		}
-		for _, id := range cast {
-			var owner string
-			if err = tx.QueryRow(`SELECT project_id FROM characters WHERE id=?`, id).Scan(&owner); err != nil {
-				return err
-			}
-			if script.ProjectID == nil || owner != *script.ProjectID {
-				return fmt.Errorf("story cast belongs to another project")
-			}
+	}
+	for i := range scenes {
+		scenes[i].ProjectID = &projectID
+		scenes[i].SceneOrder = insertAfterOrder + i + 1
+		if scriptID != "" {
+			sid := scriptID
+			scenes[i].ScriptID = &sid
+		}
+		if err = validateSceneCast(tx, projectID, scenes[i].CharacterIDsJSON); err != nil {
+			return err
 		}
 		if err = insertScene(tx, &scenes[i]); err != nil {
 			return err

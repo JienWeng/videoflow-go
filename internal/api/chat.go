@@ -386,6 +386,7 @@ func (s *Server) chatIntent(ctx context.Context, turn *chatTurn, res *agents.Cha
 	action = s.resolveChatServiceActions(turn, res, action, intent)
 	action = s.resolveChatCharacterSheets(turn, res, action, intent)
 	chatIntentTargets(turn, res, action, intent)
+	action = resolveChatInsertScenes(turn, res, action, intent)
 	action = resolveChatSpeechRepair(turn, res, action, intent)
 	action = s.resolveChatAIEdit(turn, res, action, intent)
 	action = chatGuardSelection(turn, res, action, selectionApplies, intent)
@@ -868,7 +869,7 @@ func chatGuardSelection(turn *chatTurn, res *agents.ChatIntentResponse, action s
 		return action
 	}
 	// Outside the selection only a clearly named target or a project-level step may run.
-	named := action == "generate_script" || action == "generate_image" || action == "style_ingest" || action == "generate_storyboards" || (action == "set_scene_background" && (strings.TrimSpace(res.AssetID) != "" || len(res.SceneIDs) > 0))
+	named := action == "generate_script" || action == "insert_scenes" || action == "generate_image" || action == "style_ingest" || action == "generate_storyboards" || (action == "set_scene_background" && (strings.TrimSpace(res.AssetID) != "" || len(res.SceneIDs) > 0))
 	for _, scene := range turn.scenes {
 		if sceneScopedAction(action) && res.SceneID != "" && (scene.ID == res.SceneID || strings.EqualFold(strings.TrimSpace(res.SceneID), strings.TrimSpace(scene.Title))) {
 			named = true
@@ -906,7 +907,7 @@ func (s *Server) pinChatSelection(turn *chatTurn, res *agents.ChatIntentResponse
 			intent["character_id"] = selected.ID
 		}
 	case "scene":
-		if action == "refine_scene" || action == "render_scene" || action == "audit_storyboard" || action == "storyboard" || action == "generate_shots" || action == "delete_scene" || action == makeVoiceTracksAction || (action == "set_scene_background" && len(res.SceneIDs) == 0) {
+		if action == "generate_scenes" || action == "refine_scene" || action == "render_scene" || action == "audit_storyboard" || action == "storyboard" || action == "generate_shots" || action == "delete_scene" || action == makeVoiceTracksAction || (action == "set_scene_background" && len(res.SceneIDs) == 0) {
 			intent["scene_id"] = selected.ID
 		}
 	case "shot":
@@ -969,7 +970,7 @@ func canonicalChatAction(action string) string {
 	switch action {
 	case "create_script", "add_scene":
 		return "generate_script"
-	case "open_editor", "finish_video", "render_scenes", "check_video", "stop_waiting", "switch_video_service", "clear_failed_videos", "set_music", standInAction, setSoundModeAction, makeVoiceTracksAction, approveClipsAction, "update_character", "generate_image", "generate_character_reference", "generate_character_references", "generate_script", "generate_scenes", "generate_shots", "audit_storyboard", "storyboard", "render_scene", "render_shot", "retry_render", "generate_assets", "refine_scene", "refine_shot", "delete_scene", "style_ingest", "plan_assets", "fit_script", "set_scene_background", "generate_storyboards", speechRepairAction, aiEditAction:
+	case "open_editor", "finish_video", "render_scenes", "check_video", "stop_waiting", "switch_video_service", "clear_failed_videos", "set_music", standInAction, setSoundModeAction, makeVoiceTracksAction, approveClipsAction, "update_character", "generate_image", "generate_character_reference", "generate_character_references", "generate_script", "insert_scenes", "generate_scenes", "generate_shots", "audit_storyboard", "storyboard", "render_scene", "render_shot", "retry_render", "generate_assets", "refine_scene", "refine_shot", "delete_scene", "style_ingest", "plan_assets", "fit_script", "set_scene_background", "generate_storyboards", speechRepairAction, aiEditAction:
 		return action
 	default:
 		return "unknown"
@@ -978,10 +979,80 @@ func canonicalChatAction(action string) string {
 
 func sceneScopedAction(action string) bool {
 	switch action {
-	case "storyboard", "audit_storyboard", "render_scene", "generate_shots", "refine_scene", "generate_assets", "plan_assets", "fit_script", "set_scene_background", makeVoiceTracksAction:
+	case "generate_scenes", "storyboard", "audit_storyboard", "render_scene", "generate_shots", "refine_scene", "generate_assets", "plan_assets", "fit_script", "set_scene_background", makeVoiceTracksAction:
 		return true
 	}
 	return false
+}
+
+// resolveChatInsertScenes resolves insert_scenes (and coerces a mistargeted generate_scenes
+// with no target scene_id into insert_scenes when an episode already exists).
+func resolveChatInsertScenes(turn *chatTurn, res *agents.ChatIntentResponse, action string, intent map[string]interface{}) string {
+	if action == "generate_scenes" {
+		sid, _ := intent["scene_id"].(string)
+		if strings.TrimSpace(sid) == "" && len(turn.scenes) > 0 &&
+			(res.SceneCount > 0 || strings.TrimSpace(res.AfterSceneID) != "" || strings.TrimSpace(res.Instruction) != "") {
+			action = "insert_scenes"
+			intent["action"] = action
+		}
+	}
+	if action != "insert_scenes" {
+		return action
+	}
+	if len(turn.scenes) == 0 && len(turn.episodes) == 0 {
+		intent["action"] = "unknown"
+		intent["reply"] = "There is no episode to add scenes to yet. Tell me your story idea and I'll create one first."
+		return "unknown"
+	}
+	afterRaw := strings.TrimSpace(res.AfterSceneID)
+	if afterRaw == "" {
+		afterRaw = strings.TrimSpace(res.SceneID)
+	}
+	var afterScene *models.Scene
+	afterID := ""
+	switch strings.ToLower(afterRaw) {
+	case "start":
+		afterID = "start"
+	case "", "end":
+		afterID = ""
+	default:
+		for i := range turn.scenes {
+			sc := &turn.scenes[i]
+			if sc.ID == afterRaw || strings.EqualFold(strings.TrimSpace(sc.Title), afterRaw) {
+				afterScene = sc
+				afterID = sc.ID
+				break
+			}
+		}
+	}
+	if afterID == "" && afterRaw == "" && turn.body.Selected != nil && turn.body.Selected.Kind == "scene" {
+		for i := range turn.scenes {
+			if turn.scenes[i].ID == turn.body.Selected.ID {
+				afterScene = &turn.scenes[i]
+				afterID = afterScene.ID
+				break
+			}
+		}
+	}
+	delete(intent, "scene_id")
+	intent["after_scene_id"] = afterID
+	scriptID := ""
+	if afterScene != nil && afterScene.ScriptID != nil && *afterScene.ScriptID != "" {
+		scriptID = *afterScene.ScriptID
+	} else {
+		scriptID = chatEpisodeScript(turn.scenes, turn.episodes, res)
+	}
+	if scriptID != "" {
+		intent["script_id"] = scriptID
+	}
+	count := res.SceneCount
+	if count < 1 {
+		count = 1
+	} else if count > 6 {
+		count = 6
+	}
+	intent["scene_count"] = count
+	return action
 }
 
 // retiredClipReply is what the user is told when a one-off clip from a picture is asked for.
@@ -989,10 +1060,10 @@ const retiredClipReply = "I can't make a one-off clip straight from a picture an
 
 func chatMode(auto, full bool) string {
 	if full {
-		return "full auto: the user wants the finished video end-to-end with as few clicks as possible. For a new story they confirm the plan once; the app then makes character pictures, Scene 1 and hard-cut opening images (chained scenes skip throwaway storyboards), auto-remakes bad pictures once, renders chained videos, automatically retries a flagged speech clip OR visually bad clip once, runs ai_edit once, joins with captions and music, and exports the final video, using image and video credits. Say that confirming is the only click. Free planning steps and check_video start by themselves, and finish_video, render_scenes, generate_character_references, generate_character_reference, generate_scenes, storyboard, audit_storyboard, generate_assets, render_scene, render_shot, retry_render, generate_image, replace_real_people, make_voice_tracks, approve_clips and fit_script start by themselves as soon as they are ready (fit_script also saves the fitted lines); repair_clip_speech also starts by itself, but only once per clip: it is the one automatic re-render a clip whose speech the check flagged gets, and after it the clip is asked about; finishing the video also runs ai_edit once and keeps its proposal only when every check passes, and an ai_edit card starts by itself; only delete_scene and edits to a character's details wait for the user; finish_video and render_scenes first make the missing reference pictures of the scenes' characters, all at once, so never offer per-character picture buttons first. Decide every detail yourself and never ask the user to press per-scene buttons. The only questions allowed are the one plan confirmation, a destructive step, a required input that is missing, and about a flagged clip: for its speech only once its one automatic retry is done (say you already shortened the line and re-rendered it once) or when it spoke the wrong language or nothing; any other question is overruled and the step goes ahead."
+		return "full auto: the user wants the finished video end-to-end with as few clicks as possible. For a new story they confirm the plan once; the app then makes character pictures, Scene 1 and hard-cut opening images (chained scenes skip throwaway storyboards), auto-remakes bad pictures once, renders chained videos, automatically retries a flagged speech clip OR visually bad clip once, runs ai_edit once, joins with captions and music, and exports the final video, using image and video credits. Say that confirming is the only click. Free planning steps and check_video start by themselves, and finish_video, render_scenes, generate_character_references, generate_character_reference, insert_scenes, generate_scenes, storyboard, audit_storyboard, generate_assets, render_scene, render_shot, retry_render, generate_image, replace_real_people, make_voice_tracks, approve_clips and fit_script start by themselves as soon as they are ready (fit_script also saves the fitted lines); repair_clip_speech also starts by itself, but only once per clip: it is the one automatic re-render a clip whose speech the check flagged gets, and after it the clip is asked about; finishing the video also runs ai_edit once and keeps its proposal only when every check passes, and an ai_edit card starts by itself; only delete_scene and edits to a character's details wait for the user; finish_video and render_scenes first make the missing reference pictures of the scenes' characters, all at once, so never offer per-character picture buttons first. Decide every detail yourself and never ask the user to press per-scene buttons. The only questions allowed are the one plan confirmation, a destructive step, a required input that is missing, and about a flagged clip: for its speech only once its one automatic retry is done (say you already shortened the line and re-rendered it once) or when it spoke the wrong language or nothing; any other question is overruled and the step goes ahead."
 	}
 	if auto {
-		return "auto: free steps (review images first — refine_scene, refine_shot, generate_shots, plan_assets, set_scene_background, check_video, approve_clips) and opening image prep (generate_character_references, generate_character_reference, storyboard, generate_storyboards) start by themselves so opening photos are ready fast, then ALWAYS pause before any video rendering (render_scene, render_scenes, finish_video) so the user can review and tweak pictures, backgrounds, and start/end transitions before spending video credits. Steps that render or delete things still wait for the user's click, and so does fit_script (the user sees the script before and after and chooses), and so does repair_clip_speech (the user sees the shorter lines and the price of the new clip, then chooses), and so does ai_edit (a proposal the user accepts or discards); say so. Decide details yourself and do not ask for confirmation of free or opening-image steps."
+		return "auto: free steps (review images first — insert_scenes, refine_scene, refine_shot, generate_shots, plan_assets, set_scene_background, check_video, approve_clips) and opening image prep (generate_character_references, generate_character_reference, storyboard, generate_storyboards) start by themselves so opening photos are ready fast, then ALWAYS pause before any video rendering (render_scene, render_scenes, finish_video) so the user can review and tweak pictures, backgrounds, and start/end transitions before spending video credits. Steps that render or delete things still wait for the user's click, and so does fit_script (the user sees the script before and after and chooses), and so does repair_clip_speech (the user sees the shorter lines and the price of the new clip, then chooses), and so does ai_edit (a proposal the user accepts or discards); say so. Decide details yourself and do not ask for confirmation of free or opening-image steps."
 	}
 	return "manual: every step waits for the user to press its button (planning, images, backgrounds, and video renders), except approve_clips, which starts by itself when the user asks to approve the videos; say you are approving them now."
 }

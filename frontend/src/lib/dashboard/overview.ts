@@ -59,6 +59,7 @@ const kindLabel = (value?: string): string =>
   (
     {
       video_generation: 'Story generation',
+      insert_scenes: 'Add scenes',
       character_references: 'Character pictures',
       storyboard: 'Storyboard images',
       assets: 'Asset generation',

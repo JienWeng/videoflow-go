@@ -144,6 +144,12 @@
   );
   // svelte-ignore state_referenced_locally
   let sceneId = $state(intent.scene_id ?? '');
+  // svelte-ignore state_referenced_locally
+  let insertAfter = $state(
+    untrack(() => intent.after_scene_id ?? (intent.action === 'insert_scenes' ? (intent.scene_id ?? '') : ''))
+  );
+  // svelte-ignore state_referenced_locally
+  let insertCount = $state(untrack(() => Math.max(1, Math.min(6, Number(intent.scene_count) || 1))));
   const selectedScene = $derived(options.scenes.find(s => s.id === sceneId));
   // svelte-ignore state_referenced_locally
   let shotId = $state(intent.shot_id ?? '');
@@ -299,6 +305,8 @@
         return !!characterId && Object.values(characterDraft).some(v => v?.trim());
       case 'generate_script':
         return creationBrief.idea.trim().length > 0 && missingBriefFields(creationBrief).length === 0 && briefConfirmed;
+      case 'insert_scenes':
+        return idea.trim().length > 0;
       case 'generate_scenes':
       case 'generate_shots':
       case 'audit_storyboard':
@@ -350,6 +358,8 @@
         if (!briefConfirmed) return 'Click "Confirm creative brief" above before creating.';
         return '';
       }
+      case 'insert_scenes':
+        return !idea.trim() ? 'Describe the scene(s) to add above.' : '';
       case 'storyboard':
         if (!sceneId) return 'Choose a scene above.';
         if (hasExistingBoard && editCurrent && !idea.trim()) return 'Describe what to tweak in the current scene image.';
@@ -650,6 +660,21 @@
           op => op.result_json?.asset_ids?.[0],
           ctx
         );
+      case 'insert_scenes': {
+        const count = Math.max(1, Math.min(6, Math.round(Number(insertCount) || 1)));
+        return runInBackground(
+          '/scenes/insert',
+          {
+            script_id: intent.script_id || undefined,
+            after_scene_id: insertAfter || undefined,
+            scene_count: count,
+            instruction: idea.trim()
+          },
+          count === 1 ? 'Adding scene' : `Adding ${count} scenes`,
+          op => op.result_json?.scene_ids?.[0],
+          ctx
+        );
+      }
     }
     busy = true;
     try {
@@ -1038,6 +1063,45 @@
         </label>
       {/if}
 
+      {#if intent.action === 'insert_scenes'}
+        <div class="space-y-2.5">
+          <div>
+            <label class={labelClass} for="insert-after">Place</label>
+            <select id="insert-after" bind:value={insertAfter} disabled={busy} class={selectClass}>
+              <option value="">End of episode</option>
+              <option value="start">Start of episode</option>
+              {#each options.scenes as s (s.id)}
+                <option value={s.id}>After {formatSceneOptionLabel(s)}</option>
+              {/each}
+            </select>
+          </div>
+          <div>
+            <label class={labelClass} for="insert-count">How many scenes</label>
+            <input
+              id="insert-count"
+              type="number"
+              min="1"
+              max="6"
+              bind:value={insertCount}
+              disabled={busy}
+              class={selectClass}
+            />
+          </div>
+          <div>
+            <label class={labelClass} for="instr-insert-scenes">What happens</label>
+            <Textarea
+              id="instr-insert-scenes"
+              bind:value={idea}
+              rows={3}
+              disabled={busy}
+              class="bg-muted/50"
+              placeholder="Describe the new scene(s) to add…"
+            />
+          </div>
+          <p class="text-xs text-muted-foreground">Writes the new scene(s), spoken lines, and shots into your episode and shifts later scenes automatically. Free.</p>
+        </div>
+      {/if}
+
       {#if ['refine_scene', 'refine_shot'].includes(intent.action)}
         <div>
           <label class={labelClass} for="instr-{intent.action}">Instruction</label>
@@ -1187,7 +1251,7 @@
               {:else}
                 <Play class="size-4 mr-1" />
               {/if}
-              {busy ? 'Running…' : intent.action==='storyboard' ? (isTweakMode ? 'Tweak scene image' : 'Generate scene image') : intent.action==='render_scene' ? 'Render scene' : intent.action==='repair_clip_speech'&&speechRepair ? `Save & re-render (${speechRepair.quote.seconds} s of video)` : intent.action==='set_sound_mode' ? (intent.sound_mode==='voice_first' ? (intent.video_switch ? `Use voice first with ${intent.video_switch.label}` : 'Use voice first') : 'Make picture and voices together') : (ACTION_LABELS[intent.action] ?? 'Run')}
+              {busy ? 'Running…' : intent.action==='insert_scenes' ? (Math.max(1, Math.min(6, Math.round(Number(insertCount) || 1))) === 1 ? 'Add scene' : `Add ${Math.max(1, Math.min(6, Math.round(Number(insertCount) || 1)))} scenes`) : intent.action==='storyboard' ? (isTweakMode ? 'Tweak scene image' : 'Generate scene image') : intent.action==='render_scene' ? 'Render scene' : intent.action==='repair_clip_speech'&&speechRepair ? `Save & re-render (${speechRepair.quote.seconds} s of video)` : intent.action==='set_sound_mode' ? (intent.sound_mode==='voice_first' ? (intent.video_switch ? `Use voice first with ${intent.video_switch.label}` : 'Use voice first') : 'Make picture and voices together') : (ACTION_LABELS[intent.action] ?? 'Run')}
             </Button>
           {/if}
         </div>

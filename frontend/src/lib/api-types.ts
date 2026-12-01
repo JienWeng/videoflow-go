@@ -242,6 +242,7 @@ export type OpResult = {
   subagents?: unknown[];
   scene_id?: string;
   scene_ids?: string[];
+  character_ids?: string[];
   asset_id?: string;
   asset_ids?: string[];
   job_id?: string;

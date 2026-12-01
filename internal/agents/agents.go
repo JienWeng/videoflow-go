@@ -149,6 +149,14 @@ type CharacterDraft struct {
 	VoiceRules  []string `json:"voice_rules,omitempty"`
 }
 
+func characterRulesPrompt(ctx context.Context) string {
+	if enabled, _ := ctx.Value(storyCharactersKey{}).(bool); enabled {
+		return `
+Create character profiles only for additional actors the story actually needs. Return them in characters with a unique short ASCII key (letters, digits, underscore or hyphen), name, description, consistent visual appearance, personality, and 1-3 short voice_rules strings describing consistent age, gender, pitch/timbre and speaking cadence (e.g. "6-year-old boy", "bright clear child voice", "cheerful unhurried pace"). In appearance, describe only permanent physical traits and core wardrobe — never include temporary or plot-dependent props (such as an item that gets lost, put down, or handed off) as always carried; keep props in scene summaries instead. Use only fictional cast names consistently everywhere — never slip real people's names into scenes. Reuse selected existing characters by their exact IDs; never redefine their appearance. Do not invent database IDs. Refer to a new character as new:key in each scene's character_ids and spoken_lines.character_id. Each scene lists only the characters it uses; the narrator has an empty character_id. Keep the total cast to at most eight. Do not create extra portraits, voice profiles or unrelated characters. If no new characters are needed, characters is empty.`
+	}
+	return "\nDo not create character profiles: characters must be empty. Scene character_ids and spoken_lines.character_id may use only the selected cast's exact IDs, or an empty narrator ID."
+}
+
 func (a *AgentEngine) GenerateScript(ctx context.Context, idea string, sceneCount int, targetDuration int, aspectRatio string) (*ScriptDraft, error) {
 	if sceneCount <= 0 {
 		sceneCount = 3
@@ -163,13 +171,7 @@ func (a *AgentEngine) GenerateScript(ctx context.Context, idea string, sceneCoun
 	system := fmt.Sprintf(`You are a scriptwriter. Break down the story idea into exactly %d structured scenes.
 Total target duration is %d seconds. Aspect ratio is %s.
 Return a title, overall summary, and the list of scenes. For spoken dialogue/narration include spoken_lines with stable unique utterance id, character_id from the selected cast (empty for narrator), language, exact text, and visible indicating on-screen dialogue. Silent scenes have no spoken lines. Never use visual descriptions as spoken text.
-%s`, sceneCount, targetDuration, aspectRatio, ScriptSpeechRules(a.dialogueLanguage(ctx)))
-	if enabled, _ := ctx.Value(storyCharactersKey{}).(bool); enabled {
-		system += `
-Create character profiles only for additional actors the story actually needs. Return them in characters with a unique short ASCII key (letters, digits, underscore or hyphen), name, description, consistent visual appearance, personality, and 1-3 short voice_rules strings describing consistent age, gender, pitch/timbre and speaking cadence (e.g. "6-year-old boy", "bright clear child voice", "cheerful unhurried pace"). In appearance, describe only permanent physical traits and core wardrobe — never include temporary or plot-dependent props (such as an item that gets lost, put down, or handed off) as always carried; keep props in scene summaries instead. Use only fictional cast names consistently everywhere — never slip real people's names into scenes. Reuse selected existing characters by their exact IDs; never redefine their appearance. Do not invent database IDs. Refer to a new character as new:key in each scene's character_ids and spoken_lines.character_id. Each scene lists only the characters it uses; the narrator has an empty character_id. Keep the total cast to at most eight. Do not create extra portraits, voice profiles or unrelated characters. If no new characters are needed, characters is empty.`
-	} else {
-		system += "\nDo not create character profiles: characters must be empty. Scene character_ids and spoken_lines.character_id may use only the selected cast's exact IDs, or an empty narrator ID."
-	}
+%s%s`, sceneCount, targetDuration, aspectRatio, ScriptSpeechRules(a.dialogueLanguage(ctx)), characterRulesPrompt(ctx))
 
 	prompt := fmt.Sprintf("Idea: %s", idea)
 
@@ -188,6 +190,102 @@ Create character profiles only for additional actors the story actually needs. R
 			return nil, fmt.Errorf("Text engine returned an incomplete scene")
 		}
 		if scene.AspectRatio == "" {
+			scene.AspectRatio = aspectRatio
+		}
+	}
+	a.shortenOverlongScenes(ctx, &res)
+	return &res, nil
+}
+
+type InsertSceneSummary struct {
+	Order    int    `json:"order"`
+	Title    string `json:"title"`
+	Summary  string `json:"summary"`
+	Duration int    `json:"duration"`
+}
+
+type InsertCastSummary struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Appearance  string `json:"appearance,omitempty"`
+	Personality string `json:"personality,omitempty"`
+}
+
+type InsertScenesRequest struct {
+	EpisodeTitle     string
+	EpisodeSummary   string
+	ExistingScenes   []InsertSceneSummary
+	ExistingCast     []InsertCastSummary
+	InsertAfterLabel string
+	Instruction      string
+	SceneCount       int
+	TargetDuration   int
+	AspectRatio      string
+	StylePrompt      string
+	ConversationMode string
+}
+
+// InsertScenes writes new scenes that slot cleanly into an existing episode while
+// maintaining continuity, style, cast IDs, and spoken-line budgets.
+func (a *AgentEngine) InsertScenes(ctx context.Context, req InsertScenesRequest) (*ScriptDraft, error) {
+	count := req.SceneCount
+	if count <= 0 {
+		count = 1
+	} else if count > 6 {
+		count = 6
+	}
+	targetDuration := req.TargetDuration
+	if targetDuration <= 0 {
+		targetDuration = count * 9
+	}
+	aspectRatio := strings.TrimSpace(req.AspectRatio)
+	if aspectRatio == "" {
+		aspectRatio = "16:9"
+	}
+
+	system := fmt.Sprintf(`You are a scriptwriter inserting %d new scene(s) into an existing episode at: %s.
+Return ONLY the %d newly inserted scene(s) in "scenes" in playback order — NEVER repeat, rewrite, or include the existing scenes.
+Set title to the episode title and summary to the updated arc summary.
+Total duration across the new scene(s) should be around %d seconds (each scene between 4 and 12 seconds), with aspect_ratio %s.
+Keep full continuity (characters, POV, props, tone, language, and narrative bridge) with the scenes immediately before and after the insertion point.
+For spoken dialogue/narration include spoken_lines with stable unique utterance id, character_id from the selected cast (empty for narrator), language, exact text, and visible indicating on-screen dialogue. Silent scenes have no spoken lines. Never use visual descriptions as spoken text.
+%s%s`, count, req.InsertAfterLabel, count, targetDuration, aspectRatio, ScriptSpeechRules(a.dialogueLanguage(ctx)), characterRulesPrompt(ctx))
+
+	existingJSON, _ := json.Marshal(req.ExistingScenes)
+	castJSON, _ := json.Marshal(req.ExistingCast)
+	prompt := fmt.Sprintf(
+		"Episode Title: %s\nEpisode Summary: %s\nVisual Style: %s\nConversation Mode: %s\nSelected Cast (reuse exact IDs where applicable): %s\nInsertion Point: %s\nExisting Scenes (keep intact; do NOT return these): %s\nInstruction for new scene(s): %s",
+		req.EpisodeTitle,
+		req.EpisodeSummary,
+		req.StylePrompt,
+		req.ConversationMode,
+		string(castJSON),
+		req.InsertAfterLabel,
+		string(existingJSON),
+		req.Instruction,
+	)
+
+	var res ScriptDraft
+	if err := a.structured(ctx, "script_agent", system, prompt, &res); err != nil {
+		return nil, err
+	}
+	if len(res.Scenes) != count {
+		return nil, fmt.Errorf("Text engine returned an unexpected scene count")
+	}
+	perScene := max(4, min(12, targetDuration/count))
+	for i := range res.Scenes {
+		scene := &res.Scenes[i]
+		if strings.TrimSpace(scene.Title) == "" || strings.TrimSpace(scene.Summary) == "" {
+			return nil, fmt.Errorf("Text engine returned an incomplete scene")
+		}
+		if scene.Duration <= 0 {
+			scene.Duration = perScene
+		} else if scene.Duration < 4 {
+			scene.Duration = 4
+		} else if scene.Duration > 12 {
+			scene.Duration = 12
+		}
+		if strings.TrimSpace(scene.AspectRatio) == "" {
 			scene.AspectRatio = aspectRatio
 		}
 	}
@@ -412,6 +510,7 @@ type ChatIntentResponse struct {
 	Action        string         `json:"action"` // canonical action-card action, or none
 	SceneCount    int            `json:"scene_count,omitempty"`
 	SceneID       string         `json:"scene_id,omitempty"`
+	AfterSceneID  string         `json:"after_scene_id,omitempty"`
 	CharacterID   string         `json:"character_id,omitempty"`
 	// CharacterIDs names the characters generate_character_references draws; empty means
 	// every character without a reference picture.

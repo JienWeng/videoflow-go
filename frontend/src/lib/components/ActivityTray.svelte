@@ -38,7 +38,7 @@
         href: item.scene_id ? `/render?scene_id=${encodeURIComponent(item.scene_id)}` : '/render'
       };
     }
-    if (item.kind === 'storyboard' || item.kind === 'shots' || item.kind === 'assets') {
+    if (item.kind === 'storyboard' || item.kind === 'shots' || item.kind === 'assets' || item.kind === 'insert_scenes') {
       return {
         label: 'Review scene',
         href: item.scene_id ? `/scenes?scene_id=${encodeURIComponent(item.scene_id)}` : '/scenes'
@@ -75,6 +75,7 @@
     storyboard: 'Storyboard',
     assets: 'Assets',
     shots: 'Shots',
+    insert_scenes: 'Add scenes',
     caption: 'Caption',
     style_ingest: 'Style ingest',
     render: 'Render'
@@ -85,6 +86,7 @@
     storyboard: Images,
     assets: ImagePlus,
     shots: LayoutGrid,
+    insert_scenes: LayoutGrid,
     caption: Captions,
     style_ingest: Palette,
     render: Film

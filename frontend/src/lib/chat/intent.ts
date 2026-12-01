@@ -3,6 +3,7 @@ const supported = new Set([
   'generate_character_reference',
   'generate_character_references',
   'generate_script',
+  'insert_scenes',
   'generate_scenes',
   'generate_shots',
   'storyboard',
