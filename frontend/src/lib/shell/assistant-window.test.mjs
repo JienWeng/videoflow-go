@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {clampWindow,readWindowLayout,clampWindowHeight,windowHeightLimits} from './assistant-window.mjs';
+import {clampWindow,readWindowLayout,clampWindowHeight,windowHeightLimits} from './assistant-window.ts';
 assert.deepEqual(clampWindow({x:-200,y:-10},{width:1000,height:800},420,600),{x:12,y:12});
 assert.deepEqual(clampWindow({x:9999,y:9999},{width:1000,height:800},420,600),{x:568,y:188});
 assert.deepEqual(clampWindow({x:250,y:80},{width:1000,height:800},420,600),{x:250,y:80});

@@ -8,7 +8,7 @@
   import { runBackgroundOp } from '$lib/ops';
   import { errorMessage } from '$lib/errors';
   import { Button } from '$lib/components/ui/button';
-  import { checkKey, checkName, engineName, findingLines, heardLines, needsAttention, readSelfCheck, selfCheckBadge } from './selfcheck.mjs';
+  import { checkKey, checkName, engineName, findingLines, heardLines, needsAttention, readSelfCheck, selfCheckBadge } from './selfcheck';
 
   let {
     kind,
@@ -96,7 +96,7 @@
   }
 </script>
 
-<details class="group text-xs {compact ? '' : 'mt-2'}" open={!compact && needsAttention(check)}>
+<details class="group text-xs {compact ? '' : 'mt-2'}" open={needsAttention(check)}>
   <summary class="inline-flex cursor-pointer select-none list-none items-center gap-1.5">
     <span class="rounded-full border px-2 py-0.5 font-medium {tones[badge.tone]}" title={speech ? 'What was heard in the clip, compared with the script' : 'Self-check by your local AI session'}>{checkName(kind)}: {badge.label}</span>
     {#if check && (check.issues.length || check.note)}<span class="text-muted-foreground group-open:hidden">Details</span>{/if}

@@ -82,7 +82,7 @@ func (s *Server) generateCharacterSheet(ctx context.Context, c *models.Character
 	}
 	// The Seedance guides ask for one face close-up and one full-body view of a character,
 	// not a board of many angles, which the video model can read as several people.
-	prompt := fmt.Sprintf("Character reference sheet of %s with exactly two views of the same character side by side on a plain, light, uncluttered background. Left: a large, sharp head-and-shoulders close-up, facing the camera, neutral expression, even lighting. Right: one full-body front view in a neutral standing pose, the entire character visible from head to feet/paws, including ears and tail, with margins and no cropped limbs. Face, proportions, clothing, colors and identifying features are identical in both views. No side or back views, no other poses, no story action, no extra characters, no text or labels. Adapt to the actual species and anatomy; do not invent limbs. Appearance: %s. Description: %s. Visual rules: %s", c.Name, c.Appearance, c.Description, c.VisualRulesJSON)
+	prompt := fmt.Sprintf("Character reference sheet of %s with exactly two views of the same character side by side on a plain, light, uncluttered background (never three views or turnaround rows). Left panel: a tight, sharp head-and-shoulders face close-up only (cropped at the shoulders, no torso or legs), facing the camera, neutral expression, even lighting. Right panel: one full-body front view in a neutral standing pose, the entire character visible from head to feet/paws, including ears and tail, with margins and no cropped limbs. Face, proportions, clothing, colors and identifying features are identical in both views. No third view, no side or back views, no story action, no extra characters, no text or labels. Adapt to the actual species and anatomy; do not invent limbs. Appearance: %s. Description: %s. Visual rules: %s", c.Name, c.Appearance, c.Description, c.VisualRulesJSON)
 	if style != "" {
 		prompt += "\nVisual style: " + style
 	}
@@ -165,7 +165,7 @@ func (s *Server) storyCharacterReferences(ctx context.Context, project string, c
 // a render makes one later if the scene is switched to first frame.
 // The scene's brief is first brought up to date with its cast's notes and reference
 // pictures, which exist only now; it is saved with or without a new storyboard.
-func (s *Server) storyboardStory(ctx context.Context, scenes []models.Scene) (int, error) {
+func (s *Server) storyboardStory(ctx context.Context, scenes []models.Scene, skipChained bool) (int, error) {
 	made := 0
 	for i := range scenes {
 		scene := &scenes[i]
@@ -190,12 +190,24 @@ func (s *Server) storyboardStory(ctx context.Context, scenes []models.Scene) (in
 		if err != nil {
 			return made, err
 		}
+		if err = s.database.UpdateScene(scene); err != nil {
+			return made, err
+		}
 		sceneCtx := guidedStoryContext(ctx, *scene.ProjectID, nil)
 		if s.sceneUsesReferences(sceneCtx, scene) {
-			if err = s.database.UpdateScene(scene); err != nil {
-				return made, err
-			}
 			continue
+		}
+		if skipChained && i > 0 && s.shouldChainFromPrevious(&scenes[i-1], scene) {
+			continue
+		}
+		if i > 0 {
+			if frame, fromClip := s.previousScenePicture(sceneCtx, &scenes[i-1]); frame != "" {
+				if _, err = autopilotKeyframeMaker(s, sceneCtx, scene, frame, continuityNote(scenes[i-1].Title, fromClip)); err != nil {
+					return made, err
+				}
+				made++
+				continue
+			}
 		}
 		if _, err = s.generateMatchingStoryboard(sceneCtx, scene); err != nil {
 			return made, err
@@ -310,7 +322,7 @@ func (s *Server) handleContinueStory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if missing := s.generationPrerequisites(ctx, state.Brief); len(missing) > 0 {
-		http.Error(w, missing[0]["reason"], 400)
+		writeJSON(w, 400, map[string]any{"error": fmt.Sprint(missing[0]["reason"]), "missing": missing})
 		return
 	}
 	select {
@@ -343,7 +355,7 @@ func (s *Server) handleContinueStory(w http.ResponseWriter, r *http.Request) {
 		workCtx = context.WithValue(workCtx, directorBindingKey{}, binding)
 		workCtx = state.Brief.context(guidedStoryContext(workCtx, project, state.Cast))
 		workCtx = context.WithValue(workCtx, mediaRoutesKey{}, state.Routes)
-		made, e := s.storyboardStory(workCtx, scenes)
+		made, e := s.storyboardStory(workCtx, scenes, state.Brief.FirstImageOnly)
 		if e != nil {
 			state.Status = models.StatusFailed
 			raw, _ := json.Marshal(state)
@@ -379,7 +391,7 @@ func (s *Server) handleExcludeStoryAsset(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		AssetID string `json:"asset_id"`
 	}
-	if json.NewDecoder(r.Body).Decode(&body) != nil || body.AssetID == "" {
+	if decodeJSON(w, r, &body, 0) != nil || body.AssetID == "" {
 		http.Error(w, "asset_id is required", 400)
 		return
 	}

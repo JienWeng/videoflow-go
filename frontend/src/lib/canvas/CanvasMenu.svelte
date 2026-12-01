@@ -17,7 +17,7 @@
     ChevronLeft,
     ChevronRight
   } from '@lucide/svelte';
-  import { post, del } from '$lib/api';
+  import { APIError, post, del } from '$lib/api';
 
   type View =
     | 'root'
@@ -58,6 +58,8 @@
   // svelte-ignore state_referenced_locally
   let view = $state<View>(initialView);
   let busy = $state(false);
+  let forceDetach = $state(false);
+  let deleteError = $state('');
   let el: HTMLDivElement | undefined = $state();
 
   const kind = $derived(String(node.data?.kind ?? ''));
@@ -111,17 +113,27 @@
       .slice(0, 12)
   );
 
-  async function run(op: () => Promise<unknown>, ok: string) {
+  async function run(op: () => Promise<unknown>, ok: string, allow409Force = false) {
     busy = true;
+    deleteError = '';
+    let keepOpen = false;
     try {
       await op();
       toast.success(ok);
     } catch (err) {
-      toast.error(errorMessage(err));
+      if (allow409Force && err instanceof APIError && err.status === 409 && !forceDetach) {
+        forceDetach = true;
+        deleteError = err.message || 'This item is attached to active scenes/shots. Click Detach & delete to force removal.';
+        keepOpen = true;
+      } else {
+        toast.error(errorMessage(err));
+      }
     } finally {
       busy = false;
-      onclose();
-      await onmutate();
+      if (!keepOpen) {
+        onclose();
+        await onmutate();
+      }
     }
   }
 
@@ -140,7 +152,12 @@
     else if (kind === 'shot') run(() => del(`/shots/${node.id}`), 'Shot deleted');
     else if (kind === 'character')
       run(() => del(`/characters/${node.id}`), 'Character deleted (detached from casts)');
-    else if (kind === 'asset') run(() => del(`/assets/${node.id}`), 'Asset deleted');
+    else if (kind === 'asset')
+      run(
+        () => del(`/assets/${node.id}${forceDetach ? '?force=1' : ''}`),
+        forceDetach ? 'Asset detached and deleted' : 'Asset deleted',
+        true
+      );
   }
 
   function clickAway(e: PointerEvent) {
@@ -183,46 +200,46 @@
     {/if}
 
     {#if kind === 'scene'}
-      <button class={itemCls} role="menuitem" disabled={!charactersNotInCast.length} onclick={() => (view = 'add-cast')}>
-        <UserPlus class="size-3.5" />Add character to cast<ChevronRight class="ml-auto size-3" />
+      <button class={itemCls} role="menuitem" disabled={!charactersNotInCast.length} title={!charactersNotInCast.length ? 'All characters are already in this cast' : undefined} onclick={() => (view = 'add-cast')}>
+        <UserPlus class="size-3.5" />Add character to cast{!charactersNotInCast.length ? ' (none)' : ''}<ChevronRight class="ml-auto size-3" />
       </button>
-      <button class={itemCls} role="menuitem" disabled={!castList.length} onclick={() => (view = 'remove-cast')}>
-        <UserMinus class="size-3.5" />Remove from cast<ChevronRight class="ml-auto size-3" />
+      <button class={itemCls} role="menuitem" disabled={!castList.length} title={!castList.length ? 'No characters assigned to this scene' : undefined} onclick={() => (view = 'remove-cast')}>
+        <UserMinus class="size-3.5" />Remove from cast{!castList.length ? ' (none)' : ''}<ChevronRight class="ml-auto size-3" />
       </button>
     {:else if kind === 'shot'}
-      <button class={itemCls} role="menuitem" disabled={!assetsNotAttached.length} onclick={() => (view = 'attach-asset')}>
-        <Paperclip class="size-3.5" />Attach asset<ChevronRight class="ml-auto size-3" />
+      <button class={itemCls} role="menuitem" disabled={!assetsNotAttached.length} title={!assetsNotAttached.length ? 'No unattached assets available' : undefined} onclick={() => (view = 'attach-asset')}>
+        <Paperclip class="size-3.5" />Attach asset{!assetsNotAttached.length ? ' (none)' : ''}<ChevronRight class="ml-auto size-3" />
       </button>
-      <button class={itemCls} role="menuitem" disabled={!shotAssetList.length} onclick={() => (view = 'detach-asset')}>
-        <Unlink class="size-3.5" />Detach asset<ChevronRight class="ml-auto size-3" />
+      <button class={itemCls} role="menuitem" disabled={!shotAssetList.length} title={!shotAssetList.length ? 'No assets attached to this shot' : undefined} onclick={() => (view = 'detach-asset')}>
+        <Unlink class="size-3.5" />Detach asset{!shotAssetList.length ? ' (none)' : ''}<ChevronRight class="ml-auto size-3" />
       </button>
     {:else if kind === 'character'}
-      <button class={itemCls} role="menuitem" disabled={!scenesNotCastingMe.length} onclick={() => (view = 'add-to-scene')}>
-        <Clapperboard class="size-3.5" />Add to scene<ChevronRight class="ml-auto size-3" />
+      <button class={itemCls} role="menuitem" disabled={!scenesNotCastingMe.length} title={!scenesNotCastingMe.length ? 'Already cast in all visible scenes' : undefined} onclick={() => (view = 'add-to-scene')}>
+        <Clapperboard class="size-3.5" />Add to scene{!scenesNotCastingMe.length ? ' (none)' : ''}<ChevronRight class="ml-auto size-3" />
       </button>
     {:else if kind === 'asset'}
-      <button class={itemCls} role="menuitem" disabled={!shotsForAsset.length} onclick={() => (view = 'attach-to-shot')}>
-        <Paperclip class="size-3.5" />Attach to shot<ChevronRight class="ml-auto size-3" />
+      <button class={itemCls} role="menuitem" disabled={!shotsForAsset.length} title={!shotsForAsset.length ? 'No unattached shots visible' : undefined} onclick={() => (view = 'attach-to-shot')}>
+        <Paperclip class="size-3.5" />Attach to shot{!shotsForAsset.length ? ' (none)' : ''}<ChevronRight class="ml-auto size-3" />
       </button>
     {/if}
 
     {#if kind !== 'render_job' && kind !== 'output' && kind !== 'final_video'}
       <div class="my-1 h-px bg-border"></div>
-      <button class="{itemCls} text-destructive hover:bg-destructive/10" role="menuitem" onclick={() => (view = 'confirm-delete')}>
+      <button class="{itemCls} text-destructive hover:bg-destructive/10" role="menuitem" onclick={() => { forceDetach = false; deleteError = ''; view = 'confirm-delete'; }}>
         <Trash2 class="size-3.5" />Delete {kind}…
       </button>
     {/if}
   {:else if view === 'confirm-delete'}
-    <div class="px-2 py-1.5 text-xs text-muted-foreground">{deleteWarning}</div>
+    <div class="px-2 py-1.5 text-xs text-muted-foreground">{deleteError || deleteWarning}</div>
     <div class="flex gap-1 p-1">
-      <button class="{itemCls} justify-center border border-border" onclick={() => (view = 'root')}>Cancel</button>
+      <button class="{itemCls} justify-center border border-border" onclick={() => { forceDetach = false; deleteError = ''; view = 'root'; }}>Cancel</button>
       <button
         class="{itemCls} justify-center bg-destructive text-destructive-foreground hover:bg-destructive/90"
         data-testid="confirm-delete"
         disabled={busy}
         onclick={confirmDelete}
       >
-        {busy ? 'Deleting…' : 'Delete'}
+        {busy ? 'Deleting…' : forceDetach ? 'Detach & delete' : 'Delete'}
       </button>
     </div>
   {:else}

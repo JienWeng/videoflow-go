@@ -73,8 +73,19 @@ func referenceScene(t *testing.T) (*Server, *models.Scene) {
 func TestSceneClipsAreMadeFromTheirConnectedPictures(t *testing.T) {
 	s, scene := referenceScene(t)
 	project := *scene.ProjectID
+	var defaultPlan productionPlan
+	if w := call(t, s, "GET", "/scenes/"+scene.ID+"/production", ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &defaultPlan) != nil {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if defaultPlan.VideoInput != inputFirstFrame {
+		t.Fatalf("new scene should default to photo-first (%s), got %s", inputFirstFrame, defaultPlan.VideoInput)
+	}
+	settings := defaultPlan.Settings
+	settings.VideoInput = inputReferences
+	scene, _ = s.database.GetScene(scene.ID)
+	putBody, _ := json.Marshal(map[string]any{"updated_at": scene.UpdatedAt, "settings": settings})
 	var plan productionPlan
-	if w := call(t, s, "GET", "/scenes/"+scene.ID+"/production", ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil {
+	if w := call(t, s, "PUT", "/scenes/"+scene.ID+"/production", string(putBody)); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if plan.VideoInput != inputReferences || len(plan.Pictures) != 3 || plan.Pictures[0].Name != "Chen Wei" || !plan.Pictures[0].Sheet || plan.Pictures[2].Kind != "place" {
@@ -115,39 +126,46 @@ func TestSceneClipsAreMadeFromTheirConnectedPictures(t *testing.T) {
 	}
 }
 
-// The owner can keep a scene on first-frame mode, and a scene whose clips were already
-// made from a first frame keeps them instead of paying for new ones.
+// New scenes default to photo-first, voice_first uses references, and existing completed
+// reference-mode or first-frame clips are preserved until explicitly switched.
 func TestFirstFrameModeStaysWhereItIsChosenOrAlreadyUsed(t *testing.T) {
 	s, scene := referenceScene(t)
 	project := *scene.ProjectID
 	ctx := t.Context()
+	frames, err := s.sceneProductionPlan(ctx, scene)
+	if err != nil || frames.VideoInput != inputFirstFrame || len(frames.Pictures) != 0 {
+		t.Fatalf("default photo-first: %v %s", err, frames.VideoInput)
+	}
+	// Choosing references switches to reference mode.
 	settings := sceneProduction(scene)
-	settings.VideoInput = inputFirstFrame
+	settings.VideoInput = inputReferences
 	var doc map[string]any
 	_ = json.Unmarshal(scene.SceneJSON, &doc)
 	doc["production"] = settings
 	scene.SceneJSON = voiceJSON(doc)
-	frames, err := s.sceneProductionPlan(ctx, scene)
-	if err != nil || frames.VideoInput != inputFirstFrame || len(frames.Pictures) != 0 {
-		t.Fatalf("chosen first frame: %v %s", err, frames.VideoInput)
+	refsPlan, err := s.sceneProductionPlan(ctx, scene)
+	if err != nil || refsPlan.VideoInput != inputReferences || len(refsPlan.Pictures) == 0 {
+		t.Fatalf("chosen references: %v %s", err, refsPlan.VideoInput)
 	}
-	// A clip made from a first frame before reference mode existed.
-	job := &models.RenderJob{ProjectID: &project, SceneID: &scene.ID, Provider: "argolink", Model: "seedance-2.0", Status: "succeeded", RequestJSON: voiceJSON(map[string]any{"render_unit": renderUnit{Key: frames.ID + ":0"}})}
-	if e := s.database.CreateRenderJob(job); e != nil {
+	// Completed reference-mode clip is preserved even when setting returns to automatic.
+	refJob := &models.RenderJob{ProjectID: &project, SceneID: &scene.ID, Provider: "argolink", Model: "seedance-2.0", Status: "succeeded", RequestJSON: voiceJSON(map[string]any{"render_unit": renderUnit{Key: refsPlan.ID + ":0"}})}
+	if e := s.database.CreateRenderJob(refJob); e != nil {
 		t.Fatal(e)
 	}
 	settings.VideoInput = ""
 	doc["production"] = settings
 	scene.SceneJSON = voiceJSON(doc)
-	kept, err := s.sceneProductionPlan(ctx, scene)
-	if err != nil || kept.VideoInput != inputFirstFrame || kept.ID != frames.ID || kept.Reused != 1 {
-		t.Fatalf("finished first-frame clip not kept: %v %s reused=%d", err, kept.VideoInput, kept.Reused)
+	keptRefs, err := s.sceneProductionPlan(ctx, scene)
+	if err != nil || keptRefs.VideoInput != inputReferences || keptRefs.ID != refsPlan.ID || keptRefs.Reused != 1 {
+		t.Fatalf("finished reference clip not preserved: %v %s reused=%d", err, keptRefs.VideoInput, keptRefs.Reused)
 	}
-	settings.VideoInput = inputReferences
-	doc["production"] = settings
-	scene.SceneJSON = voiceJSON(doc)
-	chosen, err := s.sceneProductionPlan(ctx, scene)
-	if err != nil || chosen.VideoInput != inputReferences || chosen.Reused != 0 {
-		t.Fatalf("asked-for references: %v %s", err, chosen.VideoInput)
+	// voice_first mode also resolves to references even without prior jobs.
+	_ = s.database.UpdateRenderJob(&models.RenderJob{ID: refJob.ID, ProjectID: refJob.ProjectID, SceneID: refJob.SceneID, Provider: refJob.Provider, Model: refJob.Model, Status: "failed", RequestJSON: refJob.RequestJSON})
+	if e := s.setSoundMode(project, soundVoiceFirst, "user"); e != nil {
+		t.Fatal(e)
+	}
+	vfPlan, err := s.sceneProductionPlan(ctx, scene)
+	if err != nil || vfPlan.VideoInput != inputReferences {
+		t.Fatalf("voice_first should use references: %v %s", err, vfPlan.VideoInput)
 	}
 }

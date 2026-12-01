@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { errorMessage } from '$lib/errors';
   import EditingWorkspace from '$lib/studio/EditingWorkspace.svelte';
-  import { clampWindow, readWindowLayout, clampWindowHeight, windowHeightLimits } from '$lib/shell/assistant-window.mjs';
+  import { clampWindow, readWindowLayout, clampWindowHeight, windowHeightLimits } from '$lib/shell/assistant-window';
+  import { startPointerDrag } from '$lib/shell/pointer-drag';
   import GripHorizontal from '@lucide/svelte/icons/grip-horizontal';
   import PanelRight from '@lucide/svelte/icons/panel-right';
   import PanelsTopLeft from '@lucide/svelte/icons/panels-top-left';
@@ -23,12 +23,15 @@
   import X from '@lucide/svelte/icons/x';
   import MessageSquare from '@lucide/svelte/icons/message-square';
   import Minimize2 from '@lucide/svelte/icons/minimize-2';
+  import Eye from '@lucide/svelte/icons/eye';
+  import EyeOff from '@lucide/svelte/icons/eye-off';
+  import Expand from '@lucide/svelte/icons/expand';
+  import Shrink from '@lucide/svelte/icons/shrink';
   import Bot from '@lucide/svelte/icons/bot';
   import Plus from '@lucide/svelte/icons/plus';
   import { Button } from '$lib/components/ui/button';
   import { palette } from '$lib/shell/palette.svelte';
-  import type { ApiGraph } from '$lib/canvas/transform';
-  import { get } from '$lib/api';
+  import type { Project } from '$lib/api-types';
   import { subscribeJobs } from '$lib/sse';
   let canvas: EntityCanvas | undefined = $state(),
     details: NodePanel | undefined = $state(),
@@ -51,6 +54,8 @@
   let panelWidth = $state(420),
     panelExpanded = $state(false),
     restoreWidth = 420;
+  let chatFocus = $state(false);
+  let hideChatExtras = $state(false);
   let windowMode = $state<'docked' | 'floating'>('docked');
   let windowPosition = $state<{ x: number; y: number } | null>(null);
   let studioSize = $state({ width: 1024, height: 735 });
@@ -63,6 +68,24 @@
     clampWindow(windowPosition ?? { x: Infinity, y: Infinity }, studioSize, panelWidth, floatingHeight)
   );
   const heightLimits = $derived(windowHeightLimits(studioSize.height, floatingPosition.y));
+  function saveChatPrefs() {
+    try {
+      localStorage.setItem('videoflow.assistant.focus', chatFocus ? '1' : '0');
+      localStorage.setItem('videoflow.chat.clean', hideChatExtras ? '1' : '0');
+    } catch {}
+  }
+  function toggleChatFocus() {
+    chatFocus = !chatFocus;
+    if (chatFocus) {
+      assistantOpen = true;
+      tab = 'chat';
+    }
+    saveChatPrefs();
+  }
+  function toggleCleanChat() {
+    hideChatExtras = !hideChatExtras;
+    saveChatPrefs();
+  }
   function saveWindowLayout() {
     try {
       localStorage.setItem(
@@ -98,22 +121,11 @@
     if (event.button !== 0 || window.innerWidth < 768) return;
     event.preventDefault();
     undockAtCurrentPosition();
-    const target = event.currentTarget as HTMLElement;
-    target.setPointerCapture(event.pointerId);
     const start = { clientX: event.clientX, clientY: event.clientY, ...floatingPosition };
-    const move = (next: PointerEvent) =>
-      moveWindow(start.x + next.clientX - start.clientX, start.y + next.clientY - start.clientY);
-    const end = () => {
-      target.removeEventListener('pointermove', move);
-      target.removeEventListener('pointerup', end);
-      target.removeEventListener('pointercancel', end);
-      target.removeEventListener('lostpointercapture', end);
-      saveWindowLayout();
-    };
-    target.addEventListener('pointermove', move);
-    target.addEventListener('pointerup', end);
-    target.addEventListener('pointercancel', end);
-    target.addEventListener('lostpointercapture', end);
+    startPointerDrag(event, {
+      onMove: next => moveWindow(start.x + next.clientX - start.clientX, start.y + next.clientY - start.clientY),
+      onEnd: saveWindowLayout
+    });
   }
   function draggableTitlebar(node: HTMLElement) {
     const down = (event: PointerEvent) => {
@@ -155,6 +167,8 @@
         if (saved.width) panelWidth = saved.width;
         if (saved.height) preferredHeight = saved.height;
       }
+      chatFocus = localStorage.getItem('videoflow.assistant.focus') === '1';
+      hideChatExtras = localStorage.getItem('videoflow.chat.clean') === '1';
     } catch {
       /* Use the docked default. */
     }
@@ -192,22 +206,12 @@
   function dragHeight(event: PointerEvent) {
     if (event.button !== 0 || window.innerWidth < 768 || windowMode !== 'floating') return;
     event.preventDefault();
-    const target = event.currentTarget as HTMLElement;
-    target.setPointerCapture(event.pointerId);
     const start = event.clientY,
       height = floatingHeight;
-    const move = (next: PointerEvent) => resizeHeight(height + next.clientY - start);
-    const end = () => {
-      target.removeEventListener('pointermove', move);
-      target.removeEventListener('pointerup', end);
-      target.removeEventListener('pointercancel', end);
-      target.removeEventListener('lostpointercapture', end);
-      saveWindowLayout();
-    };
-    target.addEventListener('pointermove', move);
-    target.addEventListener('pointerup', end);
-    target.addEventListener('pointercancel', end);
-    target.addEventListener('lostpointercapture', end);
+    startPointerDrag(event, {
+      onMove: next => resizeHeight(height + next.clientY - start),
+      onEnd: saveWindowLayout
+    });
   }
   function togglePanelSize() {
     if (panelExpanded) {
@@ -219,22 +223,12 @@
     panelExpanded = true;
   }
   function dragPanel(e: PointerEvent) {
-    const target = e.currentTarget as HTMLElement;
-    target.setPointerCapture(e.pointerId);
     const start = e.clientX,
       width = panelWidth;
-    const move = (event: PointerEvent) => resizePanel(width + start - event.clientX);
-    const end = () => {
-      target.removeEventListener('pointermove', move);
-      target.removeEventListener('pointerup', end);
-      target.removeEventListener('pointercancel', end);
-      target.removeEventListener('lostpointercapture', end);
-      saveWindowLayout();
-    };
-    target.addEventListener('pointermove', move);
-    target.addEventListener('pointerup', end);
-    target.addEventListener('pointercancel', end);
-    target.addEventListener('lostpointercapture', end);
+    startPointerDrag(e, {
+      onMove: event => resizePanel(width + start - event.clientX),
+      onEnd: saveWindowLayout
+    });
   }
   let selected = $state<Node | null>(null);
   let overview: ProjectOverview | undefined = $state();
@@ -267,18 +261,6 @@
       ? { id: selected.id, kind: String(selected.data?.kind ?? ''), label: String(selected.data?.label ?? '') }
       : null
   );
-  async function probe() {
-    try {
-      const g = await get<ApiGraph>('/graph');
-      nodeCount = g.nodes?.length ?? 0;
-      error = '';
-    } catch (e) {
-      error = errorMessage(e);
-    }
-  }
-  $effect(() => {
-    if (workspace === 'studio' && nodeCount === -1) void probe();
-  });
   async function refreshStudio() {
     if (details?.hasUnsavedChanges()) {
       canvasRefreshPaused = true;
@@ -286,7 +268,6 @@
     }
     canvasRefreshPaused = false;
     await canvas?.refresh();
-    await probe();
   }
   async function refresh() {
     if (workspace === 'overview') await overview?.refresh();
@@ -320,6 +301,7 @@
     storyCreation.show();
   }
   async function editScene(id: string) {
+    chatFocus = false;
     setWorkspace('story');
     await tick();
     await story?.openScene(id);
@@ -328,6 +310,7 @@
     return next?.id === selected?.id || details?.canLeave() !== false;
   }
   async function guideNode(id: string) {
+    chatFocus = false;
     await focusNode(id);
     tab = 'chat';
     assistantOpen = true;
@@ -338,6 +321,7 @@
     selected = next;
     if (!next) tab = 'chat';
     if (next && changed) {
+      chatFocus = false;
       setWorkspace('studio');
       tab = 'details';
       mobileView = 'workbench';
@@ -383,11 +367,11 @@
         aria-current={workspace==='edit'?'page':undefined}>Edit video</a>
     </nav>
     <div class="ml-auto flex items-center gap-1">
-      {#if workspace!=='studio'||!assistantOpen}<Button
+      {#if (workspace!=='studio'&&workspace!=='story')||!assistantOpen}<Button
         variant="ghost"
         class="max-sm:size-10 max-sm:px-0"
         aria-label="Assistant"
-        onclick={()=>{setWorkspace('studio');tab='chat';openAssistant()}}><Bot
+        onclick={()=>{if(workspace!=='studio'&&workspace!=='story')setWorkspace('studio');tab='chat';openAssistant()}}><Bot
           class="size-4 sm:hidden" /><span class="max-sm:sr-only">Assistant</span></Button>{/if}
       <Button
         data-tour="create-story"
@@ -404,11 +388,15 @@
   </header>
   {#if workspace==='studio'&&canvasRefreshPaused}<div
     role="status"
-    class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2 text-xs text-muted-foreground"><p>Your editing draft is kept. Save or discard it before refreshing the canvas.</p><Button
+    class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2 text-xs text-muted-foreground"><p>Your editing draft is kept. Save or discard it before refreshing the canvas.</p><div
+      class="flex flex-wrap items-center gap-2">{#if details?.hasUnsavedChanges()}<Button
+        variant="outline"
+        size="sm"
+        onclick={() => { tab = 'details'; assistantOpen = true; mobileView = 'workbench'; }}>Open draft</Button>{/if}<Button
       variant="ghost"
       size="sm"
       disabled={details?.hasUnsavedChanges()}
-      onclick={refreshStudio}>Refresh canvas</Button></div>{/if}
+      onclick={refreshStudio}>Refresh canvas</Button></div></div>{/if}
   {#if workspace==='edit'}<section class="min-h-0 flex-1 overflow-auto" aria-label="Video editing workspace"><EditingWorkspace/></section>{/if}
   {#if overviewMounted}<section
     aria-label="Project overview"
@@ -416,15 +404,12 @@
     bind:this={overview}
     active={workspace==='overview'}
     onopenStudio={()=>setWorkspace('studio')} /></section>{/if}
-  {#if storyMounted}<section
-    aria-label="Story workspace"
-    class="min-h-0 flex-1 {workspace==='story'?'':'hidden'}"><StoryWorkspace embedded bind:this={story}/></section>{/if}
-  {#if studioMounted}
-  <div class="shrink-0 border-b border-border {workspace==='studio'?'flex md:hidden':'hidden'}" aria-label="Studio view">
+  {#if studioMounted || storyMounted}
+  <div class="shrink-0 border-b border-border {workspace==='studio'||workspace==='story'?'flex md:hidden':'hidden'}" aria-label="Studio view">
     <button
       class="min-h-11 flex-1 text-sm {mobileView==='canvas'?'bg-accent font-semibold':''}"
       aria-pressed={mobileView==='canvas'}
-      onclick={()=>mobileView='canvas'}>Canvas</button>
+      onclick={()=>mobileView='canvas'}>{workspace==='story'?'Story':'Canvas'}</button>
     <button
       class="min-h-11 flex-1 text-sm {mobileView==='workbench'?'bg-accent font-semibold':''}"
       aria-pressed={mobileView==='workbench'}
@@ -438,15 +423,18 @@
     style:--window-height={floatingHeight+'px'}
     class:assistant-docked={windowMode==='docked'}
     class:assistant-floating={windowMode==='floating'}
+    class:assistant-focus={chatFocus}
     class:assistant-visible={assistantOpen}
-    class="studio-area relative min-h-0 flex-1 {workspace==='studio'?'flex':'hidden'}"
+    class="studio-area relative min-h-0 flex-1 {workspace==='studio'||workspace==='story'?'flex':'hidden'}"
     aria-label="Studio editing workspace">
-    <section aria-label="Story canvas" class="canvas-pane relative min-w-0 flex-1 {mobileView==='canvas'?'block':'hidden'} md:block">
+    <section aria-label="Story canvas" class="canvas-pane relative min-w-0 flex-1 {workspace==='studio'?(mobileView==='canvas'?'block':'hidden md:block'):'hidden'} {chatFocus?'md:opacity-0 md:pointer-events-none':''}">
+      {#if studioMounted}
       <EntityCanvas
         bind:this={canvas}
-        externalPanel
-        oninspect={()=>{tab='details';mobileView='workbench';assistantOpen=true;}}
+        oninspect={()=>{chatFocus=false;tab='details';mobileView='workbench';assistantOpen=true;}}
         onopenscene={editScene}
+        onloaded={(count: number)=>{nodeCount=count;error='';}}
+        onerror={(msg: string)=>{error=msg;}}
         beforeselect={beforeSelect}
         onselect={select} />
       {#if error}<div
@@ -461,7 +449,13 @@
           variant="outline"
           class="mt-5 md:hidden"
           onclick={()=>{tab='chat';openAssistant();}}>Open assistant</Button>{/if}</div></div>{/if}
+      {/if}
     </section>
+    {#if storyMounted}
+      <section
+        aria-label="Story workspace"
+        class="story-pane canvas-pane min-h-0 min-w-0 flex-1 bg-background {workspace==='story'?(mobileView==='canvas'?'block':'hidden md:block'):'hidden'} {chatFocus?'md:opacity-0 md:pointer-events-none':''}"><StoryWorkspace embedded bind:this={story}/></section>
+    {/if}
     <!-- A focusable WAI-ARIA window splitter is an interactive separator. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
@@ -473,7 +467,7 @@
       aria-valuemin={minPanelWidth}
       aria-valuemax={maxPanelWidth}
       aria-valuenow={panelWidth}
-      class="assistant-resizer hidden w-2 cursor-col-resize touch-none items-center justify-center rounded-lg hover:bg-accent focus-visible:bg-accent focus-visible:outline-2 focus-visible:outline-ring {assistantOpen?'md:flex':''}"
+      class="assistant-resizer hidden w-2 cursor-col-resize touch-none items-center justify-center rounded-lg hover:bg-accent focus-visible:bg-accent focus-visible:outline-2 focus-visible:outline-ring {assistantOpen&&!chatFocus?'md:flex':''}"
       onpointerdown={dragPanel}
       onkeydown={e => {
         if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
@@ -493,14 +487,14 @@
       aria-label="Contextual workbench"
       style:--panel-width={panelWidth+'px'}
       class="assistant-panel min-h-0 w-full shrink-0 flex-col overflow-hidden bg-card {assistantOpen?(mobileView==='workbench'?'flex':'hidden md:flex'):'hidden'}">
-      <div use:draggableTitlebar data-assistant-titlebar class="window-titlebar flex shrink-0 items-start gap-1 px-3 pt-3 pb-2">
+      <div use:draggableTitlebar data-assistant-titlebar class="window-titlebar flex shrink-0 items-start gap-1 px-3 pt-2.5 pb-1.5">
         <h2 class="sr-only">Story assistant</h2>
         <Button
           bind:ref={moveHandle}
           type="button"
           variant="ghost"
           size="icon"
-          class="hidden size-9 shrink-0 cursor-grab touch-none active:cursor-grabbing md:inline-flex"
+          class="hidden size-9 shrink-0 cursor-grab touch-none active:cursor-grabbing {!chatFocus?'md:inline-flex':''}"
           aria-label="Move assistant window"
           aria-describedby="assistant-move-help"
           title="Drag to float and move; arrow keys also move the window"
@@ -510,16 +504,32 @@
             class="sr-only">Drag to float and move, or use arrow keys. Hold Shift for larger moves. Home and End move to workspace corners.</span>
         <div class="min-w-0 flex-1"><SessionSelector compact minimal /></div>
         <Button
-          variant="ghost"
+          variant={hideChatExtras?'secondary':'ghost'}
+          size="icon"
+          class="size-9 shrink-0"
+          aria-pressed={hideChatExtras}
+          aria-label={hideChatExtras?'Show chat helpers':'Clean chat: hide helpers & collapse older cards'}
+          title={hideChatExtras?'Show helper chips & project notes':'Clean chat: hide helper chips & collapse old cards'}
+          onclick={toggleCleanChat}>{#if hideChatExtras}<Eye class="size-4" />{:else}<EyeOff class="size-4" />{/if}</Button>
+        <Button
+          variant={chatFocus?'secondary':'ghost'}
           size="icon"
           class="hidden size-9 shrink-0 md:inline-flex"
+          aria-pressed={chatFocus}
+          aria-label={chatFocus?'Exit full-width chat':'Expand chat to full workspace'}
+          title={chatFocus?'Exit full-width chat (Esc)':'Full-width focus chat'}
+          onclick={toggleChatFocus}>{#if chatFocus}<Shrink class="size-4" />{:else}<Expand class="size-4" />{/if}</Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          class="hidden size-9 shrink-0 {!chatFocus?'md:inline-flex':''}"
           aria-label={windowMode==='docked'?'Float assistant':'Dock assistant to right'}
           title={windowMode==='docked'?'Float assistant window':'Dock assistant to the right side'}
           onclick={toggleWindowMode}>{#if windowMode==='floating'}<PanelRight class="size-4" />{:else}<PanelsTopLeft class="size-4" />{/if}</Button>
         <Button
           variant="ghost"
           size="icon"
-          class="hidden size-9 shrink-0 md:inline-flex"
+          class="hidden size-9 shrink-0 {!chatFocus?'md:inline-flex':''}"
           aria-label={panelExpanded?'Restore assistant size':'Expand assistant'}
           onclick={togglePanelSize}>{#if panelExpanded}<Minimize2 class="size-4" />{:else}<Maximize2 class="size-4" />{/if}</Button>
         <Button
@@ -538,11 +548,12 @@
           aria-controls={'panel-'+value}
           tabindex={tab===value?0:-1}
           class="min-h-11 flex-1 border-b-2 text-sm {tab===value?'border-primary font-semibold':'border-transparent text-muted-foreground'}"
-          onclick={()=>tab=value}
+          onclick={()=>{tab=value;if(value==='details')chatFocus=false;}}
           onkeydown={e => {
             if (selected && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
               e.preventDefault();
               tab = e.key === 'Home' ? 'details' : e.key === 'End' ? 'chat' : value === 'chat' ? 'details' : 'chat';
+              if (tab === 'details') chatFocus = false;
               document.getElementById('wb-' + tab)?.focus();
             }
           }}>{value==='details'?'Details':'Chat'}</button>{/each}
@@ -571,16 +582,17 @@
         aria-labelledby={selected?'wb-chat':undefined}
         class="flex min-h-0 flex-1 flex-col {tab==='chat'?'':'hidden'}">
         <div class="min-h-0 flex-1"><ChatPanel
-          embedded
           bind:this={chat}
           selected={context}
+          hideExtras={hideChatExtras}
+          wide={chatFocus}
           onclear={clear}
           onfocus={focusNode}
           onguide={guideNode}
           onmutate={refresh} /></div>
       </div>
     </aside>
-    {#if windowMode==='floating'&&assistantOpen}<!-- Focusable ARIA window splitter, with required value and keyboard controls. -->
+    {#if windowMode==='floating'&&assistantOpen&&!chatFocus}<!-- Focusable ARIA window splitter, with required value and keyboard controls. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
       role="separator"
@@ -613,6 +625,7 @@
   </div>
   {/if}
 </div>
+<svelte:window onkeydown={e => { if (e.key === 'Escape' && chatFocus && !document.querySelector('[role="dialog"], [role="menu"]')) { chatFocus = false; saveChatPrefs(); } }} />
 {#if workspace==='studio'}<Onboarding onpalette={()=>palette.open=true} />{/if}
 
 <style>
@@ -628,7 +641,7 @@
       background-image: radial-gradient(var(--border) 0.7px, transparent 0.7px);
       background-size: 20px 20px;
     }
-    .assistant-visible.assistant-docked .canvas-pane {
+    .assistant-visible.assistant-docked:not(.assistant-focus) .canvas-pane {
       margin-right: calc(var(--panel-width) + 32px);
     }
     .assistant-panel {
@@ -650,6 +663,15 @@
       bottom: auto;
       height: var(--window-height);
       max-width: calc(100% - 24px);
+    }
+    .assistant-visible.assistant-focus .assistant-panel {
+      left: 16px;
+      right: 16px;
+      top: 12px;
+      bottom: 16px;
+      width: auto;
+      height: auto;
+      max-width: none;
     }
     .assistant-height-resizer {
       position: absolute;

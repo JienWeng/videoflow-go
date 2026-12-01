@@ -392,21 +392,12 @@ var speechRepairRender = (*Server).startSceneRender
 // startSceneRender makes a scene's video at a confirmed price, as the render button
 // does, and returns the started jobs.
 func (s *Server) startSceneRender(ctx context.Context, sceneID string, quote speechRepairQuote) ([]string, error) {
-	code, raw := s.internalCall(ctx, "POST", "/scenes/"+sceneID+"/render", map[string]any{"prepare_storyboard": true, "use_scene_cast": true, "confirmed_plan_id": quote.PlanID, "confirmed_calls": quote.Calls, "confirmed_seconds": quote.Seconds, "confirmed_storyboard_calls": quote.Storyboards})
-	if code >= 300 {
-		return nil, fmt.Errorf("%s", strings.TrimSpace(string(raw)))
-	}
-	var started struct {
-		JobID  string   `json:"job_id"`
-		JobIDs []string `json:"job_ids"`
-	}
-	if err := json.Unmarshal(raw, &started); err != nil {
-		return nil, fmt.Errorf("couldn't read the started video jobs: %w", err)
-	}
-	if len(started.JobIDs) == 0 && started.JobID != "" {
-		started.JobIDs = []string{started.JobID}
-	}
-	return started.JobIDs, nil
+	return s.startRenderScene(ctx, sceneID, renderSceneOptions{
+		ConfirmedPlanID:          quote.PlanID,
+		ConfirmedCalls:           &quote.Calls,
+		ConfirmedSeconds:         &quote.Seconds,
+		ConfirmedStoryboardCalls: &quote.Storyboards,
+	})
 }
 
 // handleSpeechRepair is POST /outputs/{id}/speech-repair: the proposal, not saved.

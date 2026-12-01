@@ -188,3 +188,32 @@ func TestPlannerIsToldToOfferTheSwitch(t *testing.T) {
 		}
 	}
 }
+
+func TestChatSwitchAcrossFamiliesToSeedance20(t *testing.T) {
+	answer := ""
+	s := routerServer(t, nil)
+	plannerSays(s, &answer)
+	s.database.SetAppSetting("video_routing", `"manual"`)
+	s.database.SetAppSetting("default_video_provider", `"gemini"`)
+	s.database.SetAppSetting("video_model", `"gemini-omni-1.2-flash"`)
+	s.database.SetAppSetting("video_family", `"gemini-omni-flash"`)
+	argo := "https://argolink.io/v1"
+	_ = s.database.SetProviderSecret("gem", "k", nil)
+	_ = s.database.SetProviderSecret("gemini", "gem-key", nil)
+	_ = s.database.SetProviderSecret("argolink", "argo-key", &argo)
+
+	action, _, choice := askSwitch(t, s, &answer, "seedance-2.0")
+	if action != "switch_video_service" || choice == nil || choice.Provider != "argolink" || choice.Model != "seedance-2.0" {
+		t.Fatalf("cross-family switch: action=%s choice=%+v", action, choice)
+	}
+	body, _ := json.Marshal(map[string]string{"mode": choice.Mode, "model": choice.Model, "provider": choice.Provider})
+	if w := call(t, s, "PUT", "/video-services/routing", string(body)); w.Code != 200 {
+		t.Fatalf("PUT /video-services/routing: %d %s", w.Code, w.Body.String())
+	}
+	if p, m := s.routes().MediaSelection("video"); p != "argolink" || m != "seedance-2.0" {
+		t.Fatalf("active video selection = %s %s, want argolink seedance-2.0", p, m)
+	}
+	if w := call(t, s, "GET", "/video-services", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"seedance-2.0"`) {
+		t.Fatalf("GET /video-services: %d %s", w.Code, w.Body.String())
+	}
+}

@@ -1,8 +1,8 @@
 package db
 
-// baseSchema is the original set of tables, created on every start if missing, in this
-// order. Later changes are numbered steps in migrations.go.
-var baseSchema = []string{projectTables, storyTables, renderTables, workspaceTables}
+// baseSchema lists the tables and indexes ensured at startup. Versioned schema
+// changes after initial creation live in migrations.go.
+var baseSchema = []string{projectTables, storyTables, renderTables, workspaceTables, workflowTables}
 
 // projectTables holds the project that owns everything else.
 const projectTables = `
@@ -94,7 +94,7 @@ const storyTables = `
 	);
 	`
 
-// renderTables hold video jobs and the clips they produce.
+// renderTables hold video jobs, retries, cleared-attempt markers, and rendered clips.
 const renderTables = `
 	CREATE TABLE IF NOT EXISTS render_jobs (
 		id TEXT PRIMARY KEY,
@@ -103,6 +103,7 @@ const renderTables = `
 		shot_id TEXT,
 		provider TEXT NOT NULL,
 		model TEXT NOT NULL,
+		provider_endpoint TEXT NOT NULL DEFAULT '',
 		provider_job_id TEXT,
 		status TEXT NOT NULL DEFAULT 'pending',
 		stage TEXT,
@@ -129,6 +130,15 @@ const renderTables = `
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		FOREIGN KEY(render_job_id) REFERENCES render_jobs(id) ON DELETE CASCADE
+	);
+
+	CREATE TABLE IF NOT EXISTS cleared_renders (
+		job_id TEXT PRIMARY KEY
+	);
+
+	CREATE TABLE IF NOT EXISTS render_retries (
+		original_job_id TEXT PRIMARY KEY,
+		child_job_id TEXT NOT NULL
 	);
 	`
 
@@ -191,5 +201,92 @@ const workspaceTables = `
 		entity_id TEXT NOT NULL,
 		snapshot_json TEXT NOT NULL,
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	);
+	`
+
+// workflowTables hold director sessions, voice profiles/samples, cost ledger, and replay guards.
+const workflowTables = `
+	CREATE TABLE IF NOT EXISTS director_sessions (
+		id TEXT PRIMARY KEY,
+		project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		engine TEXT NOT NULL,
+		native_id TEXT NOT NULL DEFAULT '',
+		title TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'ready',
+		selected INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT NOT NULL,
+		model TEXT NOT NULL DEFAULT '',
+		effort TEXT NOT NULL DEFAULT ''
+	);
+	CREATE UNIQUE INDEX IF NOT EXISTS director_selected ON director_sessions(project_id) WHERE selected=1;
+
+	CREATE TABLE IF NOT EXISTS director_turns (
+		id TEXT PRIMARY KEY,
+		session_id TEXT NOT NULL REFERENCES director_sessions(id) ON DELETE CASCADE,
+		request_id TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		status TEXT NOT NULL,
+		request_json TEXT NOT NULL,
+		result_json TEXT NOT NULL DEFAULT 'null',
+		error TEXT NOT NULL DEFAULT '',
+		created_at TEXT NOT NULL,
+		UNIQUE(session_id, request_id)
+	);
+
+	CREATE TABLE IF NOT EXISTS director_contexts (
+		session_id TEXT PRIMARY KEY REFERENCES director_sessions(id) ON DELETE CASCADE,
+		selection TEXT NOT NULL
+	);
+
+	CREATE TABLE IF NOT EXISTS director_proposals (
+		id TEXT PRIMARY KEY,
+		session_id TEXT NOT NULL REFERENCES director_sessions(id) ON DELETE CASCADE,
+		project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		revision TEXT NOT NULL,
+		selection TEXT NOT NULL
+	);
+
+	CREATE TABLE IF NOT EXISTS voice_documents (
+		project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		kind TEXT NOT NULL,
+		id TEXT NOT NULL,
+		revision INTEGER NOT NULL,
+		data TEXT NOT NULL,
+		PRIMARY KEY(project_id, kind, id)
+	);
+
+	CREATE TABLE IF NOT EXISTS cost_entries (
+		ref TEXT PRIMARY KEY,
+		project_id TEXT NOT NULL,
+		script_id TEXT NOT NULL DEFAULT '',
+		scene_id TEXT NOT NULL DEFAULT '',
+		category TEXT NOT NULL,
+		provider TEXT NOT NULL,
+		model TEXT NOT NULL DEFAULT '',
+		label TEXT NOT NULL DEFAULT '',
+		quantity REAL NOT NULL DEFAULT 0,
+		unit TEXT NOT NULL DEFAULT '',
+		amount REAL NOT NULL DEFAULT 0,
+		basis TEXT NOT NULL,
+		created_at TEXT NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS cost_entries_project ON cost_entries(project_id, created_at);
+
+	CREATE TABLE IF NOT EXISTS generation_requests (
+		request_key TEXT PRIMARY KEY,
+		fingerprint TEXT NOT NULL,
+		status INTEGER NOT NULL DEFAULT 0,
+		body BLOB NOT NULL DEFAULT '',
+		method TEXT NOT NULL DEFAULT '',
+		path TEXT NOT NULL DEFAULT '',
+		project_id TEXT NOT NULL DEFAULT '',
+		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+	);
+	CREATE INDEX IF NOT EXISTS generation_request_fingerprint ON generation_requests(fingerprint);
+
+	CREATE TABLE IF NOT EXISTS generation_recovery_audit (
+		request_key TEXT NOT NULL,
+		reason TEXT NOT NULL,
+		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 	);
 	`

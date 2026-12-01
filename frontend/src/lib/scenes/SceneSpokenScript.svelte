@@ -10,7 +10,7 @@
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
   import ScriptFitReview from './ScriptFitReview.svelte';
-  import { budgetText, fitBar, moveLine, sceneSpokenLines, secondsText, speakerLabel, type SpokenLine } from './spoken.mjs';
+  import { budgetText, fitBar, moveLine, sceneSpokenLines, secondsText, speakerLabel, type SpokenLine } from './spoken';
 
   // What the scene's characters and narrator say, as the story saved it. The panel loads
   // the scene itself so the story workspace and the canvas panel show the same lines.
@@ -18,13 +18,15 @@
     sceneId,
     version = '',
     characters: given = undefined,
-    onchanged = undefined
+    onchanged = undefined,
+    ondirty = undefined
   }: {
     sceneId: string;
     /** The scene's updated_at as the parent knows it; a change reloads unedited lines. */
     version?: string;
     characters?: Character[];
     onchanged?: () => void | Promise<void>;
+    ondirty?: (dirty: boolean) => void;
   } = $props();
 
   let loadedCharacters = $state<Character[]>([]);
@@ -37,6 +39,10 @@
   let saving = $state(false);
   let error = $state('');
   const dirty = $derived(JSON.stringify(lines) !== baseline);
+  $effect(() => {
+    const d = dirty;
+    untrack(() => ondirty?.(d));
+  });
   protectDraft(() => dirty && !saving, 'The spoken script has unsaved changes. Discard them and leave?');
 
   // A speaker is offered when they are in the scene's cast, or already speak a line.

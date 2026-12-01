@@ -1,21 +1,21 @@
 <script lang="ts">
   import { errorMessage } from '$lib/errors';
-  let { embedded = false, oncounts }: { embedded?: boolean; oncounts?: (characters: number, media: number) => void } =
+  let { embedded = false, oncounts }: { embedded?: boolean; oncounts?: (counts: { characters?: number; media?: number; locations?: number }) => void } =
     $props();
   import LibraryPreview from './LibraryPreview.svelte';
-  import { characterMatches } from './catalog.mjs';
+  import { characterMatches } from './catalog';
   import { protectDraft } from '$lib/protect-draft';
   import { goto } from '$app/navigation';
   import { onDestroy, onMount } from 'svelte';
   import { runBackgroundOp } from '$lib/ops';
-  import { get, post, del, isImage } from '$lib/api';
+  import { get, post, del, upload, isImage } from '$lib/api';
   import { Button } from '$lib/components/ui/button';
   import { Card, CardContent } from '$lib/components/ui/card';
   import { Skeleton } from '$lib/components/ui/skeleton';
   import { Textarea } from '$lib/components/ui/textarea';
   import * as Dialog from '$lib/components/ui/dialog';
   import { toast } from 'svelte-sonner';
-  import { Images, LoaderCircle, Sparkles, Trash2, X } from '@lucide/svelte';
+  import { Images, LoaderCircle, Mic, Sparkles, Trash2, Upload, X } from '@lucide/svelte';
   import type { Asset, Character, CharacterSheetPlan } from '$lib/api-types';
 
   let search = $state(''),
@@ -24,6 +24,7 @@
 
   let characters: Character[] = $state([]);
   let assets: Record<string, Asset> = $state({});
+  let voiceProviders: Record<string, string> = $state({});
   let error = $state('');
   let busy = $state('');
   let loaded = $state(false);
@@ -153,15 +154,40 @@
   async function refresh() {
     const sequence = ++loadSequence;
     try {
-      const [nextCharacters, all] = await Promise.all([get<Character[]>('/characters'), get<Asset[]>('/assets')]);
+      const [nextCharacters, all, voiceState] = await Promise.all([
+        get<Character[]>('/characters'),
+        get<Asset[]>('/assets'),
+        get<{ profiles?: { character_id: string; provider: string; voice_id: string }[] }>('/voice/state').catch(() => null)
+      ]);
       if (sequence !== loadSequence) return;
       characters = nextCharacters;
       assets = Object.fromEntries(all.map(a => [a.id, a]));
-      oncounts?.(characters.length, all.length);
+      if (voiceState?.profiles) {
+        const vp: Record<string, string> = {};
+        for (const p of voiceState.profiles) {
+          if (p.character_id && p.voice_id) vp[p.character_id] = p.provider;
+        }
+        voiceProviders = vp;
+      }
+      const locations = all.filter(a => a.type === 'location' || a.type === 'background').length;
+      oncounts?.({ characters: characters.length, media: all.length, locations });
       void loadSheetPlan();
     } catch (e) {
       if (sequence === loadSequence) throw e;
     }
+  }
+  async function uploadCharacterPhoto(characterId: string, e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || busy) return;
+    await run(`upload-${characterId}`, async () => {
+      const form = new FormData();
+      form.append('file', file);
+      form.append('character_id', characterId);
+      await upload('/assets/upload', form);
+      toast.success('Reference photo updated.');
+    });
   }
   onMount(() =>
     refresh()
@@ -332,6 +358,7 @@
   <div class="grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
     {#each filteredCharacters as c (c.id)}
       {@const refs=(c.reference_asset_ids_json??[]).map(id=>assets[id]).filter(a=>a&&isImage(a.file_path))}
+      {@const voiceProv = voiceProviders[c.id]}
       <Card class="self-start py-0">
         <CardContent class="p-0">
           <a
@@ -339,19 +366,32 @@
             class="block focus-visible:outline-2 focus-visible:outline-ring"
             aria-label={'Open '+c.name}><LibraryPreview
             portrait
-            asset={refs[0]??null}
+            asset={refs[refs.length - 1]??null}
             class="aspect-[4/3]"/></a>
           <div class="p-4">
-            <h3 class="truncate text-base font-semibold"><a href={`/characters/${encodeURIComponent(c.id)}`} class="hover:underline">{c.name}</a></h3>
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="truncate text-base font-semibold"><a href={`/characters/${encodeURIComponent(c.id)}`} class="hover:underline">{c.name}</a></h3>
+              <a
+                href={`/voices?character_id=${encodeURIComponent(c.id)}`}
+                class="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] hover:bg-accent {voiceProv ? 'text-foreground' : 'text-muted-foreground'}"
+                title={voiceProv ? `Saved voice: ${voiceProv}` : 'Assign saved voice'}
+              >
+                <Mic class="size-3" />{voiceProv || 'Set voice'}
+              </a>
+            </div>
             <p class="mt-1 line-clamp-2 min-h-8 text-xs leading-relaxed text-muted-foreground">{c.description||c.appearance||'Add a description to define this character.'}</p>
             <p class="mt-3 text-xs text-muted-foreground">{refs.length?`${refs.length} reference ${refs.length===1?'image':'images'}`:'Needs reference images'}</p>
-            <div class="mt-4 flex items-center justify-between gap-2"><Button
+            <div class="mt-3 flex flex-wrap items-center gap-2"><Button
               variant="outline"
               size="sm"
-              href={`/characters/${encodeURIComponent(c.id)}`}>Details</Button><Button
+              href={`/characters/${encodeURIComponent(c.id)}`}>Details</Button><label
+              class="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border border-input bg-background px-2.5 text-xs font-medium hover:bg-accent {busy ? 'pointer-events-none opacity-50' : ''}">
+              <Upload class="size-3" />{busy === `upload-${c.id}` ? 'Uploading…' : 'Photo'}
+              <input type="file" accept="image/*" class="sr-only" disabled={!!busy} onchange={e => uploadCharacterPhoto(c.id, e)} />
+            </label><Button
               variant="ghost"
               size="sm"
-              class="text-destructive hover:text-destructive"
+              class="ml-auto text-destructive hover:text-destructive"
               disabled={!!busy}
               onclick={() => (deleteTarget = c)}><Trash2 class="size-3"/>Delete</Button></div>
           </div>

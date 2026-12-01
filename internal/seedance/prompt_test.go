@@ -284,3 +284,26 @@ func TestSingleClipKeepsItsOwnMusic(t *testing.T) {
 		t.Fatal(prompt)
 	}
 }
+
+func TestChainedClipContinuityGuidance(t *testing.T) {
+	c := Clip{
+		Family:      "seedance-2.0",
+		Summary:     "Hero steps through the doorway into the courtyard.",
+		Audio:       Native,
+		ChainedFrom: "Hallway Approach",
+		Shots:       []Shot{{Seconds: 5, Framing: "medium shot", Move: "slow pan", Action: "Hero pauses and scans the courtyard"}},
+	}
+	prompt := Compose(c)
+	for _, want := range []string{"final frame of Hallway Approach", "no jump cut or reset"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("Compose missing %q:\n%s", want, prompt)
+		}
+	}
+	if err := Check(c, prompt); err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	_, facts := Brief(c)
+	if !strings.Contains(facts, "previous scene (Hallway Approach)") || !strings.Contains(facts, "no jump cut") {
+		t.Fatalf("Brief missing chained first_frame guidance:\n%s", facts)
+	}
+}

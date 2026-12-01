@@ -22,6 +22,6 @@ Caption localization uses the selected native session, preserving exact cue IDs 
 
 ## Verification
 
-Backend contracts cover edited audio mixing/transcription, local translation IDs/times, brand revision/ownership checks, and safe title rendering. Pure editor tests cover snapping, keyboard movement, stale proposals, cloning and layout import bounds. `scripts/e2e_integrated_studio.mjs` covers desktop/mobile editing, undo, stale proposals, music, transcription, caption variants, brand/title/logo, community layout import/export, checked reference generation, recovery and local-export handoff, plus WCAG scans.
+Backend contracts cover edited audio mixing/transcription, local translation IDs/times, brand revision/ownership checks, and safe title rendering. Pure editor tests (`frontend/src/lib/composition/*.test.*`, `frontend/src/lib/studio/*.test.*`) cover snapping, keyboard movement, stale proposals, cloning and layout import bounds.
 
 The opt-in `TestCompositionPublicSourceRenderIntegration` also exercises a title card through actual HyperFrames structure checks, frame snapshots and video export using synthetic local media. No paid provider inference or generation is used in verification. Model artistic quality, voice identity and generated multimodal fidelity remain unverified by mocked tests.

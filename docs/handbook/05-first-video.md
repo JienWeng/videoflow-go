@@ -37,6 +37,6 @@ Completed scripts, scenes, and shots are retained. Go to **Scenes**, inspect wha
 
 The guided flow does not explicitly create persistent character records and reference sheets for a new cast. If recurring identity matters, create those in Characters first and reuse their names in your idea.
 
-A multi-scene story produces multiple scene outputs. Download and assemble them externally if you need one movie; whole-project assembly is not currently implemented.
+A multi-scene story produces scene outputs that can be joined, captioned, scored with a music bed, and exported in **Edit video** (`/?view=edit`) or end-to-end in **Full auto**.
 
 **Expected result:** stored story artifacts and one or more render jobs, followed by downloaded outputs when the provider path succeeds. For tighter control, use the next chapters to create and review each part manually.

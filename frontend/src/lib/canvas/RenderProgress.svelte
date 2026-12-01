@@ -7,7 +7,7 @@
   import { Film, Check, TriangleAlert } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import StuckVideo from '$lib/production/StuckVideo.svelte';
-  import { serviceName } from '$lib/costs/services.mjs';
+  import { serviceName } from '$lib/costs/services';
   let { id, initialStatus = 'pending' }: { id: string; initialStatus?: string } = $props();
   type Detail = {
     job: {

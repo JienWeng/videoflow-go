@@ -4,7 +4,7 @@
   import { get } from '$lib/api';
   import { Button } from '$lib/components/ui/button';
   import { ArrowRight } from '@lucide/svelte';
-  import { makeOverview } from './overview.mjs';
+  import { makeOverview } from './overview';
   import type { ApiGraph } from '$lib/canvas/transform';
   import type { SavedComposition } from '$lib/composition/types';
   import type { Op } from '$lib/ops';
@@ -42,7 +42,7 @@
         get<RenderJob[]>('/render-jobs'),
         get<DirectorSession[]>('/director/sessions').catch(() => null),
         get<DirectorStatus>('/director/status').catch(() => null),
-        get('/health').catch(() => null),
+        get<{ missing_keys?: unknown[] }>('/health').catch(() => null),
         get<SavedComposition[]>('/compositions').catch(() => null)
       ]);
       const next = makeOverview({ graph, assets, ops, jobs, sessions, aiHealth, appHealth, compositions });

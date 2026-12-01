@@ -1,7 +1,7 @@
 <script lang="ts">
   import { errorMessage } from '$lib/errors';
   import CreativeBriefEditor from '$lib/brief/CreativeBriefEditor.svelte';
-  import { normalizeBrief, confirmedBriefRequest, missingBriefFields } from '$lib/brief/brief.mjs';
+  import { normalizeBrief, confirmedBriefRequest, missingBriefFields } from '$lib/brief/brief';
   let creativeBrief = $state(normalizeBrief()),
     briefConfirmed = $state(false);
   function syncBrief(brief: ReturnType<typeof normalizeBrief>) {
@@ -23,7 +23,7 @@
   import { ArrowRight, Clapperboard, Sparkles } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import GenerationProgress from '$lib/create/GenerationProgress.svelte';
-  import { get, post, mediaUrl } from '$lib/api';
+  import { get, post, mediaUrl, thumbUrl } from '$lib/api';
   import type { Op } from '$lib/ops';
   import type {
     Asset,
@@ -45,6 +45,7 @@
       idea.trim() ||
       instruction.trim() ||
       selectedCharacters.length ||
+      selectedLocations.length ||
       style !== defaultStyle ||
       aspectRatio !== '9:16' ||
       sceneCount !== 1 ||
@@ -83,6 +84,8 @@
   const conversationMode = 'dialogue';
   let characters: Character[] = $state([]);
   let selectedCharacters: string[] = $state([]);
+  let locations: Asset[] = $state([]);
+  let selectedLocations: string[] = $state([]);
   let createCharacters = $state(true);
   let instruction = $state('');
   let busy = $state(false);
@@ -103,6 +106,10 @@
       id => !characters.find(c => c.id === id)?.reference_asset_ids_json?.length
     );
   const referenceIds = () => [...new Set<string>([...characterReferenceIds(), ...(lastResult?.story_asset_ids ?? [])])];
+  const excludedReferences = () =>
+    referenceIds()
+      .map(id => reviewAssets.find(a => a.id === id))
+      .filter((a): a is Asset => !a || a.metadata_json?.consistency_review === 'rejected');
   const charactersApproved = () =>
     !missingCharacterReferences() &&
     referenceIds().every(id => {
@@ -110,6 +117,16 @@
       const review = a?.metadata_json?.consistency_review;
       return !!a && review !== 'rejected';
     });
+  const createBlocker = $derived.by(() => {
+    if (!idea.trim()) return 'Enter what video you want to make above first.';
+    const missing = missingBriefFields({ ...creativeBrief, idea: idea.trim() });
+    if (missing.length) return `Complete missing brief choices above: ${missing.join(', ')}.`;
+    if (!briefConfirmed) return 'Check "These are the settings I want to use" in Plan your video above.';
+    if (preflightError) return 'Fix the provider setup error above before creating.';
+    if (!preflight) return 'Checking configured models and supported video settings…';
+    if (preflight.missing.length) return 'Resolve the setup requirements listed under Generation setup above.';
+    return '';
+  });
   async function excludeAsset(id: string) {
     if (continuingStory) return;
     continuingStory = true;
@@ -271,7 +288,7 @@
     try {
       const ensured = await post<{ session: unknown; switched_from?: string } | null>('/director/sessions/ensure', {});
       if (!ensured?.session) {
-        sessionError = 'Connect Claude Code or Codex first (Settings → AI setup).';
+        sessionError = 'Connect Claude Code, Codex or Gemini (AGY) first (Settings → AI setup).';
         return;
       }
       await loadPreflight(aspectRatio, style);
@@ -356,6 +373,16 @@
     get<Character[]>('/characters')
       .then(result => (characters = result))
       .catch(() => {});
+    get<Asset[]>('/assets')
+      .then(
+        result =>
+          (locations = result.filter(
+            a =>
+              (a.type === 'location' || a.type === 'background') &&
+              a.metadata_json?.consistency_review !== 'rejected'
+          ))
+      )
+      .catch(() => {});
   });
 
   $effect(() => {
@@ -387,6 +414,7 @@
         ...confirmedBriefRequest({ ...creativeBrief, idea: idea.trim() }, briefConfirmed),
         review_before_render: true,
         character_ids: selectedCharacters,
+        ...(selectedLocations.length ? { location_ids: selectedLocations } : {}),
         create_characters: createCharacters
       });
       submitted = true;
@@ -427,15 +455,30 @@
           {#if lastResult.status==='awaiting_character_review'}
             <h3 class="font-semibold">Story references</h3><p
               class="mt-2 text-muted-foreground">Characters, props and locations are saved in Library. Existing suitable assets are reused; missing images are generated. Images are ready to use without approval.</p>
-            {#if missingCharacterReferences()}<p role="alert" class="mt-3 text-sm">Some story characters need reference images. <a
-              class="underline underline-offset-4"
-              href="/library?tab=characters">Open Characters</a> to add or generate them, then refresh here.</p>{/if}<ul
+            {#if missingCharacterReferences()}
+              <p role="alert" class="mt-3 text-sm text-destructive">
+                Some story characters need reference images:
+                {#each (lastResult.cast_character_ids ?? []).filter(id => !characters.find(c => c.id === id)?.reference_asset_ids_json?.length) as cid, idx}
+                  {@const ch = characters.find(c => c.id === cid)}
+                  {#if idx}, {/if}
+                  <a class="underline underline-offset-4" href={`/characters/${encodeURIComponent(cid)}#np-character-references`}>{ch?.name || 'Character'}</a>
+                {/each}.
+              </p>
+            {/if}
+            {#if !charactersApproved() && excludedReferences().length > 0}
+              <p role="alert" class="mt-2 text-sm text-destructive">
+                Some references are missing or excluded from reuse. Restore or replace them in Library, then click Recheck references.
+              </p>
+            {/if}
+            <ul
                 class="mt-4 space-y-3">{#each referenceIds() as id}{@const asset=reviewAssets.find(a=>a.id===id)}{@const character=characters.find(c=>c.id===asset?.character_id)}{@const decision=lastResult.story_assets?.find(item=>item.asset_id===id)}<li
                 class="flex flex-wrap items-center justify-between gap-3"><a
               class="inline-flex min-h-11 items-center gap-3 underline underline-offset-4"
-              href={`/library?tab=media&asset_id=${encodeURIComponent(id)}`}>{#if asset?.file_path}<img
+              href={character
+                ? `/characters/${encodeURIComponent(character.id)}#np-character-references`
+                : `/library?tab=media&asset_id=${encodeURIComponent(id)}`}>{#if asset?.file_path}<img
               class="size-12 rounded-md object-cover"
-              src={mediaUrl(asset.file_path)??''}
+              src={thumbUrl(asset.file_path,240)??mediaUrl(asset.file_path)??''}
               alt=""/>{/if}View {character?.name??asset?.name??'reference image'}</a>{#if decision}<span
               class="text-xs text-muted-foreground"
               title={decision.reason}>{decision.reuse?'Reused from Library':'Generated'}{#if decision.reason}<span
@@ -445,15 +488,19 @@
               size="sm"
               disabled={continuingStory}
               onclick={()=>excludeAsset(id)}>Remove from story</Button>{/if}<span
-                class="text-xs text-muted-foreground">{asset&&asset.metadata_json?.consistency_review!=='rejected'?'Ready':'Excluded'}</span></li>{/each}</ul>
+                class="text-xs {asset&&asset.metadata_json?.consistency_review!=='rejected'?'text-muted-foreground':'text-destructive'}">{asset&&asset.metadata_json?.consistency_review!=='rejected'?'Ready':'Excluded — fix in Library'}</span></li>{/each}</ul>
             <div class="mt-4 flex flex-wrap gap-2"><Button
               type="button"
               variant="outline"
               disabled={reviewLoading||continuingStory}
-              onclick={refreshReviewAssets}>{reviewLoading?'Checking…':'Refresh images'}</Button><Button
+              onclick={refreshReviewAssets}>{reviewLoading?'Checking…':'Recheck references'}</Button><Button
               type="button"
               disabled={!charactersApproved()||reviewLoading||continuingStory}
-              onclick={continueStory}>{continuingStory?'Continuing…':'Continue storyboarding'}</Button></div><p
+              onclick={continueStory}>{continuingStory?'Continuing…':'Continue storyboarding'}</Button></div>
+              {#if !charactersApproved() && !reviewLoading}
+                <p class="mt-2 text-xs text-destructive">Resolve missing or excluded references above, then click Recheck references to unlock storyboarding.</p>
+              {/if}
+              <p
                 class="mt-2 text-xs leading-relaxed text-muted-foreground">Continuing makes a storyboard picture for each scene that needs one, which may incur provider charges. Video rendering stays separate.</p>
           {:else if ['awaiting_reference_review','ready_to_render'].includes(lastResult.status)}
  {@const firstScene=lastResult.scene_ids?.[0]}
@@ -504,6 +551,25 @@
         {stages}
         error={opError}
         onopen={lastResult?undefined:() => goto('/?view=story')} />
+      {#if busy}
+        <div class="mt-4 flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onclick={() => {
+              stopPolling();
+              stopRenderPolling();
+              busy = false;
+              opId = '';
+              opStatus = '';
+              opError = '';
+              submitted = false;
+            }}
+          >Stop waiting here &amp; edit brief</Button>
+          <span class="text-xs text-muted-foreground">Stops watching on this form; any background generation already started continues in Activity.</span>
+        </div>
+      {/if}
       {#if !busy}{@render resultSummary()}<Button
         variant="ghost"
         class="mt-4"
@@ -569,6 +635,27 @@
        <p class="text-xs text-muted-foreground">Select existing characters to reuse them. Their saved identities stay unchanged.</p>
        {/if}
       </fieldset>
+
+      {#if locations.length}
+      <fieldset class="space-y-2 rounded-lg border p-3"><legend class="text-sm font-medium">Backgrounds in this story</legend>
+       <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {#each locations as loc (loc.id)}
+         {@const checked = selectedLocations.includes(loc.id)}
+         <label class="flex items-center gap-2 rounded-md border border-border p-1.5 text-sm {checked ? 'border-primary bg-muted/40' : ''}">
+          <input
+           type="checkbox"
+           bind:group={selectedLocations}
+           disabled={!checked && selectedLocations.length >= 4}
+           onchange={()=>briefConfirmed=false}
+           value={loc.id}/>
+          {#if mediaUrl(loc.file_path)}<img src={thumbUrl(loc.file_path,160)??mediaUrl(loc.file_path)??''} alt="" class="h-8 w-12 shrink-0 rounded object-cover"/>{/if}
+          <span class="min-w-0 truncate">{loc.name}</span>
+         </label>
+        {/each}
+       </div>
+       <p class="text-xs text-muted-foreground">Optional (up to 4). Selected backgrounds are attached to your scenes and preserved instead of generating new places.</p>
+      </fieldset>
+      {/if}
       {#if styleOptions.find(p=>p.id===style)}{@const selected=styleOptions.find(p=>p.id===style)!}<details
         class="text-sm"><summary
         class="cursor-pointer text-muted-foreground">About {selected.name}</summary><p
@@ -643,18 +730,18 @@
 
       {@render resultSummary()}
 
-      <Button
-        type="submit"
-        size="lg"
-        class="w-full sm:w-auto"
-        disabled={!briefConfirmed ||
-        missingBriefFields({ ...creativeBrief, idea: idea.trim() }).length > 0 ||
-        !idea.trim() ||
-        !preflight ||
-        preflight.missing.length > 0 ||
-        !!preflightError}>
-        <Sparkles class="mr-2 size-4" />Create video
-      </Button>
+      <div class="space-y-1.5">
+        <Button
+          type="submit"
+          size="lg"
+          class="w-full sm:w-auto"
+          disabled={!!createBlocker}>
+          <Sparkles class="mr-2 size-4" />Create video
+        </Button>
+        {#if createBlocker}
+          <p class="text-xs text-muted-foreground">{createBlocker}</p>
+        {/if}
+      </div>
     </form>
   {/if}
 </div>

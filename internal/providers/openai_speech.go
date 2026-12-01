@@ -9,11 +9,8 @@ import (
 	"net/http"
 )
 
-// OpenAISpeechModel listens to a clip; it is priced per minute of audio.
-const (
-	OpenAISpeechModel         = "whisper-1"
-	OpenAISpeechDollarsPerMin = 0.006
-)
+// OpenAISpeechModel listens to a clip; it is priced in internal/costs.
+const OpenAISpeechModel = "whisper-1"
 
 // SpokenWord is one word heard in a clip, in the clip's own seconds.
 type SpokenWord struct {

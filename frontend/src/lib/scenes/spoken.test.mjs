@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { budgetText, fitBar, moveLine, sceneSpokenLines, secondsText, speakerLabel, spokenSummary } from './spoken.mjs';
+import { budgetText, fitBar, moveLine, sceneSpokenLines, secondsText, speakerLabel, spokenSummary } from './spoken.ts';
 
 const cast = [{ id: 'char_5b644ab6', name: 'Mei' }];
 

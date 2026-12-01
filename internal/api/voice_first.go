@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,15 +9,14 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"videoflow-go/internal/agents"
 	"videoflow-go/internal/composition"
 	"videoflow-go/internal/costs"
 	"videoflow-go/internal/db"
+	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
 )
 
@@ -201,7 +199,7 @@ func (s *Server) lineVoice(project, characterID string) (voiceChoice, string) {
 // savedVoice is the character's approved saved voice, or none.
 func (s *Server) savedVoice(project, characterID string) voiceChoice {
 	if doc, err := s.database.GetVoiceDocument(project, "profile", characterID); err == nil {
-		var p VoiceProfile
+		var p voiceProfile
 		if json.Unmarshal(doc.Data, &p) == nil && p.Approved {
 			return voiceChoice{Provider: p.Provider, VoiceID: p.VoiceID, Model: p.Model}
 		}
@@ -226,7 +224,7 @@ func (s *Server) voiceTrack(ctx context.Context, scene *models.Scene, unit rende
 		voices[i], t.Lines[i].Speaker = s.lineVoice(project, t.Lines[i].CharacterID)
 		sign = append(sign, t.Lines[i].LineID, t.Lines[i].Text, t.Lines[i].CharacterID, voices[i].Provider, voices[i].Model, voices[i].VoiceID, language)
 	}
-	t.AssetID = "voicetrack_" + compositionHash([]byte(strings.Join(sign, "\x00")))[:20]
+	t.AssetID = "voicetrack_" + voiceHash([]byte(strings.Join(sign, "\x00")))[:20]
 	if a, err := s.database.GetAsset(t.AssetID); err == nil && a.ProjectID != nil && *a.ProjectID == project {
 		var meta struct {
 			Seconds float64          `json:"seconds"`
@@ -299,25 +297,7 @@ func (s *Server) voiceTrack(ctx context.Context, scene *models.Scene, unit rende
 // joinVoiceLines joins voice lines into one track: a short lead-in, then each line with a
 // short pause after it.
 func joinVoiceLines(ctx context.Context, files []string, out string) error {
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	args := []string{"-v", "error", "-nostdin", "-protocol_whitelist", "file,lavfi", "-f", "lavfi", "-t", fmt.Sprintf("%.3f", voiceTrackLead), "-i", "anullsrc=r=44100:cl=mono"}
-	filter := "[0:a]aformat=sample_rates=44100:channel_layouts=mono[a0];"
-	labels := "[a0]"
-	for i, file := range files {
-		args = append(args, "-i", file)
-		filter += fmt.Sprintf("[%d:a]aresample=44100,aformat=sample_rates=44100:channel_layouts=mono,apad=pad_dur=%.3f[a%d];", i+1, voiceTrackGap, i+1)
-		labels += fmt.Sprintf("[a%d]", i+1)
-	}
-	filter += fmt.Sprintf("%sconcat=n=%d:v=0:a=1[out]", labels, len(files)+1)
-	args = append(args, "-filter_complex", filter, "-map", "[out]", "-ac", "1", "-ar", "44100", "-b:a", "128k", "-f", "mp3", "-y", out)
-	var problem bytes.Buffer
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
-	cmd.Stderr = &problem
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("could not join the voice lines; install FFmpeg (%s)", strings.TrimSpace(problem.String()))
-	}
-	return nil
+	return media.NewMediaEngine().ConcatAudioMP3(ctx, files, out, voiceTrackLead, voiceTrackGap)
 }
 
 // sceneVoiceTracks finds or makes the dialogue track of every clip of the scene's plan.
@@ -369,6 +349,7 @@ func (s *Server) applyVoiceFirst(ctx context.Context, scene *models.Scene, p *pr
 				}
 			}
 			if best == 0 {
+				p.voiceFirstBlockReason = "voice_track_too_long"
 				p.voiceFirstBlock = fmt.Sprintf("The voice track of clip %d is %.1f seconds, longer than the longest clip the video model makes. Shorten its lines and make the voice tracks again.", i+1, t.Seconds)
 			} else {
 				u.Duration = best
@@ -378,9 +359,11 @@ func (s *Server) applyVoiceFirst(ctx context.Context, scene *models.Scene, p *pr
 	}
 	switch {
 	case takesVoice == 0:
+		p.voiceFirstBlockReason = "voice_first_unsupported"
 		p.voiceFirstBlock = voiceFirstServiceBlock
 	case missing > 0:
-		p.voiceFirstBlock = "Voice first: make this scene's voice tracks first (make_voice_tracks), listen to them, then make the clips."
+		p.voiceFirstBlockReason = "voice_tracks_missing"
+		p.voiceFirstBlock = "Voice first: generate and preview this scene's voice tracks first, then make the video clips."
 	}
 }
 
@@ -439,6 +422,9 @@ func (s *Server) handleSceneVoiceTracks(w http.ResponseWriter, r *http.Request) 
 	}
 	op := &models.Op{Kind: "voice_tracks", ProjectID: &project}
 	s.operation(w, r, op, func(ctx context.Context) (any, error) {
+		if s.voiceAutoLock() {
+			_, _ = s.autoAssignProjectVoices(ctx, project, nil, sceneBrief(scene).Language)
+		}
 		tracks, err := s.sceneVoiceTracks(ctx, scene, true)
 		total := 0.0
 		for _, t := range tracks {

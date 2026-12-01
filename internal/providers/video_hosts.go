@@ -367,9 +367,8 @@ func (c *HostClient) publicMedia(ctx context.Context, media, model, kind string)
 		return media, nil
 	}
 	what := map[string]string{"image": "picture", "audio": "voice recording"}[kind]
-	header, encoded, ok := strings.Cut(strings.TrimPrefix(media, "data:"), ",")
-	mime := strings.TrimSuffix(header, ";base64")
-	if !ok || mime == header || !strings.HasPrefix(mime, kind+"/") {
+	mime, encoded, ok := parseBase64DataURL(media, kind+"/")
+	if !ok {
 		return "", fmt.Errorf("%s is not in a format %s can read", what, c.host.Label)
 	}
 	data, err := base64.StdEncoding.DecodeString(encoded)

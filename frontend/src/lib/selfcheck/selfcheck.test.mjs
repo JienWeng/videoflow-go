@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkKey, checkName, engineName, findingLines, heardLines, needsAttention, readSelfCheck, selfCheckBadge, selfCheckKindFor } from './selfcheck.mjs';
+import { checkKey, checkName, engineName, findingLines, heardLines, needsAttention, readSelfCheck, selfCheckBadge, selfCheckKindFor } from './selfcheck.ts';
 
 const record = {
   kind: 'clip', id: 'o1', hash: 'h', checked_at: '2026-11-23T10:00:00Z', attempt: 1, engine: 'codex',
@@ -71,6 +71,7 @@ test('the speech check reads from audio_check and lists each line as heard', () 
   assert.equal(checkName('clip_audio'), 'Speech check');
   assert.equal(engineName('openai'), 'OpenAI');
   assert.equal(engineName('claude'), 'Claude Code');
+  assert.equal(engineName('agy'), 'Gemini (AGY)');
   const look = readSelfCheck(qa);
   assert.equal(look?.score, 48, 'the frames check is still read by default');
   assert.equal(look?.audio, null);

@@ -39,8 +39,8 @@
     {
       title: 'Connect your AI',
       detail: connected
-        ? 'Codex or Claude Code is connected.'
-        : 'Sign in to Codex or Claude Code so the assistant can plan your story.',
+        ? 'Codex, Claude Code or Gemini (AGY) is connected.'
+        : 'Sign in to Codex, Claude Code or Gemini (AGY) so the assistant can plan your story.',
       done: connected,
       action: 'Connect',
       run: () => go('/settings#ai')

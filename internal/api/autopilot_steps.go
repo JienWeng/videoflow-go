@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
 )
 
@@ -107,8 +108,36 @@ func (s *Server) previousScenePicture(ctx context.Context, scene *models.Scene) 
 	return "", false
 }
 
+// tailFrameExtractor extracts a lossless PNG frame at cutAt (or clip end when <= 0); tests can replace it.
+var tailFrameExtractor = extractTailFrame
+
+// extractTailFrame extracts one full-resolution lossless PNG frame at cutAt seconds (or the
+// final frame of videoPath when cutAt <= 0).
+func extractTailFrame(ctx context.Context, videoPath string, cutAt float64) ([]byte, error) {
+	return media.NewMediaEngine().ExtractTailFramePNG(ctx, videoPath, cutAt)
+}
+
+// clipTailFrame returns a lossless PNG data URL for the end (or cutAt) of a rendered clip.
+func (s *Server) clipTailFrame(ctx context.Context, videoPath string, cutAt float64) (string, error) {
+	full, err := s.storagePath(videoPath)
+	if err != nil {
+		return "", err
+	}
+	data, err := tailFrameExtractor(ctx, full, cutAt)
+	if err != nil || len(data) == 0 {
+		if err == nil {
+			err = fmt.Errorf("tail frame extraction returned no image data")
+		}
+		return "", err
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(data), nil
+}
+
 // lastClipFrame is a clip's last frame as a data URL, or "" when it can't be read.
 func (s *Server) lastClipFrame(ctx context.Context, videoPath string) string {
+	if frame, err := s.clipTailFrame(ctx, videoPath, 0); err == nil && frame != "" {
+		return frame
+	}
 	full, err := s.storagePath(videoPath)
 	if err != nil {
 		return ""
@@ -129,10 +158,14 @@ func (s *Server) lastClipFrame(ctx context.Context, videoPath string) string {
 	return "data:" + http.DetectContentType(data) + ";base64," + base64.StdEncoding.EncodeToString(data)
 }
 
-// makeKeyframes is Full auto's keyframe step, before the picture check and any clip.
+// makeKeyframes is Full auto's or keyframes-only's scene photo step, before the picture check and any clip.
 func (a *autopilotRunner) makeKeyframes(ctx context.Context, adopted map[string][]string) error {
-	if !a.body.FullAuto || a.body.JoinOnly {
+	if (!a.body.FullAuto && !a.body.KeyframesOnly) || a.body.JoinOnly {
 		return nil
+	}
+	inRun := map[string]bool{}
+	for _, sc := range a.scenes {
+		inRun[sc.ID] = true
 	}
 	needs, reused, references := []int{}, 0, 0
 	for i := range a.scenes {
@@ -144,9 +177,13 @@ func (a *autopilotRunner) makeKeyframes(ctx context.Context, adopted map[string]
 		if err != nil || plan.Blocked != "" || plan.Calls == 0 {
 			continue // a plan problem is reported when the clip is started; made clips are kept
 		}
+		prev := a.s.previousStoryScene(scene)
+		chainedInRun := !a.body.KeyframesOnly && (plan.ChainFromOutput != "" || (plan.ChainPending && prev != nil && inRun[prev.ID]))
 		switch {
 		case plan.VideoInput == inputReferences:
 			references++
+		case chainedInRun:
+			// Rendering will extract the previous scene's final frame directly; skip a throwaway storyboard.
 		case plan.StoryboardReady:
 			reused++
 		default:
@@ -209,6 +246,7 @@ func pluralS(n int) string {
 type autopilotNotes struct {
 	keyframesMade, keyframesReused, referenceScenes int
 	approval                                        *clipApprovalReport
+	voiceWarning                                    string
 }
 
 // approveRunClips approves every clip of the run's scenes that passed its checks.

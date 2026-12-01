@@ -21,7 +21,7 @@ Use existing approved project assets and the VideoFlow version-1 editing manifes
 
 Only app-controlled local lint/check/snapshot/render operations are allowed through the composition Run endpoint, bound to the exact saved source revision. Do not use raw shell, npx, upstream auto-updaters, telemetry events, usage/auth calls, registry fetches or upstream skill installers. Do not generate media, transcribe, align, create voices/music, publish, share or render in the cloud. Existing fal/BytePlus/OpenRouter routing and explicit application Run confirmation govern paid actions; never retry a paid action automatically. Missing source media or timing requires review. Script wording is authoritative, final spoken audio supplies timing, untimed text remains a draft. Do not invent evenly-spaced caption timings. Scaffold only with skip-transcribe and skip-skills if explicitly authorized by the app.
 
-Both Codex and Claude Code use these identical project-local skills. Do not change global agent configuration or install additional skills. The reviewed upstream source below is retained for authoring reference; its service and execution defaults are superseded above. OpenCut has no validated adapter here.
+Codex, Claude Code and Gemini (AGY) use these identical project-local skills. Do not change global agent configuration or install additional skills. The reviewed upstream source below is retained for authoring reference; its service and execution defaults are superseded above. OpenCut has no validated adapter here.
 
 ---
 `

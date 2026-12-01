@@ -2,8 +2,8 @@ package providers
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -147,23 +147,20 @@ type geminiPart struct {
 
 // geminiReference turns a data: URL into an inline picture part.
 func geminiReference(raw string) (geminiPart, error) {
-	header, encoded, ok := strings.Cut(raw, ",")
-	if !ok || !strings.HasPrefix(header, "data:image/") || !strings.HasSuffix(header, ";base64") {
+	_, encoded, ok := parseBase64DataURL(raw, "image/")
+	if !ok {
 		return geminiPart{}, fmt.Errorf("Google Gemini needs reference pictures stored in VideoFlow")
 	}
 	// Inline request data is capped well below 20 MB in total; keep each picture modest.
-	if len(encoded) > base64.StdEncoding.EncodedLen(7<<20) {
+	if exceedsBase64Bytes(encoded, 7<<20) {
 		return geminiPart{}, fmt.Errorf("Google Gemini reference pictures must be under 7 MiB each")
 	}
-	data, err := base64.StdEncoding.DecodeString(encoded)
+	mediaType, _, err := decodeRasterBase64(encoded)
 	if err != nil {
+		if errors.Is(err, errUnsupportedRasterType) {
+			return geminiPart{}, fmt.Errorf("Google Gemini reference pictures must be PNG, JPEG or WebP")
+		}
 		return geminiPart{}, fmt.Errorf("invalid image reference")
-	}
-	mediaType := http.DetectContentType(data)
-	switch mediaType {
-	case "image/png", "image/jpeg", "image/webp":
-	default:
-		return geminiPart{}, fmt.Errorf("Google Gemini reference pictures must be PNG, JPEG or WebP")
 	}
 	return geminiPart{InlineData: &geminiBlob{MimeType: mediaType, Data: encoded}}, nil
 }
@@ -264,15 +261,12 @@ func (c *GeminiImages) GenerateImages(ctx context.Context, payload map[string]an
 		}
 		return nil, fmt.Errorf("Google Gemini returned no picture because %s", reason)
 	}
-	data, err := base64.StdEncoding.DecodeString(image.Data)
-	if err != nil || len(data) == 0 {
+	mediaType, data, err := decodeRasterBase64(image.Data)
+	if err != nil {
+		if errors.Is(err, errUnsupportedRasterType) {
+			return nil, fmt.Errorf("Google Gemini returned an unsupported picture type %q", mediaType)
+		}
 		return nil, fmt.Errorf("Google Gemini returned invalid picture data")
-	}
-	mediaType := http.DetectContentType(data)
-	switch mediaType {
-	case "image/png", "image/jpeg", "image/webp":
-	default:
-		return nil, fmt.Errorf("Google Gemini returned an unsupported picture type %q", mediaType)
 	}
 	return []GeneratedImage{{Data: data, MediaType: mediaType, Usage: result.UsageMetadata}}, nil
 }

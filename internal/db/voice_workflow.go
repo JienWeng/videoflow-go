@@ -16,13 +16,6 @@ type VoiceDocument struct {
 	Data      json.RawMessage `json:"data"`
 }
 
-// EnsureVoiceWorkflow creates the tables. voice_tasks is no longer written or read;
-// it stays so databases from earlier versions keep their rows.
-func (d *DB) EnsureVoiceWorkflow() error {
-	_, err := d.conn.Exec(`CREATE TABLE IF NOT EXISTS voice_documents(project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,kind TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(project_id,kind,id));
- CREATE TABLE IF NOT EXISTS voice_tasks(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,fingerprint TEXT NOT NULL,kind TEXT NOT NULL,model TEXT NOT NULL,endpoint TEXT NOT NULL,status TEXT NOT NULL,upstream_id TEXT NOT NULL DEFAULT '',input TEXT NOT NULL,bindings TEXT NOT NULL,result TEXT NOT NULL DEFAULT 'null',error TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(project_id,fingerprint));`)
-	return err
-}
 func (d *DB) GetVoiceDocument(project, kind, id string) (*VoiceDocument, error) {
 	v := &VoiceDocument{ID: id, ProjectID: project, Kind: kind}
 	var data string

@@ -1,6 +1,7 @@
 package director
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -17,6 +18,46 @@ const editorTools = "Bash,Read,Write,Edit,Glob,Grep"
 // commands get no network (no domain is allowed).
 const claudeSandbox = `{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"network":{"allowedDomains":[]}},"permissions":{"deny":["WebFetch","WebSearch"]}}`
 
+func agyToolSettings(workspace string) string {
+	allow := []string{}
+	if workspace != "" {
+		allow = append(allow, "write_file("+workspace+")", "read_file("+workspace+")")
+	}
+	allow = append(allow,
+		"command(hyperframes)",
+		"command(earshot)",
+		"command(ffmpeg)",
+		"command(ffprobe)",
+		"command(node)",
+		"command(python3)",
+	)
+	payload := map[string]any{
+		"agentMode":               "accept-edits",
+		"toolPermission":          "proceed-in-sandbox",
+		"enableTerminalSandbox":   true,
+		"allowNonWorkspaceAccess": false,
+		"disableSlashCommands":    true,
+		"permissions": map[string]any{
+			"allow": allow,
+			"deny": []string{
+				"read_url(*)",
+				"execute_url(*)",
+				"download_url(*)",
+				"mcp(*)",
+				"command(curl)",
+				"command(wget)",
+				"command(nc)",
+				"command(ssh)",
+				"command(npm)",
+				"command(npx)",
+				"command(pip)",
+			},
+		},
+	}
+	raw, _ := json.Marshal(payload)
+	return string(raw)
+}
+
 // toolArgs builds a tool turn's CLI arguments.
 func toolArgs(request Request) ([]string, error) {
 	if request.NativeID != "" || request.ImageGeneration || len(request.Images) > 0 {
@@ -24,6 +65,16 @@ func toolArgs(request Request) ([]string, error) {
 	}
 	if request.Engine == "claude" {
 		return []string{"-p", "--output-format", "stream-json", "--verbose", "--tools", editorTools, "--allowedTools", editorTools, "--disallowedTools", "WebFetch,WebSearch,mcp__*", "--permission-mode", "acceptEdits", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--setting-sources", "", "--settings", claudeSandbox}, nil
+	}
+	if request.Engine == "agy" {
+		return []string{
+			"--input-format", "stream-json",
+			"--output-format", "stream-json",
+			"--disable-slash-commands",
+			"--mode", "accept-edits",
+			"--sandbox",
+			"--settings", agyToolSettings(request.Workspace),
+		}, nil
 	}
 	// Codex's workspace-write sandbox lets commands write only in the workspace and
 	// keeps their network off.

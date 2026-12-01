@@ -78,3 +78,145 @@ func TestClaudeImageInputCarriesImagesThenPrompt(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 }
+
+func TestAgyResumesExactConversationAndParsesStreamJSON(t *testing.T) {
+	dir := t.TempDir()
+	executable := filepath.Join(dir, "agy")
+	script := `#!/bin/sh
+args="$*"
+stdin=$(cat)
+case "$args" in
+  *"--input-format stream-json"*"--output-format stream-json"*"--conversation native-agy"*"--model gemini-4-neon"*"--effort high"*) ;;
+  *) echo "unexpected args: $args" >&2; exit 2 ;;
+esac
+case "$stdin" in
+  *'"event":"user"'*'"content":"test"'*) ;;
+  *) echo "unexpected stdin: $stdin" >&2; exit 2 ;;
+esac
+printf '%s\n' \
+  '{"event":"init","conversation_id":"native-agy","init":{"permission_mode":"strict"}}' \
+  '{"event":"step_update","step_update":{"conversation_id":"native-agy","step_index":0,"state":"DONE","step_type":"agent_response","text_delta":"{\"reply\":\"hello agy\"}"}}' \
+  '{"event":"result","result":{"conversation_id":"native-agy","status":"SUCCESS","response":"{\"reply\":\"hello agy\"}"}}'
+`
+	if err := os.WriteFile(executable, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	runner := Runner{Agy: executable}
+	var native string
+	result, err := runner.Run(context.Background(), Request{
+		Engine:    "agy",
+		Workspace: dir,
+		NativeID:  "native-agy",
+		Model:     "gemini-4-neon",
+		Effort:    "high",
+		Prompt:    "test",
+	}, func(id string) error { native = id; return nil })
+	if err != nil || native != "native-agy" || !strings.Contains(string(result), "hello agy") {
+		t.Fatalf("result %s native %s err %v", result, native, err)
+	}
+
+	// Suffix-pinned model slugs must not pass a separate --effort flag.
+	suffixedArgs, _, err := turnArgs(Request{Engine: "agy", Workspace: dir, Model: "gemini-4-neon-high", Effort: "low", Prompt: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(suffixedArgs, " "), "--effort") {
+		t.Fatalf("expected --effort omitted for suffixed model: %v", suffixedArgs)
+	}
+
+	// Mismatched conversation ID fails.
+	if _, err = runner.Run(context.Background(), Request{Engine: "agy", Workspace: dir, NativeID: "wrong-id", Prompt: "test"}, func(string) error { return nil }); err == nil {
+		t.Fatal("mismatched agy conversation accepted")
+	}
+
+	// Error status fails cleanly.
+	os.WriteFile(executable, []byte("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"event\":\"result\",\"result\":{\"conversation_id\":\"native-agy\",\"status\":\"ERROR\",\"error\":\"authentication required\"}}'\n"), 0700)
+	if _, err = runner.Run(context.Background(), Request{Engine: "agy", Workspace: dir, Prompt: "test"}, func(string) error { return nil }); err == nil {
+		t.Fatal("error result accepted")
+	}
+
+	// Truncated turn without result event fails cleanly.
+	os.WriteFile(executable, []byte("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"event\":\"init\",\"conversation_id\":\"native-agy\"}'\n"), 0700)
+	if _, err = runner.Run(context.Background(), Request{Engine: "agy", Workspace: dir, Prompt: "test"}, func(string) error { return nil }); err == nil {
+		t.Fatal("truncated agy turn accepted")
+	}
+}
+
+func TestAgyImageTurnStagesReadOnlyImagesAndAllowsViewFile(t *testing.T) {
+	ws := t.TempDir()
+	imgSrc := filepath.Join(t.TempDir(), "frame.png")
+	if err := os.WriteFile(imgSrc, []byte("pngbytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(t.TempDir(), "agy")
+	script := `#!/bin/sh
+args="$*"
+stdin=$(cat)
+case "$args" in
+  *".videoflow-images-"*) ;;
+  *) echo "missing staged dir in args: $args" >&2; exit 2 ;;
+esac
+case "$args" in
+  *'"command(*)"'*) ;;
+  *) echo "missing command(*) deny: $args" >&2; exit 2 ;;
+esac
+case "$args" in
+  *'"write_file(*)"'*) ;;
+  *) echo "missing write_file(*) deny: $args" >&2; exit 2 ;;
+esac
+case "$args" in
+  *'"read_file('*'"'*) ;;
+  *) echo "missing read_file allow: $args" >&2; exit 2 ;;
+esac
+case "$stdin" in
+  *"read_file"*) ;;
+  *) echo "missing read_file instruction in stdin: $stdin" >&2; exit 2 ;;
+esac
+case "$stdin" in
+  *".videoflow-images-"*"img-0.png"*) ;;
+  *) echo "missing staged image in stdin: $stdin" >&2; exit 2 ;;
+esac
+printf '%s\n' \
+  '{"event":"init","conversation_id":"img-conv"}' \
+  '{"event":"result","result":{"conversation_id":"img-conv","status":"SUCCESS","response":"{\"ok\":true}"}}'
+`
+	if err := os.WriteFile(executable, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	result, err := (&Runner{Agy: executable}).Run(context.Background(), Request{
+		Engine:    "agy",
+		Workspace: ws,
+		Prompt:    "describe picture",
+		Images:    []string{imgSrc},
+	}, func(string) error { return nil })
+	if err != nil || string(result) != `{"ok":true}` {
+		t.Fatalf("result %s err %v", result, err)
+	}
+	leftover, _ := filepath.Glob(filepath.Join(ws, ".videoflow-images-*"))
+	if len(leftover) != 0 {
+		t.Fatalf("staged image dir was not cleaned up: %v", leftover)
+	}
+}
+
+func TestParseAgyModelsStripsEffortSuffixAndDeduplicates(t *testing.T) {
+	raw := "\nFetching available models...\n" +
+		"gemini-4-neon-high\tGemini 4 Neon (High)\n" +
+		"gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n" +
+		"gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n" +
+		"gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n" +
+		"Error: Something extra\n"
+	got := ParseAgyModels(raw)
+	want := []string{"gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	fallback := ParseAgyModels("Fetching available models...\nError: Please sign in.\n")
+	if len(fallback) == 0 || fallback[0] != "gemini-4-neon" {
+		t.Fatalf("unexpected fallback %v", fallback)
+	}
+}

@@ -7,8 +7,8 @@
   import { Button } from '$lib/components/ui/button';
   import * as Card from '$lib/components/ui/card';
   import { Separator } from '$lib/components/ui/separator';
-  import { childList, resolve } from './a2ui.mjs';
-  import type { A2UIComponent, Surface } from './a2ui.d.mts';
+  import { childList, resolve } from './a2ui';
+  import type { A2UIComponent, Surface } from './a2ui';
   import Self from './A2UINode.svelte';
 
   let {

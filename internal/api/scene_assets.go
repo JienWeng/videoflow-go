@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/go-chi/chi/v5"
 	"net/http"
 	"time"
@@ -56,14 +57,31 @@ func (s *Server) sceneReferenceState(ctx context.Context, scene *models.Scene) (
 	if _, snapshot, e := s.directorGenerationContext(guidedStoryContext(ctx, *scene.ProjectID, nil), scene.ProjectID, scene.ID, nil); e == nil {
 		current = snapshot.Revision
 	}
-	ready := len(missing) == 0 && len(missingCharacters) == 0 && len(references) <= 8
+	const referenceLimit = 8
+	hasMissing := len(missing) > 0 || len(missingCharacters) > 0
+	hasExcludedOrUnavailable := false
+	overLimit := len(references) > referenceLimit
+	ready := !hasMissing && !overLimit
 	for i := range references {
 		a := &references[i]
 		if !models.ReferenceApproved(a.MetadataJSON) {
+			hasExcludedOrUnavailable = true
 			ready = false
 		}
 		if _, e := s.imageURL(a); e != nil {
+			hasExcludedOrUnavailable = true
 			ready = false
+		}
+	}
+	referenceBlockReason := ""
+	if !ready {
+		switch {
+		case overLimit:
+			referenceBlockReason = "too_many_references"
+		case hasExcludedOrUnavailable && !hasMissing:
+			referenceBlockReason = "excluded_references"
+		default:
+			referenceBlockReason = "missing_references"
 		}
 	}
 	inputRevision, e := s.sceneInputRevision(scene)
@@ -72,14 +90,14 @@ func (s *Server) sceneReferenceState(ctx context.Context, scene *models.Scene) (
 	}
 	boardReady := false
 	activeBoard := ""
-	active := models.IDList(scene.AssetIDsJSON)
-	activeIDs := map[string]bool{}
-	for _, id := range active {
-		activeIDs[id] = true
-	}
+	boardsByID := make(map[string]*models.Asset, len(boards))
 	for i := range boards {
-		a := &boards[i]
-		if !ready || !activeIDs[a.ID] || !models.ReferenceApproved(a.MetadataJSON) {
+		boardsByID[boards[i].ID] = &boards[i]
+	}
+	active := models.IDList(scene.AssetIDsJSON)
+	for i := len(active) - 1; i >= 0; i-- {
+		a := boardsByID[active[i]]
+		if a == nil || !ready || !models.ReferenceApproved(a.MetadataJSON) {
 			continue
 		}
 		var metadata struct {
@@ -95,12 +113,54 @@ func (s *Server) sceneReferenceState(ctx context.Context, scene *models.Scene) (
 		}
 		if _, e := s.imageURL(a); e == nil {
 			boardReady = true
-			if activeBoard == "" {
-				activeBoard = a.ID
-			}
+			activeBoard = a.ID
+			break
 		}
 	}
-	return map[string]any{"scene_id": scene.ID, "title": scene.Title, "updated_at": scene.UpdatedAt, "asset_ids": s.sceneBoundAssets(scene), "references": references, "storyboards": boards, "missing_asset_ids": missing, "missing_character_ids": missingCharacters, "references_ready": ready, "storyboard_ready": boardReady, "active_storyboard_id": activeBoard, "scene_input_revision": inputRevision, "context_revision": current}, nil
+	return map[string]any{"scene_id": scene.ID, "title": scene.Title, "updated_at": scene.UpdatedAt, "asset_ids": s.sceneBoundAssets(scene), "references": references, "storyboards": boards, "missing_asset_ids": missing, "missing_character_ids": missingCharacters, "references_ready": ready, "reference_limit": referenceLimit, "reference_block_reason": referenceBlockReason, "storyboard_ready": boardReady, "active_storyboard_id": activeBoard, "scene_input_revision": inputRevision, "context_revision": current}, nil
+}
+
+// latestSceneStoryboard returns the scene's most recently selected non-rejected storyboard
+// (matching AssetIDsJSON order first, falling back to newest created storyboard), or nil.
+func latestSceneStoryboard(scene *models.Scene, boards []models.Asset) *models.Asset {
+	byID := make(map[string]*models.Asset, len(boards))
+	for i := range boards {
+		byID[boards[i].ID] = &boards[i]
+	}
+	ids := models.IDList(scene.AssetIDsJSON)
+	for i := len(ids) - 1; i >= 0; i-- {
+		if a := byID[ids[i]]; a != nil && models.ReferenceApproved(a.MetadataJSON) {
+			return a
+		}
+	}
+	for i := range boards {
+		if models.ReferenceApproved(boards[i].MetadataJSON) {
+			return &boards[i]
+		}
+	}
+	return nil
+}
+
+// setSceneTransitionStoryboard pins production.transition to "storyboard" so auto-chaining
+// does not override an explicitly tweaked, selected, or uploaded scene opening image.
+func setSceneTransitionStoryboard(scene *models.Scene) {
+	if scene == nil {
+		return
+	}
+	var doc map[string]any
+	if len(scene.SceneJSON) > 0 {
+		_ = json.Unmarshal(scene.SceneJSON, &doc)
+	}
+	if doc == nil {
+		doc = map[string]any{}
+	}
+	prod, _ := doc["production"].(map[string]any)
+	if prod == nil {
+		prod = map[string]any{}
+	}
+	prod["transition"] = "storyboard"
+	doc["production"] = prod
+	scene.SceneJSON = voiceJSON(doc)
 }
 func (s *Server) handleSceneReferences(w http.ResponseWriter, r *http.Request) {
 	project, err := s.activeProjectID(r.Context())
@@ -131,7 +191,7 @@ func (s *Server) handleSetSceneReference(w http.ResponseWriter, r *http.Request)
 			http.Error(w, "asset not found", 404)
 			return
 		}
-		if asset.Type != "prop" && asset.Type != "location" {
+		if asset.Type != "prop" && !isLocationType(asset.Type) {
 			http.Error(w, "choose a prop or location; character references follow the scene cast", 400)
 			return
 		}
@@ -173,8 +233,10 @@ func (s *Server) handleSetSceneReference(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		previous, e := s.database.GetAsset(body.Replace)
-		if e != nil || previous.ProjectID == nil || *previous.ProjectID != project || previous.Type != asset.Type || assetVariantGroup(previous) != assetVariantGroup(asset) {
-			http.Error(w, "replacement must be a version of the same project asset", 409)
+		bothLocations := e == nil && isLocationType(previous.Type) && isLocationType(asset.Type)
+		sameVariant := e == nil && previous.Type == asset.Type && assetVariantGroup(previous) == assetVariantGroup(asset)
+		if e != nil || previous.ProjectID == nil || *previous.ProjectID != project || (!bothLocations && !sameVariant) {
+			http.Error(w, "replacement must be another background or a version of the same project asset", 409)
 			return
 		}
 	}
@@ -235,10 +297,146 @@ func (s *Server) sceneBoundAssets(scene *models.Scene) []string {
 			continue
 		}
 		asset, err := s.database.GetAsset(id)
-		if err == nil && asset.ProjectID != nil && scene.ProjectID != nil && *asset.ProjectID == *scene.ProjectID && (asset.Type == "prop" || asset.Type == "location") {
+		if err == nil && asset.ProjectID != nil && scene.ProjectID != nil && *asset.ProjectID == *scene.ProjectID && (asset.Type == "prop" || isLocationType(asset.Type)) {
 			ids = append(ids, id)
 			seen[id] = true
 		}
 	}
 	return ids
+}
+
+func (s *Server) bindLocationToScene(project, sceneID, assetID string, replaceExisting bool) error {
+	scene, err := s.database.GetScene(sceneID)
+	if err != nil || scene.ProjectID == nil || *scene.ProjectID != project {
+		return fmt.Errorf("scene not found")
+	}
+	existing := []string{}
+	already := false
+	for _, id := range s.sceneBoundAssets(scene) {
+		if id == assetID {
+			already = true
+		}
+		if a, e := s.database.GetAsset(id); e == nil && isLocationType(a.Type) {
+			existing = append(existing, id)
+		}
+	}
+	if replaceExisting {
+		replaceID := ""
+		for _, oldID := range existing {
+			if oldID == assetID {
+				continue
+			}
+			if replaceID == "" && !already {
+				replaceID = oldID
+				continue
+			}
+			if e := s.database.SetSceneReference(project, scene.ID, oldID, false, "", scene.UpdatedAt); e != nil {
+				return e
+			}
+			scene, err = s.database.GetScene(sceneID)
+			if err != nil {
+				return err
+			}
+		}
+		if !already {
+			if e := s.database.SetSceneReference(project, scene.ID, assetID, true, replaceID, scene.UpdatedAt); e != nil {
+				return e
+			}
+		}
+	} else if !already {
+		if e := s.database.SetSceneReference(project, scene.ID, assetID, true, "", scene.UpdatedAt); e != nil {
+			return e
+		}
+	}
+	s.broker.Publish(map[string]any{"type": "scene_references_changed", "scene_id": sceneID})
+	return nil
+}
+
+func (s *Server) handleBatchBackground(w http.ResponseWriter, r *http.Request) {
+	project, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", 400)
+		return
+	}
+	var body struct {
+		AssetID         string   `json:"asset_id"`
+		SceneIDs        []string `json:"scene_ids"`
+		ScriptID        string   `json:"script_id"`
+		AllScenes       bool     `json:"all_scenes"`
+		ReplaceExisting *bool    `json:"replace_existing"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&body) != nil || body.AssetID == "" {
+		http.Error(w, "asset_id is required", 400)
+		return
+	}
+	asset, err := s.database.GetAsset(body.AssetID)
+	if err != nil || asset.ProjectID == nil || *asset.ProjectID != project {
+		http.Error(w, "background asset not found", 404)
+		return
+	}
+	if !isLocationType(asset.Type) {
+		http.Error(w, "choose a location or background asset", 400)
+		return
+	}
+	var metadata map[string]any
+	_ = json.Unmarshal(asset.MetadataJSON, &metadata)
+	if metadata["consistency_review"] == "rejected" {
+		http.Error(w, "rejected assets cannot be used as scene references", 409)
+		return
+	}
+	if _, err = s.imageURL(asset); err != nil {
+		http.Error(w, "asset image is unavailable", 409)
+		return
+	}
+	allScenes, err := s.database.ListScenes(project)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	byID := map[string]models.Scene{}
+	for _, sc := range allScenes {
+		byID[sc.ID] = sc
+	}
+	targets := []string{}
+	seen := map[string]bool{}
+	if len(body.SceneIDs) > 0 {
+		for _, id := range body.SceneIDs {
+			if _, ok := byID[id]; !ok {
+				http.Error(w, "scene not found in active project", 404)
+				return
+			}
+			if !seen[id] {
+				seen[id] = true
+				targets = append(targets, id)
+			}
+		}
+	} else if body.ScriptID != "" {
+		for _, sc := range allScenes {
+			if sc.ScriptID != nil && *sc.ScriptID == body.ScriptID && !seen[sc.ID] {
+				seen[sc.ID] = true
+				targets = append(targets, sc.ID)
+			}
+		}
+	} else if body.AllScenes {
+		for _, sc := range allScenes {
+			if !seen[sc.ID] {
+				seen[sc.ID] = true
+				targets = append(targets, sc.ID)
+			}
+		}
+	}
+	if len(targets) == 0 {
+		http.Error(w, "choose at least one scene or story", 400)
+		return
+	}
+	replace := body.ReplaceExisting == nil || *body.ReplaceExisting
+	for _, sceneID := range targets {
+		if err = s.bindLocationToScene(project, sceneID, asset.ID, replace); err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+	}
+	writeJSON(w, 200, map[string]any{"asset_id": asset.ID, "updated_scene_ids": targets})
 }

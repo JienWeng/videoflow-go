@@ -31,7 +31,7 @@ async function refresh(): Promise<void> {
   try {
     const [ops, jobs] = await Promise.all([
       get<(Op & { created_at: string })[]>(`/ops?limit=${MAX_ITEMS}`),
-      get<RenderJob[]>('/render-jobs')
+      get<RenderJob[]>('/render-jobs?summary=1')
     ]);
     const merged: ActivityItem[] = [
       ...ops.map((o) => ({

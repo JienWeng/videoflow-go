@@ -1,6 +1,9 @@
 <script lang="ts">
-  import { friendlyError } from '$lib/errors';
+  import { errorAction, friendlyError } from '$lib/errors';
   import { editOutputHref } from '$lib/editor/links';
+  import { get } from '$lib/api';
+  import type { PendingGenerationRequest } from '$lib/api-types';
+  import { onMount } from 'svelte';
   import { fade } from 'svelte/transition';
   import {
     Loader2,
@@ -16,18 +19,57 @@
   import { Badge } from '$lib/components/ui/badge';
   import { activity, type ActivityItem } from '$lib/activity.svelte';
 
-  /** Where a "retry" CTA should take the user for a failed item. */
-  function retryHref(item: ActivityItem): string {
-    if (item.output_id) return editOutputHref(item.output_id);
-    return '/render';
-  }
-  function retryLabel(item: ActivityItem): string {
-    return item.kind === 'render' ? 'Re-render' : 'Retry';
+  /** Actionable link and label for failed or unconfirmed background activity. */
+  function recoveryAction(item: ActivityItem): { label: string; href: string } {
+    if (item.status === 'reconciliation_required') {
+      return {
+        label: 'Check video job',
+        href: item.scene_id ? `/render?scene_id=${encodeURIComponent(item.scene_id)}` : '/render'
+      };
+    }
+    const act = errorAction(item.error);
+    if (act) return act;
+    if (item.output_id) {
+      return { label: item.kind === 'render' ? 'Re-render' : 'Open editor', href: editOutputHref(item.output_id) };
+    }
+    if (item.kind === 'render') {
+      return {
+        label: 'Re-render',
+        href: item.scene_id ? `/render?scene_id=${encodeURIComponent(item.scene_id)}` : '/render'
+      };
+    }
+    if (item.kind === 'storyboard' || item.kind === 'shots' || item.kind === 'assets') {
+      return {
+        label: 'Review scene',
+        href: item.scene_id ? `/scenes?scene_id=${encodeURIComponent(item.scene_id)}` : '/scenes'
+      };
+    }
+    if (item.kind === 'style_ingest') {
+      return { label: 'Open style setup', href: '/settings#style' };
+    }
+    if (item.kind === 'caption') {
+      return { label: 'Open Finishing', href: '/?view=edit&panel=finishing' };
+    }
+    return { label: 'Retry', href: '/render' };
   }
 
   let {compact=false}:{compact?:boolean}=$props();
   let open = $state(false);
   let root: HTMLDivElement | undefined = $state();
+  let pendingRequests = $state<PendingGenerationRequest[]>([]);
+
+  async function refreshPending() {
+    try {
+      const rows = await get<PendingGenerationRequest[] | null>('/generation-requests');
+      pendingRequests = rows ?? [];
+    } catch {
+      /* optional banner — keep last state */
+    }
+  }
+
+  onMount(() => {
+    void refreshPending();
+  });
 
   const LABELS: Record<string, string> = {
     storyboard: 'Storyboard',
@@ -83,6 +125,13 @@
   }
 
   const hasRunning = $derived(activity.runningCount > 0);
+  const attentionCount = $derived(
+    activity.items.filter((i) => i.status === 'failed' || i.status === 'reconciliation_required').length +
+      pendingRequests.length
+  );
+  function isCanceled(item: ActivityItem): boolean {
+    return item.status === 'canceled' || item.status === 'cancelled';
+  }
 </script>
 
 <svelte:window onclick={onWindowClick} onkeydown={onWindowKeydown} />
@@ -112,13 +161,42 @@
         {/if}
       </div>
 
-      {#if activity.items.length === 0}
+      {#if pendingRequests.length > 0}
+        <div class="border-b border-border bg-amber-500/10 px-3 py-2 text-xs">
+          <div class="flex items-center justify-between gap-2 font-medium text-amber-200">
+            <span>Interrupted requests ({pendingRequests.length})</span>
+            <a
+              href="/settings#advanced"
+              onclick={() => (open = false)}
+              class="underline underline-offset-2 hover:text-foreground"
+            >Review &amp; unlock</a>
+          </div>
+          <ul class="mt-1 space-y-1">
+            {#each pendingRequests.slice(0, 3) as req (req.key)}
+              <li class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                <span class="truncate">{req.label || req.path || 'Generation request'}{req.project_name ? ` · ${req.project_name}` : ''}</span>
+                <span class="shrink-0">{timeAgo(req.created_at)}</span>
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
+
+      {#if activity.items.length === 0 && pendingRequests.length === 0}
         <div class="px-3 py-4 text-sm text-muted-foreground">No background activity yet.</div>
-      {:else}
+      {:else if activity.items.length > 0}
         <ul class="max-h-80 overflow-y-auto">
           {#each activity.items.slice(0, 10) as item (item.id)}
             {@const Icon = kindIcon(item)}
-            <li class="px-3 py-2 hover:bg-accent/50 {item.status === 'failed' ? 'border-l-2 border-destructive' : ''}">
+            {@const needsAttention = item.status === 'reconciliation_required'}
+            {@const canceled = isCanceled(item)}
+            <li
+              class="px-3 py-2 hover:bg-accent/50 {item.status === 'failed'
+                ? 'border-l-2 border-destructive'
+                : needsAttention
+                  ? 'border-l-2 border-amber-500'
+                  : ''}"
+            >
               <div class="flex items-center gap-2">
                 <Icon class="size-3.5 shrink-0 text-muted-foreground" />
                 <span class="text-sm font-medium truncate flex-1">{label(item)}</span>
@@ -128,6 +206,10 @@
                     <Badge variant="secondary" class="animate-pulse text-[10px] px-1.5 py-0">running</Badge>
                   {:else if item.status === 'failed'}
                     <Badge variant="destructive" class="text-[10px] px-1.5 py-0">failed</Badge>
+                  {:else if needsAttention}
+                    <Badge variant="outline" class="border-amber-500/60 text-amber-400 text-[10px] px-1.5 py-0">Needs attention</Badge>
+                  {:else if canceled}
+                    <Badge variant="secondary" class="text-[10px] px-1.5 py-0">canceled</Badge>
                   {:else}
                     <Badge class="text-[10px] px-1.5 py-0">done</Badge>
                   {/if}
@@ -138,19 +220,28 @@
                   {item.scene_id ?? item.output_id}
                 </div>
               {/if}
-              {#if item.status === 'failed'}
-                {@const errorText = friendlyError(item.error)}
-                <div class="mt-0.5 pl-5 text-[10px] text-destructive" title={item.error?.trim() || errorText}>
+              {#if item.status === 'failed' || needsAttention}
+                {@const errorText = friendlyError(
+                  item.error,
+                  needsAttention
+                    ? 'Provider submission unconfirmed — check My videos before retrying.'
+                    : 'Failed without details.'
+                )}
+                {@const action = recoveryAction(item)}
+                <div
+                  class="mt-0.5 pl-5 text-[10px] {needsAttention ? 'text-amber-300' : 'text-destructive'}"
+                  title={item.error?.trim() || errorText}
+                >
                   {errorText}
                 </div>
                 <div class="mt-1 pl-5">
                   <a
-                    href={retryHref(item)}
+                    href={action.href}
                     onclick={() => (open = false)}
                     class="inline-flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent"
                   >
                     <RefreshCw class="size-3" />
-                    {retryLabel(item)}
+                    {action.label}
                   </a>
                 </div>
               {/if}
@@ -163,11 +254,24 @@
 
   <button
     type="button"
-    onclick={() => (open = !open)}
-    aria-label={hasRunning?`Activity, ${activity.runningCount} running`:'Activity'}
-    title={compact?(hasRunning?`Activity, ${activity.runningCount} running`:'Activity'):undefined}
+    onclick={() => {
+      open = !open;
+      if (open) void refreshPending();
+    }}
+    aria-label={hasRunning
+      ? `Activity, ${activity.runningCount} running`
+      : attentionCount > 0
+        ? `Activity, ${attentionCount} need attention`
+        : 'Activity'}
+    title={compact
+      ? hasRunning
+        ? `Activity, ${activity.runningCount} running`
+        : attentionCount > 0
+          ? `Activity, ${attentionCount} need attention`
+          : 'Activity'
+      : undefined}
     class="relative flex min-h-11 w-full items-center gap-2 rounded-md py-1.5 text-sm hover:bg-accent {compact?'justify-center px-0':'px-2'}
-           {hasRunning ? 'text-primary font-medium' : 'text-muted-foreground'}"
+           {hasRunning ? 'text-primary font-medium' : attentionCount > 0 ? 'text-amber-400 font-medium' : 'text-muted-foreground'}"
     aria-expanded={open}
   >
     {#if hasRunning}
@@ -176,6 +280,11 @@
     {:else}
       <History class="size-4" />
       <span class={compact?'sr-only':''}>Activity</span>
+      {#if attentionCount > 0}
+        <span class="ml-auto inline-flex items-center justify-center rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 {compact ? 'absolute top-1.5 right-1.5 ml-0 px-1 py-0 size-2 text-transparent' : ''}">
+          {compact ? '' : attentionCount}
+        </span>
+      {/if}
     {/if}
   </button>
 </div>

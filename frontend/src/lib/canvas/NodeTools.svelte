@@ -1,5 +1,5 @@
 <script lang="ts">
- import {nodeTools} from './tools.mjs';
+ import {nodeTools} from './tools';
  import {Button} from '$lib/components/ui/button';
  let {kind,id,data={}}:{kind:string;id:string;data?:Record<string,unknown>}=$props();
 </script>

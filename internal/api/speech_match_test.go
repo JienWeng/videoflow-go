@@ -4,7 +4,21 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"videoflow-go/internal/providers"
 )
+
+func heardSpans(lines []string, words []providers.SpokenWord) [][2]float64 {
+	matches, _ := alignHeard(lines, words)
+	spans := make([][2]float64, len(lines))
+	for i, m := range matches {
+		spans[i] = [2]float64{-1, -1}
+		if m.heard() && !m.Guessed {
+			spans[i] = [2]float64{words[m.First].Start, words[m.Last].End}
+		}
+	}
+	return spans
+}
 
 func TestSpeechSimilarityCountsCharactersForChineseAndWordsOtherwise(t *testing.T) {
 	cases := []struct {

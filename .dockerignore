@@ -1,5 +1,7 @@
 .git
-.codegraph
+.github
+.claude
+.impeccable
 .env*
 **/.env*
 **/node_modules
@@ -7,7 +9,11 @@
 frontend/build
 bin
 dist
-electron/payload
+docs
+scripts
+electron
+handbook
+compose.override.yml
 storage
 **/*.sqlite*
 __pycache__

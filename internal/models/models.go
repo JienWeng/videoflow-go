@@ -162,20 +162,6 @@ type Op struct {
 	UpdatedAt  time.Time       `json:"updated_at"`
 }
 
-// AppSetting table
-type AppSetting struct {
-	Key   string          `json:"key"`
-	Value json.RawMessage `json:"value"`
-}
-
-// ProviderSecret table
-type ProviderSecret struct {
-	Provider  string    `json:"provider"`
-	APIKey    string    `json:"api_key"`
-	BaseURL   *string   `json:"base_url"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
-
 // Connection table
 type Connection struct {
 	Name      string    `json:"name"`
@@ -196,16 +182,6 @@ type Revision struct {
 	EntityID     string          `json:"entity_id"`
 	SnapshotJSON json.RawMessage `json:"snapshot_json"`
 	CreatedAt    time.Time       `json:"created_at"`
-}
-
-// CaptionSegment
-type CaptionSegment struct {
-	ID          string  `json:"id,omitempty"`
-	CharacterID string  `json:"character_id,omitempty"`
-	Language    string  `json:"language,omitempty"`
-	Start       float64 `json:"start"`
-	End         float64 `json:"end"`
-	Text        string  `json:"text"`
 }
 
 // Graph Response

@@ -13,7 +13,7 @@ import (
 func TestRecoverySkillInstalledInResumedWorkspaces(t *testing.T) {
 	s := routerServer(t, nil)
 	project, _ := s.database.GetActiveProjectID()
-	for _, engine := range []string{"claude", "codex"} {
+	for _, engine := range []string{"claude", "codex", "agy"} {
 		session, e := s.database.CreateDirectorSession(project, engine, "Recovery")
 		if e != nil {
 			t.Fatal(e)
@@ -27,6 +27,9 @@ func TestRecoverySkillInstalledInResumedWorkspaces(t *testing.T) {
 		}
 		if _, e = s.directorWorkspace(session); e != nil {
 			t.Fatal(e)
+		}
+		if _, e = os.Stat(filepath.Join(base, "GEMINI.md")); e != nil {
+			t.Fatal("missing GEMINI.md:", e)
 		}
 		for _, root := range []string{".agents", ".claude"} {
 			data, e := os.ReadFile(filepath.Join(base, root, "skills", "studio-recovery", "SKILL.md"))

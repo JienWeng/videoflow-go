@@ -106,6 +106,7 @@ func useFakeEngine(t *testing.T, s *Server, url string) {
 	}
 	s.directorRunner.Codex = fake
 	s.directorRunner.Claude = filepath.Join(dir, "claude-is-not-installed")
+	s.directorRunner.Agy = filepath.Join(dir, "agy-is-not-installed")
 	project, err := s.database.GetActiveProjectID()
 	if err != nil {
 		t.Fatal(err)

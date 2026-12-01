@@ -1,25 +1,32 @@
 # VideoFlow Go
 
-VideoFlow is a desktop app for creating AI-assisted videos. It includes the app, local engine, and media tools; you do not need to install Go, Python, or FFmpeg to run it. AI text planning uses a separately installed and authenticated Codex or Claude Code CLI; optional tools have their own prerequisites.
+VideoFlow is a local-first AI video production studio built with a Go backend and SvelteKit frontend. Text planning uses a locally signed-in Codex or Claude Code CLI; media generation uses your own keys for fal.ai, Google Gemini, BytePlus ModelArk, ArgoLink, OpenRouter, OpenAI, Fish Audio, or ElevenLabs.
 
-## Use the app
+## Quick start (Docker)
 
-1. Download the [latest Electron preview](https://github.com/JienWeng/videoflow-go/releases/tag/v0.4.0-electron-preview.1) for your Mac processor. Mac builds are ad-hoc previews, not Apple-notarized.
-2. Mac: open the matching DMG and drag VideoFlow to Applications. New Linux installers are pending clean-install verification because the CI runner could not resolve Ubuntu package servers; use the source/browser route below. Quit the old app before replacing it; existing projects stay in your user data folder.
-3. In **Settings**, configure the keys required by your version. Current source uses local Claude Code/Codex sessions for all text, makes video with Seedance through fal.ai, BytePlus, OpenRouter or ArgoLink, and uses OpenRouter to read pictures. See [provider setup](docs/PROVIDERS.md). Older v0.3.2 packages use OpenRouter only. AI generation requires internet access and provider credits.
-4. Create/select an AI session in Studio, describe your story in Chat, and click canvas nodes to edit Details. Review keyframes and proposals before paid generation.
+Prerequisites: Git and Docker with Docker Compose.
 
-New to VideoFlow? Follow the [desktop quick start](docs/ELECTRON-START-HERE.txt), then use the [VideoFlow handbook](docs/handbook/README.md) for projects, providers, scenes, renders, and troubleshooting.
+```sh
+git clone https://github.com/JienWeng/videoflow-go.git
+cd videoflow-go
+docker compose up --build -d
+```
 
-## Installation and later testing
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
 
-[Download llms.txt](https://raw.githubusercontent.com/JienWeng/videoflow-go/main/llms.txt) for local installation, updates, data storage and a staged test checklist. Future native ZIPs include the guide; it is documentation, not an installer.
+Sign in to Codex or Claude Code inside the backend container for local text planning:
 
-The v0.4.0 Electron preview includes the new canvas workspace, consolidated Settings, native sessions and current providers. The older [v0.3.2 browser-launcher ZIP](https://github.com/JienWeng/videoflow-go/releases/tag/v0.3.2-browser-preview.1) remains available but uses an older architecture. To run from source instead, use `docker compose up --build -d` and open `http://127.0.0.1:8080`. See the [character-to-export workflow](docs/BROWSER-WORKFLOW.md).
+```sh
+docker compose exec backend codex login --device-auth
+# or
+docker compose exec backend claude auth login
+```
+
+Configure image, video, voice, and listening providers under **Settings → AI setup** and **Settings → AI connections** (see [provider setup](docs/PROVIDERS.md)), then open **Studio** (`/`) to describe your story in Chat.
 
 ## Run from source
 
-For contributors and local development:
+For contributors and local development (requires Go, Node 24, and FFmpeg/FFprobe):
 
 ```sh
 make build
@@ -34,11 +41,14 @@ npm install
 npm run dev -- --host 127.0.0.1
 ```
 
-Open [http://localhost:5173](http://localhost:5173). For Docker web deployment or desktop packaging, see [build and deployment instructions](docs/ELECTRON-AND-WEB.md).
+Open [http://localhost:5173](http://localhost:5173).
 
-## Other guides
+## Documentation
 
-- [Local sessions, character consistency and editing](docs/LOCAL-DIRECTOR.md)
-
-- [Browser launcher quick start](docs/QUICKSTART.txt) — for the legacy native ZIP launcher.
+- [Installation & test checklist](llms.txt)
+- [VideoFlow handbook](docs/handbook/README.md)
+- [Provider routing & capabilities](docs/PROVIDERS.md)
+- [Local director sessions, voices & editing](docs/LOCAL-DIRECTOR.md)
+- [Browser workflow & recovery](docs/BROWSER-WORKFLOW.md)
+- [Browser launcher quick start](docs/QUICKSTART.txt) — for native ZIP downloads
 - [Release notes](docs/release-notes.md)

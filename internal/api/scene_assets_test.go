@@ -307,3 +307,84 @@ func TestSceneContentChangesInvalidateReviewedStoryboardAndQueuedRender(t *testi
 		t.Fatal("project visual style did not invalidate scene input revision")
 	}
 }
+
+func TestLocationSwapBatchAndTypeChangeAndCleanGeneration(t *testing.T) {
+	png := []byte{137, 80, 78, 71, 13, 10, 26, 10}
+	s := routerServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/models":
+			w.Write([]byte(`{"data":[{"id":"openai/gpt-4o-mini","architecture":{"output_modalities":["text"]}}]}`))
+		case "/chat/completions":
+			json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": `{"prompt":"Sunlit stone harbor quay"}`}}}})
+		case "/images/models":
+			w.Write([]byte(`{"data":[{"id":"openai/gpt-image-2","supported_parameters":{"input_references":{"type":"array"},"aspect_ratio":{"type":"enum","values":["16:9","1:1"]}}}]}`))
+		case "/images":
+			json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO1cAAAAASUVORK5CYII=", "media_type": "image/png"}}})
+		default:
+			w.WriteHeader(500)
+		}
+	})
+	project, _ := s.database.GetActiveProjectID()
+	_ = os.WriteFile(filepath.Join(s.cfg.StorageRoot, "a.png"), png, 0600)
+	_ = os.WriteFile(filepath.Join(s.cfg.StorageRoot, "b.png"), png, 0600)
+	_ = os.WriteFile(filepath.Join(s.cfg.StorageRoot, "c.png"), png, 0600)
+
+	locA := &models.Asset{ProjectID: &project, Type: "location", Name: "Cafe", FilePath: "storage/a.png", MetadataJSON: []byte(`{}`)}
+	locB := &models.Asset{ProjectID: &project, Type: "background", Name: "Library", FilePath: "storage/b.png", MetadataJSON: []byte(`{}`)}
+	other := &models.Asset{ProjectID: &project, Type: "other", Name: "Rooftop", FilePath: "storage/c.png", MetadataJSON: []byte(`{}`)}
+	for _, a := range []*models.Asset{locA, locB, other} {
+		_ = s.database.CreateAsset(a)
+	}
+	sc1 := &models.Scene{ProjectID: &project, SceneOrder: 1, Title: "Scene 1"}
+	sc2 := &models.Scene{ProjectID: &project, SceneOrder: 2, Title: "Scene 2"}
+	_ = s.database.CreateScene(sc1)
+	_ = s.database.CreateScene(sc2)
+
+	// Attach locA then swap to locB across different variant groups.
+	attachA := call(t, s, "POST", "/scenes/"+sc1.ID+"/references/"+locA.ID, fmt.Sprintf(`{"expected_updated_at":%q}`, sc1.UpdatedAt.Format(time.RFC3339Nano)))
+	if attachA.Code != 200 {
+		t.Fatalf("attach locA: %d %s", attachA.Code, attachA.Body.String())
+	}
+	sc1, _ = s.database.GetScene(sc1.ID)
+	swap := call(t, s, "POST", "/scenes/"+sc1.ID+"/references/"+locB.ID, fmt.Sprintf(`{"expected_updated_at":%q,"replace_asset_id":%q}`, sc1.UpdatedAt.Format(time.RFC3339Nano), locA.ID))
+	if swap.Code != 200 || !strings.Contains(swap.Body.String(), locB.ID) || strings.Contains(swap.Body.String(), locA.ID) {
+		t.Fatalf("swap location failed: %d %s", swap.Code, swap.Body.String())
+	}
+
+	// PATCH /assets/{id} reclassifies other -> background (stored as location).
+	reclass := call(t, s, "PATCH", "/assets/"+other.ID, fmt.Sprintf(`{"expected_updated_at":%q,"type":"background"}`, other.UpdatedAt.Format(time.RFC3339Nano)))
+	if reclass.Code != 200 || !strings.Contains(reclass.Body.String(), `"type":"location"`) {
+		t.Fatalf("PATCH asset type failed: %d %s", reclass.Code, reclass.Body.String())
+	}
+
+	// POST /scenes/batch-background applies other (now location) across all scenes.
+	batch := call(t, s, "POST", "/scenes/batch-background", fmt.Sprintf(`{"asset_id":%q,"all_scenes":true,"replace_existing":true}`, other.ID))
+	if batch.Code != 200 {
+		t.Fatalf("batch-background: %d %s", batch.Code, batch.Body.String())
+	}
+	for _, scID := range []string{sc1.ID, sc2.ID} {
+		loaded, _ := s.database.GetScene(scID)
+		ids := s.sceneBoundAssets(loaded)
+		if len(ids) != 1 || ids[0] != other.ID {
+			t.Fatalf("scene %s bound assets=%v, want [%s]", scID, ids, other.ID)
+		}
+	}
+
+	// POST /assets/generate with type=background + scene_id + replace_locations attaches cleanly.
+	gen := call(t, s, "POST", "/assets/generate", fmt.Sprintf(`{"name":"Harbor","prompt":"Sunlit stone harbor quay","type":"background","aspect_ratio":"16:9","scene_id":%q,"replace_locations":true}`, sc1.ID))
+	if gen.Code != 200 {
+		t.Fatalf("generate background: %d %s", gen.Code, gen.Body.String())
+	}
+	var genResp struct {
+		AssetIDs []string       `json:"asset_ids"`
+		Assets   []models.Asset `json:"assets"`
+	}
+	if json.Unmarshal(gen.Body.Bytes(), &genResp) != nil || len(genResp.Assets) != 1 || genResp.Assets[0].Type != "location" || genResp.Assets[0].Description != "Sunlit stone harbor quay" {
+		t.Fatalf("unexpected generate response: %s", gen.Body.String())
+	}
+	loaded1, _ := s.database.GetScene(sc1.ID)
+	ids1 := s.sceneBoundAssets(loaded1)
+	if len(ids1) != 1 || ids1[0] != genResp.AssetIDs[0] {
+		t.Fatalf("generated background did not replace location on scene: %v vs %v", ids1, genResp.AssetIDs)
+	}
+}

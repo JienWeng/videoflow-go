@@ -53,14 +53,7 @@ func (a *AgentEngine) structured(ctx context.Context, name, system, prompt strin
 	if a.structuredRunner == nil {
 		return fmt.Errorf("no local AI session is available to write this")
 	}
-	language := "English"
-	if a.language != nil {
-		language = a.language()
-	}
-	if value, _ := ctx.Value(dialogueLanguageKey{}).(string); value != "" {
-		language = value
-	}
-	return a.structuredRunner(ctx, name, system+"\nWrite all character dialogue in "+language+".", prompt, target)
+	return a.structuredRunner(ctx, name, system+"\nWrite all character dialogue in "+a.dialogueLanguage(ctx)+".", prompt, target)
 }
 
 // --- Develop Idea ---
@@ -88,22 +81,15 @@ func (response *DevelopIdeaResponse) UnmarshalJSON(data []byte) error {
 	if len(response.Options) > 0 {
 		return nil
 	}
-	var legacy struct {
-		OptionA, OptionB struct{ Title, Hook, Narrative string }
-		Recommendation   string
-	}
 	// Legacy snake-case names are explicit; unknown historic fields are ignored.
-	var raw struct {
-		A              struct{ Title, Hook, Narrative string } `json:"option_a"`
-		B              struct{ Title, Hook, Narrative string } `json:"option_b"`
+	var legacy struct {
+		OptionA        struct{ Title, Hook, Narrative string } `json:"option_a"`
+		OptionB        struct{ Title, Hook, Narrative string } `json:"option_b"`
 		Recommendation string                                  `json:"recommendation"`
 	}
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := json.Unmarshal(data, &legacy); err != nil {
 		return err
 	}
-	legacy.OptionA = raw.A
-	legacy.OptionB = raw.B
-	legacy.Recommendation = raw.Recommendation
 	if legacy.OptionA.Title != "" && legacy.OptionB.Title != "" {
 		response.Options = []ConceptOption{{Title: legacy.OptionA.Title, Premise: legacy.OptionA.Narrative, Hook: legacy.OptionA.Hook}, {Title: legacy.OptionB.Title, Premise: legacy.OptionB.Narrative, Hook: legacy.OptionB.Hook}}
 		response.Reasoning = legacy.Recommendation
@@ -155,11 +141,12 @@ type ScriptDraft struct {
 }
 
 type CharacterDraft struct {
-	Key         string `json:"key"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Appearance  string `json:"appearance"`
-	Personality string `json:"personality"`
+	Key         string   `json:"key"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Appearance  string   `json:"appearance"`
+	Personality string   `json:"personality"`
+	VoiceRules  []string `json:"voice_rules,omitempty"`
 }
 
 func (a *AgentEngine) GenerateScript(ctx context.Context, idea string, sceneCount int, targetDuration int, aspectRatio string) (*ScriptDraft, error) {
@@ -179,7 +166,7 @@ Return a title, overall summary, and the list of scenes. For spoken dialogue/nar
 %s`, sceneCount, targetDuration, aspectRatio, ScriptSpeechRules(a.dialogueLanguage(ctx)))
 	if enabled, _ := ctx.Value(storyCharactersKey{}).(bool); enabled {
 		system += `
-Create character profiles only for additional actors the story actually needs. Return them in characters with a unique short ASCII key (letters, digits, underscore or hyphen), name, description, consistent visual appearance, and personality. Reuse selected existing characters by their exact IDs; never redefine their appearance. Do not invent database IDs. Refer to a new character as new:key in each scene's character_ids and spoken_lines.character_id. Each scene lists only the characters it uses; the narrator has an empty character_id. Keep the total cast to at most eight. Do not create extra portraits, voice profiles or unrelated characters. If no new characters are needed, characters is empty.`
+Create character profiles only for additional actors the story actually needs. Return them in characters with a unique short ASCII key (letters, digits, underscore or hyphen), name, description, consistent visual appearance, personality, and 1-3 short voice_rules strings describing consistent age, gender, pitch/timbre and speaking cadence (e.g. "6-year-old boy", "bright clear child voice", "cheerful unhurried pace"). In appearance, describe only permanent physical traits and core wardrobe — never include temporary or plot-dependent props (such as an item that gets lost, put down, or handed off) as always carried; keep props in scene summaries instead. Use only fictional cast names consistently everywhere — never slip real people's names into scenes. Reuse selected existing characters by their exact IDs; never redefine their appearance. Do not invent database IDs. Refer to a new character as new:key in each scene's character_ids and spoken_lines.character_id. Each scene lists only the characters it uses; the narrator has an empty character_id. Keep the total cast to at most eight. Do not create extra portraits, voice profiles or unrelated characters. If no new characters are needed, characters is empty.`
 	} else {
 		system += "\nDo not create character profiles: characters must be empty. Scene character_ids and spoken_lines.character_id may use only the selected cast's exact IDs, or an empty narrator ID."
 	}
@@ -311,10 +298,6 @@ type ShotDraft struct {
 	LineIDs []string `json:"spoken_line_ids,omitempty"`
 }
 
-type ShotsListDraft struct {
-	Shots []ShotDraft `json:"shots"`
-}
-
 // shotProposal accepts numeric AI timings without changing the integer timing
 // contract used by saved shots, the editor and video providers.
 type shotProposal struct {
@@ -433,6 +416,7 @@ type ChatIntentResponse struct {
 	// CharacterIDs names the characters generate_character_references draws; empty means
 	// every character without a reference picture.
 	CharacterIDs []string `json:"character_ids,omitempty"`
+	AssetID      string   `json:"asset_id,omitempty"`
 	OutputID     string   `json:"output_id,omitempty"`
 	EditorPanel  string   `json:"editor_panel,omitempty"`
 	// UserLanguage is the ISO 639-1 code of the language the user writes in.
@@ -456,6 +440,9 @@ type ChatIntentResponse struct {
 	NextEpisode bool `json:"next_episode,omitempty"`
 	// Instruction is the planner's own complete direction for the button it offers.
 	Instruction string `json:"instruction,omitempty"`
+	// EditCurrent says whether a storyboard action edits the scene's existing opening image
+	// via image-to-image (true) or draws a fresh one from scratch (false).
+	EditCurrent *bool `json:"edit_current,omitempty"`
 	// Decision says whether the planner acts, asks or only informs, with the
 	// assumptions it made. The server validates it (internal/api/chat_decision.go).
 	Decision *ChatDecision `json:"decision,omitempty"`

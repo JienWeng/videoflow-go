@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
 	"videoflow-go/internal/providers"
 )
@@ -76,23 +76,21 @@ func attachmentPreviews(ctx context.Context, attachments []chatAttachment) (path
 	if len(attachments) == 0 {
 		return nil, "", nil
 	}
-	binary, err := exec.LookPath("ffmpeg")
-	if err != nil {
+	eng := media.NewMediaEngine()
+	if !eng.Available() {
 		return nil, "", nil // The assistant still gets names and kinds, just not the pixels.
 	}
 	if dir, err = os.MkdirTemp("", "videoflow-chat-*"); err != nil {
 		return nil, "", err
 	}
-	bounded, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
 	for i, a := range attachments {
 		pattern := filepath.Join(dir, fmt.Sprintf("a%d-%%d.jpg", i))
-		filter, frames := "scale='min(1280,iw)':-2", "1"
+		filter, frames := "scale='min(1280,iw)':-2", 1
 		if a.Kind == "video" {
-			filter, frames = "fps=1/2:round=up,scale='min(768,iw)':-2", "3"
+			filter, frames = "fps=1/2:round=up,scale='min(768,iw)':-2", 3
 		}
 		// Local file decoding only. A failed preview is skipped, not fatal.
-		_ = exec.CommandContext(bounded, binary, "-v", "error", "-nostdin", "-threads", "2", "-protocol_whitelist", "file,pipe", "-i", a.path, "-an", "-sn", "-vf", filter, "-frames:v", frames, "-q:v", "4", pattern).Run()
+		_ = eng.SampleJPEG(ctx, 45*time.Second, a.path, pattern, filter, frames, nil, false)
 		found, _ := filepath.Glob(filepath.Join(dir, fmt.Sprintf("a%d-*.jpg", i)))
 		paths = append(paths, found...)
 	}

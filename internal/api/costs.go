@@ -116,7 +116,7 @@ type costGroup struct {
 }
 
 var costLabels = map[string]string{"video": "Video clips", "image": "Pictures", "voice": "Voice", "text": "Text analysis"}
-var serviceLabels = map[string]string{"fal": "fal.ai", "openai": "OpenAI", "gemini": "Google Gemini", "fish": "Fish Audio", "elevenlabs": "ElevenLabs", "openrouter": "OpenRouter", "codex": "Codex", "claude": "Claude Code", "byteplus": "BytePlus"}
+var serviceLabels = map[string]string{"fal": "fal.ai", "openai": "OpenAI", "gemini": "Google Gemini", "fish": "Fish Audio", "elevenlabs": "ElevenLabs", "openrouter": "OpenRouter", "codex": "Codex", "claude": "Claude Code", "agy": "Gemini (AGY)", "byteplus": "BytePlus"}
 
 func serviceLabel(provider string) string {
 	if l := serviceLabels[provider]; l != "" {
@@ -156,9 +156,22 @@ func (s *Server) handleCosts(w http.ResponseWriter, r *http.Request) {
 		out["since"] = sum.first
 	}
 	s.addAllProjectCosts(out, project)
-	if sum.hasFal && r.URL.Query().Get("reconcile") == "1" {
-		if billed, ok := s.falBilled(r.Context(), sum.first); ok {
-			out["fal_billed"] = map[string]any{"amount": billed, "since": sum.first}
+	reconcileFal, reconcileSince := sum.hasFal, sum.first
+	if !reconcileFal {
+		if items, ok := out["all_items"].([]db.CostEntry); ok {
+			for _, item := range items {
+				if item.Provider == "fal" && item.Basis != costs.Included && item.Basis != costs.Unpriced && item.Basis != "unconfirmed" {
+					reconcileFal = true
+					if reconcileSince.IsZero() || item.CreatedAt.Before(reconcileSince) {
+						reconcileSince = item.CreatedAt
+					}
+				}
+			}
+		}
+	}
+	if reconcileFal && r.URL.Query().Get("reconcile") == "1" {
+		if billed, ok := s.falBilled(r.Context(), reconcileSince); ok {
+			out["fal_billed"] = map[string]any{"amount": billed, "since": reconcileSince}
 		} else {
 			out["fal_billed"] = map[string]any{"unavailable": true}
 		}
@@ -300,7 +313,7 @@ func flatCostGroups(m map[string]*costGroup, order []string) []costGroup {
 func (s *Server) includedCosts(project string, included map[string]*costGroup) []costGroup {
 	free := flatCostGroups(included, nil)
 	if replies, e := s.database.AssistantReplies(project); e == nil {
-		for _, engine := range []string{"claude", "codex"} {
+		for _, engine := range []string{"claude", "codex", "agy"} {
 			if n := replies[engine]; n > 0 {
 				free = append(free, costGroup{Key: "assistant:" + engine, Label: "Assistant replies from " + serviceLabel(engine), Count: n, Unit: "replies"})
 			}

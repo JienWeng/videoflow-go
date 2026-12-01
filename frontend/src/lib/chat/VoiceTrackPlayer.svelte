@@ -6,7 +6,7 @@
   import AudioLines from '@lucide/svelte/icons/audio-lines';
   import { mediaUrl } from '$lib/api';
   import type { VoiceTrack } from './types';
-  let { tracks }: { tracks: VoiceTrack[] } = $props();
+  let { tracks, sceneId = '' }: { tracks: VoiceTrack[]; sceneId?: string } = $props();
   const secs = (v: number) => `${v.toFixed(1)}s`;
 </script>
 
@@ -23,7 +23,13 @@
         <audio class="w-full" controls preload="none" src={mediaUrl(t.url)}></audio>
       {/if}
       {#if t.too_long}
-        <p role="alert" class="text-destructive">The speech is longer than this clip in the edit; shorten a line, then make the tracks again.</p>
+        <p role="alert" class="text-destructive">
+          The speech is longer than this clip in the edit; shorten a line, then make the tracks again.
+          <a
+            href={sceneId ? `/?view=story&scene_id=${encodeURIComponent(sceneId)}` : '/scenes'}
+            class="ml-1 underline underline-offset-2 text-foreground"
+          >Edit spoken lines</a>
+        </p>
       {/if}
       <ul class="grid gap-0.5">
         {#each t.lines as l (l.line_id)}

@@ -38,7 +38,7 @@ func TestScriptSceneFailureRollsBackWholeSnapshot(t *testing.T) {
 	project, _ := d.GetActiveProjectID()
 	script := &models.Script{ProjectID: &project, Title: "Test"}
 	scenes := []models.Scene{{ID: "duplicate", Title: "A"}, {ID: "duplicate", Title: "B"}}
-	if err = d.SaveScriptScenes(script, scenes); err == nil {
+	if err = d.SaveStorySnapshot(script, scenes, nil); err == nil {
 		t.Fatal("bad snapshot committed")
 	}
 	saved, _ := d.ListScripts(project)
@@ -86,25 +86,6 @@ func TestShotEditFencesLateRegeneration(t *testing.T) {
 	}
 	if err = d.ReplaceSceneShots(snapshot, []models.Shot{{Prompt: "Late AI result"}}); err == nil {
 		t.Fatal("late regeneration deleted the approved edit")
-	}
-}
-func TestStaleOutputCannotOverwriteNewCaptions(t *testing.T) {
-	d, err := Open(filepath.Join(t.TempDir(), "test.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
-	job := &models.RenderJob{Provider: "local", Model: "fixture", Status: "succeeded"}
-	d.CreateRenderJob(job)
-	output := &models.RenderOutput{RenderJobID: job.ID, VideoPath: "storage/raw.mp4"}
-	d.CreateRenderOutput(output)
-	old, _ := d.GetRenderOutput(output.ID)
-	fresh, _ := d.GetRenderOutput(output.ID)
-	fresh.CaptionsJSON = []byte(`{"segments":[],"style":"clean"}`)
-	d.UpdateRenderOutput(fresh)
-	old.CaptionsJSON = []byte(`{"segments":[{"start":0,"end":1,"text":"Stale"}],"style":"clean"}`)
-	if err = d.UpdateRenderOutput(old); err == nil {
-		t.Fatal("late caption result overwrote a newer save")
 	}
 }
 func TestInterruptedAcceptedOperationKeepsRecoveryFence(t *testing.T) {

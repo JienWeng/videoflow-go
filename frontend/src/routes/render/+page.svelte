@@ -1,35 +1,40 @@
 <script lang="ts">
+  import { page } from '$app/state';
   import { errorMessage } from '$lib/errors';
   import { friendlyError } from '$lib/errors';
   import { editOutputHref } from '$lib/editor/links';
-  import { onMount, onDestroy } from 'svelte';
-  import { get, post, API_BASE, mediaUrl } from '$lib/api';
+  import { sceneStoryPositions } from '$lib/scenes/order';
+  import { onMount } from 'svelte';
+  import { get, post, del, API_BASE, mediaUrl, thumbUrl } from '$lib/api';
   import { subscribeJobs } from '$lib/sse';
   import VideoPreview from '$lib/components/VideoPreview.svelte';
   import SelfCheck from '$lib/selfcheck/SelfCheck.svelte';
+  import { needsAttention, readSelfCheck } from '$lib/selfcheck/selfcheck';
   import StuckVideo from '$lib/production/StuckVideo.svelte';
-  import { serviceName } from '$lib/costs/services.mjs';
+  import { serviceName } from '$lib/costs/services';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
+  import * as Dialog from '$lib/components/ui/dialog';
   import { Skeleton } from '$lib/components/ui/skeleton';
   import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '$lib/components/ui/collapsible';
   import { PaneGroup, Pane, Handle } from '$lib/components/ui/resizable';
   import { toast } from 'svelte-sonner';
   import {
-    Play,
     Clapperboard,
     RefreshCw,
     ChevronDown,
     History,
     Download,
+    Mic,
     Star,
     Loader2,
     ListVideo,
     Film,
-    CheckCheck
+    CheckCheck,
+    Trash2
   } from '@lucide/svelte';
-  import { clipApproved } from '$lib/production/approval.mjs';
-  import type { Asset, RenderJob, RenderJobDetail, RenderOutput, Scene, Script } from '$lib/api-types';
+  import { clipApproved } from '$lib/production/approval';
+  import type { Asset, RenderJob, RenderOutput, Scene, Script } from '$lib/api-types';
 
   let jobs: RenderJob[] = $state([]);
   let scenes: Scene[] = $state([]);
@@ -88,10 +93,11 @@
 
   // Videos exported from the editor are project assets, not scene renders.
   let editedVideos: Asset[] = $state([]);
+  let choosingTakeId = $state('');
   async function refresh() {
     let allAssets: Asset[] | null = [];
     [jobs, scenes, scripts, allAssets] = await Promise.all([
-      get<RenderJob[]>('/render-jobs'),
+      get<RenderJob[]>('/render-jobs?include=outputs&summary=1'),
       get<Scene[]>('/scenes'),
       get<Script[]>('/scripts'),
       get<Asset[] | null>('/assets').catch((): Asset[] => [])
@@ -99,19 +105,33 @@
     editedVideos = (allAssets ?? [])
       .filter(a => a.type === 'output_video' && a.metadata_json?.composition_revision)
       .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-    const done = jobs.filter(j => j.status === 'succeeded');
-    for (const j of done) {
-      if (!outputs[j.id]) {
-        const detail = await get<RenderJobDetail>(`/render-jobs/${j.id}`);
-        outputs[j.id] = detail.outputs;
+    const next: Record<string, RenderOutput[]> = {};
+    for (const j of jobs) {
+      if (j.status === 'succeeded' && Array.isArray(j.outputs)) {
+        next[j.id] = j.outputs;
       }
     }
-    outputs = outputs;
+    outputs = next;
+  }
+
+  async function chooseTake(outputId: string) {
+    if (choosingTakeId) return;
+    choosingTakeId = outputId;
+    try {
+      await post(`/outputs/${encodeURIComponent(outputId)}/select`, {});
+      toast.success('Updated chosen take.');
+      await refresh();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      choosingTakeId = '';
+    }
   }
 
   // Approve all: every finished clip whose checks passed. The final video renders only
   // from approved clips; flagged or unfinished ones are listed, never approved.
   let approving = $state(false);
+  let approvingOutputId = $state('');
   async function approveAll() {
     approving = true;
     try {
@@ -125,6 +145,29 @@
     } finally {
       approving = false;
     }
+  }
+  async function approveClip(outId: string, includeFlagged: boolean) {
+    if (approvingOutputId) return;
+    approvingOutputId = outId;
+    try {
+      const r = await post<{ message: string; skipped: unknown[] }>('/clips/approve-all', {
+        output_ids: [outId],
+        include_flagged: includeFlagged
+      });
+      if (r.skipped?.length) toast.warning(r.message);
+      else toast.success(r.message || 'Clip approved.');
+      outputs = {};
+      await refresh();
+    } catch (e) {
+      toast.error(`Could not approve clip. ${errorMessage(e)}`);
+    } finally {
+      approvingOutputId = '';
+    }
+  }
+  function isStalled(iso: string | null): boolean {
+    if (!iso) return false;
+    const t = new Date(iso.endsWith('Z') ? iso : iso + 'Z').getTime();
+    return !Number.isNaN(t) && now - t > 180_000;
   }
 
   // Failed attempts are records, not queued work: clearing puts them away (free, nothing
@@ -159,19 +202,48 @@
     };
   });
 
-  // Re-run a FAILED render. Uses the originating shot/scene endpoints (a failed
-  // job produced no output, so there is nothing to /retry).
-  async function reRenderJob(j: RenderJob) {
-    rerunning = j.id;
+  type PendingAction =
+    | { kind: 'resubmit'; job: RenderJob }
+    | { kind: 'delete-output'; outputId: string }
+    | { kind: 'delete-job'; job: RenderJob }
+    | { kind: 'delete-edited'; asset: Asset };
+  let pendingAction = $state<PendingAction | null>(null);
+  let actionBusy = $state(false);
+
+  // Re-run a FAILED render (confirmed via in-app dialog).
+  function reRenderJob(j: RenderJob) {
+    pendingAction = { kind: 'resubmit', job: j };
+  }
+
+  async function runPendingAction() {
+    const act = pendingAction;
+    if (!act || actionBusy) return;
+    actionBusy = true;
+    if (act.kind === 'resubmit') rerunning = act.job.id;
     try {
-      if (!confirm('Start a new paid video generation using this job’s saved inputs?')) return;
-      await post(`/render-jobs/${j.id}/resubmit`, {});
-      toast.success('Re-render started');
+      if (act.kind === 'resubmit') {
+        await post(`/render-jobs/${act.job.id}/resubmit`, {});
+        toast.success('Re-render started');
+      } else if (act.kind === 'delete-output') {
+        await del(`/outputs/${encodeURIComponent(act.outputId)}`);
+        toast.success('Video take deleted.');
+      } else if (act.kind === 'delete-job') {
+        await del(`/render-jobs/${encodeURIComponent(act.job.id)}`);
+        toast.success('Render deleted.');
+      } else if (act.kind === 'delete-edited') {
+        await del(`/assets/${encodeURIComponent(act.asset.id)}?force=1`);
+        toast.success('Edited video deleted.');
+      }
+      pendingAction = null;
       await refresh();
+      if (selectedId === '__edited__' && editedVideos.length === 0) {
+        selectedId = groups[0]?.sceneId ?? null;
+      }
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
       rerunning = '';
+      actionBusy = false;
     }
   }
 
@@ -191,24 +263,7 @@
 
   let groups: SceneGroup[] = $derived.by(() => {
     const titles = new Map(scenes.map(s => [s.id, s.title]));
-    const storyPositions = new Map<string, { time: number; order: number }>();
-    const sortedScripts = scripts.slice().sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''));
-    for (let scriptIndex = 0; scriptIndex < sortedScripts.length; scriptIndex += 1) {
-      const script = sortedScripts[scriptIndex];
-      const scriptScenes = scenes
-        .filter(scene => scene.script_id === script.id)
-        .sort(
-          (a, b) =>
-            (a.scene_order ?? Number.MAX_SAFE_INTEGER) - (b.scene_order ?? Number.MAX_SAFE_INTEGER) ||
-            (a.created_at ?? '').localeCompare(b.created_at ?? '')
-        );
-      for (const [sceneIndex, scene] of scriptScenes.entries()) {
-        storyPositions.set(scene.id, {
-          time: new Date(script.created_at ?? scene.created_at ?? 0).getTime(),
-          order: scriptIndex * 10000 + (scene.scene_order ?? sceneIndex)
-        });
-      }
-    }
+    const storyPositions = sceneStoryPositions(scenes, scripts);
     const bySceneId = new Map<string, RenderJob[]>();
     for (const j of jobs) {
       const key = j.scene_id && titles.has(j.scene_id) ? j.scene_id : '__other__';
@@ -245,12 +300,19 @@
     return out;
   });
 
+  const requestedSceneId = $derived(page.url.searchParams.get('scene_id') ?? '');
+  let appliedQueryScene = '';
   const selectedGroup = $derived(groups.find(g => g.sceneId === selectedId) ?? null);
 
-  // Keep selection valid as activity changes: default to first group, fall back
-  // when the selected scene's activity disappears.
+  // Keep selection valid as activity changes: honor ?scene_id= when present,
+  // otherwise default to first group.
   $effect(() => {
     if (!loaded) return;
+    if (requestedSceneId && requestedSceneId !== appliedQueryScene && groups.some(g => g.sceneId === requestedSceneId)) {
+      appliedQueryScene = requestedSceneId;
+      selectedId = requestedSceneId;
+      return;
+    }
     if (selectedId === '__edited__' && editedVideos.length) return;
     if (selectedId !== null && groups.some(g => g.sceneId === selectedId)) return;
     selectedId = groups.length ? groups[0].sceneId : editedVideos.length ? '__edited__' : null;
@@ -270,7 +332,16 @@
       if (j.status !== 'succeeded') continue;
       for (const out of outputs[j.id] ?? []) res.push({ job: j, out });
     }
-    return res;
+    // Ensure at most one chosen take per scene displays as selected (newest selected wins).
+    let seenSelected = false;
+    return res.map(entry => {
+      if (!entry.out.selected) return entry;
+      if (!seenSelected) {
+        seenSelected = true;
+        return entry;
+      }
+      return { ...entry, out: { ...entry.out, selected: false } };
+    });
   }
 
   // Compact one-line status for a list row — "2 rendered · 1 failed", etc.
@@ -345,11 +416,24 @@
           variant="outline"
           size="sm"
           class="ml-auto"
-          disabled={!!rerunning}
+          disabled={!!rerunning || actionBusy}
           onclick={() => reRenderJob(j)}
         >
           <RefreshCw class="size-3 mr-1 {rerunning === j.id ? 'animate-spin' : ''}" />
           {rerunning === j.id ? 'submitting…' : 'Re-render'}
+        </Button>
+      {/if}
+      {#if !isActive(j.status) && j.status !== 'reconciliation_required'}
+        <Button
+          variant="ghost"
+          size="icon"
+          class="size-7 text-muted-foreground hover:text-destructive {j.status === 'failed' ? '' : 'ml-auto'}"
+          aria-label="Delete render job"
+          title="Delete render job and its outputs"
+          disabled={actionBusy}
+          onclick={() => (pendingAction = { kind: 'delete-job', job: j })}
+        >
+          <Trash2 class="size-3.5" />
         </Button>
       {/if}
     </div>
@@ -476,17 +560,9 @@
               >
                 <div
                   class="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted/30 text-muted-foreground/50">
-                  {#if sceneOutputs(g)[0]?.out?.thumbnail_path && !g.active.length}
-                    <img src={mediaUrl(sceneOutputs(g)[0].out.thumbnail_path) ?? ''} alt="" class="size-full object-cover" />
-                  {:else if sceneOutputs(g)[0]?.out?.video_path && !g.active.length}
-                    <video
-                      src={(mediaUrl(sceneOutputs(g)[0].out.video_path) ?? '') + '#t=0.5'}
-                      class="size-full object-cover"
-                      preload="metadata"
-                      muted
-                      playsinline
-                      tabindex="-1"
-                      aria-hidden="true"></video>
+                  {#if (sceneOutputs(g)[0]?.out?.thumbnail_path || sceneOutputs(g)[0]?.out?.video_path) && !g.active.length}
+                    {@const leadOut = sceneOutputs(g)[0].out}
+                    <img src={thumbUrl(leadOut.thumbnail_path || leadOut.video_path, 160) ?? ''} alt="" loading="lazy" class="size-full object-cover" />
                   {:else if g.active.length}
                     <Loader2 class="size-4 animate-spin text-amber-500/80" />
                   {:else}
@@ -529,14 +605,21 @@
             <div class="flex flex-wrap gap-4">
               {#each editedVideos as v (v.id)}
                 <div class="w-[320px] flex-none">
-                  <VideoPreview path={v.file_path} />
+                  <VideoPreview path={v.file_path} poster={v.file_path} />
                   <p class="mt-2 truncate text-sm font-medium" title={v.name}>{v.name}</p>
                   <div class="mt-1.5 flex gap-1"><Button
                     size="sm"
                     variant="secondary"
                     class="flex-1"
                     href={mediaUrl(v.file_path) ?? ''}
-                    download><Download class="mr-1 size-3" />Download</Button></div>
+                    download><Download class="mr-1 size-3" />Download</Button><Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label="Delete edited video"
+                    title="Delete exported video"
+                    disabled={actionBusy}
+                    onclick={() => (pendingAction = { kind: 'delete-edited', asset: v })}
+                  ><Trash2 class="size-3.5 text-destructive" /></Button></div>
                 </div>
               {/each}
             </div>
@@ -544,6 +627,8 @@
         {:else if selectedGroup}
           {#key selectedGroup.sceneId}
             {@const g = selectedGroup}
+            {@const uncertainJobs = g.jobs.filter(j => j.status === 'reconciliation_required')}
+            {@const historyJobs = g.jobs.filter(j => j.status !== 'reconciliation_required')}
             <div class="p-5">
               <!-- Header: scene title + at-a-glance counts -->
               <div class="flex flex-wrap items-center gap-2 mb-4">
@@ -580,8 +665,29 @@
                       <span class="ml-auto font-mono tabular-nums text-muted-foreground" title="Elapsed">
                         {elapsed(j.created_at)}
                       </span>
+                      {#if isStalled(j.created_at)}
+                        <div class="basis-full flex flex-wrap items-center gap-2 pt-1 text-[11px] text-muted-foreground">
+                          <span>Taking longer than usual — check provider status or refresh.</span>
+                          <Button type="button" variant="outline" size="sm" class="h-6 px-2 text-[11px]" onclick={() => void refresh()}>
+                            Refresh status
+                          </Button>
+                          <a href="/?view=studio" class="underline underline-offset-4 text-foreground">Ask assistant</a>
+                        </div>
+                      {/if}
                     </div>
                   {/each}
+                </div>
+              {/if}
+
+              <!-- Uncertain jobs are never collapsed behind history -->
+              {#if uncertainJobs.length}
+                <div class="mb-4 space-y-2 rounded-lg border border-amber-500/60 bg-amber-500/10 p-3">
+                  <div class="text-xs font-semibold text-amber-200">Needs a check before rendering again</div>
+                  <div class="divide-y divide-border/60">
+                    {#each uncertainJobs as j (j.id)}
+                      {@render jobRow(j)}
+                    {/each}
+                  </div>
                 </div>
               {/if}
 
@@ -589,17 +695,29 @@
               {#if sceneOutputs(g).length}
                 <div class="flex flex-wrap gap-4">
                   {#each sceneOutputs(g) as { job, out } (out.id)}
+                    {@const clipFlagged =
+                      needsAttention(readSelfCheck(out.qa_json, 'self_check')) ||
+                      needsAttention(readSelfCheck(out.qa_json, 'audio_check'))}
                     <div class="flex-none w-[320px] {out.selected ? 'rounded-lg ring-2 ring-primary ring-offset-2 ring-offset-background' : ''}">
                       <div class="relative">
                         <VideoPreview
                           path={out.captioned_path || out.video_path}
-                          poster={out.thumbnail_path}
-                          href={editOutputHref(out.id)}
+                          poster={out.thumbnail_path || out.video_path}
                         />
                         {#if out.selected}
                           <Badge class="absolute left-2 top-2 gap-1">
                             <Star class="size-3 fill-current" />Chosen take
                           </Badge>
+                        {:else if sceneOutputs(g).length > 1}
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            class="absolute left-2 top-2 h-6 px-2 text-[11px] opacity-90 hover:opacity-100"
+                            disabled={!!choosingTakeId}
+                            onclick={() => chooseTake(out.id)}
+                          >
+                            <Star class="mr-1 size-3" />{choosingTakeId === out.id ? 'Saving…' : 'Choose take'}
+                          </Button>
                         {/if}
                         {#if out.captioned_path}
                           <Badge variant="secondary" class="absolute right-2 top-2">Captions on</Badge>
@@ -610,13 +728,33 @@
                       </div>
 
                       <!-- Primary: open in the video editor (trim, captions, music, export) -->
-                      <div class="mt-2">
-                        <Button size="sm" class="w-full" href={editOutputHref(out.id)} title="Trim, add captions and music, then export">
+                      <div class="mt-2 flex flex-wrap gap-1.5">
+                        <Button size="sm" class="flex-1" href={editOutputHref(out.id)} title="Trim, add captions and music, then export">
                           <Clapperboard class="size-3.5 mr-1.5" />Edit video
                         </Button>
+                        {#if !clipApproved(out.qa_json)}
+                          <Button
+                            size="sm"
+                            variant={clipFlagged ? 'outline' : 'secondary'}
+                            disabled={!!approvingOutputId}
+                            onclick={() => approveClip(out.id, clipFlagged)}
+                          >
+                            <CheckCheck class="size-3.5 mr-1" />{approvingOutputId === out.id ? 'Approving…' : clipFlagged ? 'Keep & approve' : 'Approve'}
+                          </Button>
+                        {/if}
+                        {#if madeWithItsOwnSound(job, out)}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            href={`${editOutputHref(out.id)}&panel=voice`}
+                            title="Replace this clip's dialogue with a consistent saved voice"
+                          >
+                            <Mic class="size-3.5 mr-1" />Fix voice
+                          </Button>
+                        {/if}
                       </div>
-                      <SelfCheck kind="clip" id={out.id} record={out.qa_json} compact />
-                      {#if madeWithItsOwnSound(job, out)}<SelfCheck kind="clip_audio" id={out.id} record={out.qa_json} compact />{/if}
+                      <SelfCheck kind="clip" id={out.id} record={out.qa_json} compact onchange={() => void refresh()} />
+                      {#if madeWithItsOwnSound(job, out)}<SelfCheck kind="clip_audio" id={out.id} record={out.qa_json} compact onchange={() => void refresh()} />{/if}
 
                       <!-- Download controls (raw vs captioned). Captioned shown
                            first when available. -->
@@ -643,6 +781,17 @@
                         >
                           <Download class="size-3 mr-1" />{out.captioned_path ? 'No captions' : 'Download'}
                         </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          class="size-8 shrink-0 text-muted-foreground hover:text-destructive"
+                          aria-label="Delete render take"
+                          title="Delete this video take"
+                          disabled={actionBusy}
+                          onclick={() => (pendingAction = { kind: 'delete-output', outputId: out.id })}
+                        >
+                          <Trash2 class="size-3.5" />
+                        </Button>
                       </div>
                     </div>
                   {/each}
@@ -655,32 +804,34 @@
 
               <!-- Compact failed/running jobs strip — collapsed behind "history (N)"
                    when there are more than 2 jobs. -->
-              <div class="mt-5 border-t border-border pt-3">
-                {#if g.jobs.length > 2}
-                  <Collapsible>
-                    <CollapsibleTrigger
-                      class="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground [&[data-state=open]>svg.chev]:rotate-180"
-                    >
-                      <History class="size-3" />
-                      Render history ({g.jobs.length})
-                      <ChevronDown class="chev size-3 transition-transform" />
-                    </CollapsibleTrigger>
-                    <CollapsibleContent>
-                      <div class="mt-1 divide-y divide-border/60">
-                        {#each g.jobs as j (j.id)}
-                          {@render jobRow(j)}
-                        {/each}
-                      </div>
-                    </CollapsibleContent>
-                  </Collapsible>
-                {:else}
-                  <div class="divide-y divide-border/60">
-                    {#each g.jobs as j (j.id)}
-                      {@render jobRow(j)}
-                    {/each}
-                  </div>
-                {/if}
-              </div>
+              {#if historyJobs.length}
+                <div class="mt-5 border-t border-border pt-3">
+                  {#if historyJobs.length > 2}
+                    <Collapsible>
+                      <CollapsibleTrigger
+                        class="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground [&[data-state=open]>svg.chev]:rotate-180"
+                      >
+                        <History class="size-3" />
+                        Render history ({historyJobs.length})
+                        <ChevronDown class="chev size-3 transition-transform" />
+                      </CollapsibleTrigger>
+                      <CollapsibleContent>
+                        <div class="mt-1 divide-y divide-border/60">
+                          {#each historyJobs as j (j.id)}
+                            {@render jobRow(j)}
+                          {/each}
+                        </div>
+                      </CollapsibleContent>
+                    </Collapsible>
+                  {:else}
+                    <div class="divide-y divide-border/60">
+                      {#each historyJobs as j (j.id)}
+                        {@render jobRow(j)}
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/if}
             </div>
           {/key}
         {:else}
@@ -696,3 +847,50 @@
     </Pane>
   </PaneGroup>
 </div>
+
+<Dialog.Root open={pendingAction !== null} onOpenChange={open => !open && !actionBusy && (pendingAction = null)}>
+  <Dialog.Content>
+    <Dialog.Header>
+      <Dialog.Title>
+        {#if pendingAction?.kind === 'resubmit'}
+          Start a new paid re-render?
+        {:else if pendingAction?.kind === 'delete-edited'}
+          Delete exported video?
+        {:else if pendingAction?.kind === 'delete-job'}
+          Delete render job?
+        {:else}
+          Delete video take?
+        {/if}
+      </Dialog.Title>
+      <Dialog.Description>
+        {#if pendingAction?.kind === 'resubmit'}
+          Start a new paid video generation using this job’s saved inputs?
+        {:else if pendingAction?.kind === 'delete-edited'}
+          Remove “{pendingAction.asset.name}” from exported videos?
+        {:else if pendingAction?.kind === 'delete-job'}
+          Delete this render history entry and any video files created by it?
+        {:else}
+          Permanently remove this video take? If another take exists for this clip, it becomes the chosen take.
+        {/if}
+      </Dialog.Description>
+    </Dialog.Header>
+    <Dialog.Footer>
+      <Button type="button" variant="outline" size="sm" disabled={actionBusy} onclick={() => (pendingAction = null)}>
+        Cancel
+      </Button>
+      <Button
+        type="button"
+        variant={pendingAction?.kind === 'resubmit' ? 'default' : 'destructive'}
+        size="sm"
+        disabled={actionBusy}
+        onclick={runPendingAction}
+      >
+        {#if pendingAction?.kind === 'resubmit'}
+          {actionBusy ? 'Starting…' : 'Start re-render'}
+        {:else}
+          <Trash2 class="mr-1 size-3.5" />{actionBusy ? 'Deleting…' : 'Delete'}
+        {/if}
+      </Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>

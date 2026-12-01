@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isPendingProposal, latestEdit, savedEditLabel, aiEditHeadline } from './ai-edit.mjs';
+import { isPendingProposal, latestEdit, savedEditLabel, aiEditHeadline } from './ai-edit.ts';
 
 const plain = { revision: 'a', created_at: '2026-11-20T10:00:00Z' };
 const proposal = { revision: 'b', created_at: '2026-11-21T10:00:00Z', ai_edit: { label: 'AI edit proposal', status: 'proposed', pass: 1 } };

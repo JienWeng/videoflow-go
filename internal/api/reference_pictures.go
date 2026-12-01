@@ -103,12 +103,20 @@ func (s *Server) referencePictures(scene *models.Scene, unit *renderUnit, limit 
 		}
 		seen[id] = true
 		switch {
-		case asset.Type == "location" && places < maxReferencePlaces:
+		case isLocationType(asset.Type) && places < maxReferencePlaces:
 			out = append(out, referencePicture{AssetID: asset.ID, Name: asset.Name, Kind: "place"})
 			places++
 		case asset.Type == "prop" && props < maxReferenceProps:
 			out = append(out, referencePicture{AssetID: asset.ID, Name: asset.Name, Kind: "prop"})
 			props++
+		}
+	}
+	if len(out) == 0 && scene.ProjectID != nil && s.soundMode(*scene.ProjectID) == soundVoiceFirst {
+		for _, id := range s.sceneBoundAssets(scene) {
+			if asset := usable(id); asset != nil && asset.Type == "storyboard" {
+				out = append(out, referencePicture{AssetID: asset.ID, Name: asset.Name, Kind: "place"})
+				break
+			}
 		}
 	}
 	if len(out) > limit {
@@ -140,7 +148,12 @@ func (s *Server) sceneUsesReferences(ctx context.Context, scene *models.Scene) b
 	if err != nil {
 		return false
 	}
-	return len(s.referenceModePictures(scene, sceneProduction(scene), model)) > 0
+	settings := sceneProduction(scene)
+	voiceFirst := scene.ProjectID != nil && s.soundMode(*scene.ProjectID) == soundVoiceFirst
+	if settings.VideoInput != inputReferences && !voiceFirst {
+		return false
+	}
+	return len(s.referenceModePictures(scene, settings, model)) > 0
 }
 
 // clipReferences reads the pictures a frozen clip request is sent with.

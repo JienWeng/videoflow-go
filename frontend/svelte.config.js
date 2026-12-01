@@ -5,7 +5,7 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 const config = {
   preprocess: vitePreprocess(),
   kit: {
-    // Local-first SPA: every route is client-rendered, API lives on FastAPI.
+    // Local-first SPA: every route is client-rendered, API lives on the Go backend.
     adapter: adapter({ fallback: 'index.html' })
   }
 };

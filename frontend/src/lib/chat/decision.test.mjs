@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeDecision, assumptionLine, isAsking, answerChips } from './decision.mjs';
+import { normalizeDecision, assumptionLine, isAsking, answerChips } from './decision.ts';
 
 test('a missing or broken decision reads as inform with nothing to show', () => {
   for (const raw of [undefined, null, 'act', { mode: 'maybe' }, { mode: 'ask' }, { mode: 'ask', question: '  ' }]) {
@@ -32,7 +32,7 @@ test('options of a reply that does not ask are ignored', () => {
   assert.equal(normalizeDecision({ mode: 'act', overruled: 'full_auto' }).overruled, 'full_auto');
 });
 
-import { rejectionKey, decisionLabel } from './decision.mjs';
+import { rejectionKey, decisionLabel } from './decision.ts';
 
 test('a dismissed proposal is kept under its action and target', () => {
   assert.equal(rejectionKey({ action: 'render_scene', scene_id: 'scene_1a2b' }), 'rejected:render_scene:scene_1a2b');

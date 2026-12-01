@@ -7,10 +7,6 @@ import (
 	"videoflow-go/internal/models"
 )
 
-func (d *DB) SaveScriptScenes(script *models.Script, scenes []models.Scene) error {
-	return d.SaveStorySnapshot(script, scenes, nil)
-}
-
 // SaveStorySnapshot commits the planned cast and story as one unit.
 func (d *DB) SaveStorySnapshot(script *models.Script, scenes []models.Scene, characters []models.Character) error {
 	tx, err := d.conn.Begin()
@@ -103,22 +99,6 @@ func (d *DB) ReplaceSceneShots(scene *models.Scene, shots []models.Shot) error {
 	}
 	scene.UpdatedAt = now
 	return nil
-}
-
-func (d *DB) SaveLocalOutput(job *models.RenderJob, output *models.RenderOutput) error {
-	tx, err := d.conn.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err = insertRenderJob(tx, job); err != nil {
-		return err
-	}
-	output.RenderJobID = job.ID
-	if err = insertRenderOutput(tx, output); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 func (d *DB) AppendCharacterReferences(id, project string, assetIDs []string) error {

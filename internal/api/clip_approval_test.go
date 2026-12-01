@@ -169,7 +169,7 @@ func keyframeServer(t *testing.T) (*Server, string) {
 	s := routerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/videos/models":
-			w.Write([]byte(`{"data":[{"id":"google/veo-3.1-lite","supported_durations":[4],"supported_aspect_ratios":["9:16"],"supported_frame_images":["first_frame"]}]}`))
+			w.Write([]byte(`{"data":[{"id":"bytedance/seedance-2.0","supported_durations":[4],"supported_aspect_ratios":["9:16"],"supported_frame_images":["first_frame"]}]}`))
 		case "/images/models":
 			w.Write([]byte(`{"data":[]}`))
 		default:

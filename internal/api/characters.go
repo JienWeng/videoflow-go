@@ -44,7 +44,7 @@ func (s *Server) handleCreateCharacter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var c models.Character
-	if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+	if err := decodeJSON(w, r, &c, 0); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -63,7 +63,7 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "character not found", http.StatusNotFound)
 		return
 	}
-	if err := json.NewDecoder(r.Body).Decode(c); err != nil {
+	if err := decodeJSON(w, r, c, 0); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -114,7 +114,7 @@ func (s *Server) handleCharacterBible(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Notes string `json:"notes"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = decodeOptionalJSON(w, r, &body, 0)
 
 	var result struct {
 		Description    string `json:"description"`
@@ -123,12 +123,12 @@ func (s *Server) handleCharacterBible(w http.ResponseWriter, r *http.Request) {
 		SampleDialogue string `json:"sample_dialogue"`
 	}
 	existing, _ := json.Marshal(c)
-	if err = s.agentJSON(r.Context(), "character_memory", "Develop a consistent character bible from the existing character and notes. Return description, appearance, personality and sample_dialogue.", string(existing)+"\nNotes: "+body.Notes, nil, &result); err != nil {
+	if err = s.agentJSON(r.Context(), "character_memory", "Develop a consistent character bible from the existing character and notes. Keep appearance limited to permanent physical traits and core outfit; do not lock temporary plot props as always carried. Return description, appearance, personality and sample_dialogue.", string(existing)+"\nNotes: "+body.Notes, nil, &result); err != nil {
 		http.Error(w, err.Error(), 502)
 		return
 	}
 	if result.Description == "" {
-		http.Error(w, "OpenRouter returned no character bible", 502)
+		http.Error(w, "AI session returned no character bible", 502)
 		return
 	}
 	c.Description = result.Description

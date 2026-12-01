@@ -3,19 +3,36 @@
   import { editHref } from '$lib/editor/links';
   import AIEditPanel from '$lib/studio/AIEditPanel.svelte';
   import CreativeBriefEditor from '$lib/brief/CreativeBriefEditor.svelte';
-  import { normalizeBrief, missingBriefFields, confirmedBriefRequest } from '$lib/brief/brief.mjs';
+  import { normalizeBrief, missingBriefFields, confirmedBriefRequest } from '$lib/brief/brief';
   let newRenderVersion = $state(false);
-  const operationScope = new AbortController();
-  onDestroy(() => operationScope.abort());
+  let unmounted = false;
+  onDestroy(() => {
+    unmounted = true;
+  });
   import ProductionControls from '$lib/production/ProductionControls.svelte';
   let renderPlanId = $state(''),
     renderQuote = $state({ calls: 0, seconds: 0, storyboards: 0 });
   import { onDestroy, untrack } from 'svelte';
-  import { del as apiDel, get, patch as apiPatch, post as apiPost, put as apiPut } from '$lib/api';
+  import { del as apiDel, get, mediaUrl, patch as apiPatch, post as apiPost, put as apiPut } from '$lib/api';
   import ScriptFitReview from '$lib/scenes/ScriptFitReview.svelte';
   import FullAutoCost from '$lib/costs/FullAutoCost.svelte';
   import VoiceTrackPlayer from './VoiceTrackPlayer.svelte';
-  import { normalizeChatIntent } from './intent.mjs';
+  import { normalizeChatIntent } from './intent';
+  import { formatSceneOptionLabel } from './resume';
+  import {
+    ACTION_LABELS,
+    AUTO_ASKED,
+    AUTO_FREE,
+    AUTO_FULL,
+    AUTO_PREP,
+    EDITOR_PANELS,
+    SCENE_SELECT_ACTIONS,
+    composeDevelopedIdea,
+    needsShot,
+    videoOptionLabel,
+    type IdeaOptions,
+    type OpHandle
+  } from './action-helpers';
   import { runBackgroundOp, type Op } from '$lib/ops';
   import type {
     AssetPlan,
@@ -23,12 +40,13 @@
     PlannedAsset,
     ProjectStylePreset,
     Scene,
+    SceneReferenceState,
     ScriptFit,
     Shot,
     SpeechRepair,
     StyleFields
   } from '$lib/api-types';
-  import type { ChatIntent, ChatOptions, ChatProjectState, RunContext, VoiceTrack } from './types';
+  import type { ChatIntent, ChatOptions, RunContext, VoiceTrack } from './types';
 
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
@@ -44,36 +62,16 @@
   import IconTip from './IconTip.svelte';
   import { toast } from 'svelte-sonner';
 
-  interface IdeaOption {
-    title: string;
-    premise: string;
-    hook: string;
-    why_it_works: string;
-  }
-
-  interface IdeaOptions {
-    options: IdeaOption[];
-    recommended_index: number;
-    reasoning: string;
-  }
-
-  /** Settles the chat's in-conversation progress row for a background op. */
-  interface OpHandle {
-    started?: (opId: string) => unknown;
-    done: (op: Op) => unknown;
-    fail: (op: Op) => unknown;
-  }
-
   let {
     intent: rawIntent,
     options,
-    projectState = null,
     onran,
     onfocus,
     onop,
     onsuggest,
     onbriefchange,
     onreference,
+    onbusy,
     auto = false,
     full = false,
     onautostart
@@ -83,9 +81,9 @@
     /** Full auto: also start the paid steps in AUTO_FULL by themselves. */
     full?: boolean;
     onautostart?: () => void;
+    onbusy?: (busy: boolean) => void;
     intent: ChatIntent;
     options: ChatOptions;
-    projectState?: ChatProjectState | null;
     onran?: (result: unknown, ctx?: RunContext) => void | Promise<void>;
     onfocus?: (id: string) => void;
     /** Called when a background op launches; returns done/fail callbacks. */
@@ -107,6 +105,10 @@
 
   // Each card gets one fixed intent, so plain init from props is fine.
   let busy = $state(false);
+  $effect(() => {
+    const b = busy;
+    untrack(() => onbusy?.(b));
+  });
   let sceneSetupBlocking = $state(true);
   // Full auto waits to render a scene by itself until its speech fits its clips.
   let speechHold = $state(true);
@@ -142,6 +144,7 @@
   );
   // svelte-ignore state_referenced_locally
   let sceneId = $state(intent.scene_id ?? '');
+  const selectedScene = $derived(options.scenes.find(s => s.id === sceneId));
   // svelte-ignore state_referenced_locally
   let shotId = $state(intent.shot_id ?? '');
   // svelte-ignore state_referenced_locally
@@ -177,71 +180,68 @@
   let developing = $state(false);
 
   let repairStoryboard = $state(false);
-  const editorPanels: Record<string, { label: string; help: string; panel: string }> = {
-    voice: {
-      label: 'Open Voice from script',
-      help: 'In Edit video → Audio, Voice from script speaks your scene lines with saved character voices or a narrator voice. Only new lines use speech credits.',
-      panel: 'audio'
-    },
-    music: {
-      label: 'Open Audio in the editor',
-      help: 'Add music from your Library or upload a track in Edit video → Audio, then set its volume and fades.',
-      panel: 'audio'
-    },
-    captions: {
-      label: 'Open Captions in the editor',
-      help: 'Edit video → Text makes captions from the script, timed to the sound of each clip, and can translate them.',
-      panel: 'text'
-    },
-    export: { label: 'Open Export', help: 'Export renders your edit to an MP4 you can download.', panel: 'export' },
-    edit: {
-      label: 'Open Edit video',
-      help: 'Trim, reorder and combine scene videos on the timeline. Nothing is generated.',
-      panel: ''
-    }
-  };
-  const editorTarget = $derived(editorPanels[intent.editor_panel as string] ?? editorPanels.edit);
-  const labels: Record<string, string> = {
-    update_character: 'Save changes',
-    generate_script: 'Create story & references',
-    generate_image: 'Generate image',
-    generate_character_reference: 'Generate character reference',
-    generate_character_references: 'Make pictures for all characters',
-    replace_real_people: 'Replace real people with fictional characters',
-    approve_clips: 'Approve all finished clips',
-    make_voice_tracks: 'Make voice tracks',
-    generate_scenes: 'Expand scene',
-    generate_shots: 'Generate shots',
-    storyboard: 'Generate storyboard',
-    audit_storyboard: 'Run visual audit',
-    render_scene: 'Update storyboard & render',
-    render_shot: 'Render shot',
-    retry_render: 'Fix & re-render',
-    generate_assets: 'Generate assets',
-    refine_scene: 'AI refine scene',
-    refine_shot: 'AI refine shot',
-    delete_scene: 'Delete scene',
-    style_ingest: 'Ingest style from story',
-    plan_assets: 'Suggest assets',
-    fit_script: 'Fit script to clips',
-    repair_clip_speech: 'Write shorter lines',
-    ai_edit: 'AI edit'
-  };
+  const editorTarget = $derived(EDITOR_PANELS[intent.editor_panel as string] ?? EDITOR_PANELS.edit);
 
   // generate_character_references: who is drawn, and whether the picture service can do it now.
   const sheetCharacters = $derived(intent.characters ?? []);
   let sheetProblem = $state('');
+  let sheetChecking = $state(false);
+  let sheetError = $state('');
+  async function loadSheetPlan(ids: string) {
+    if (!ids) return;
+    sheetChecking = true;
+    sheetError = '';
+    try {
+      const plan = await get<CharacterSheetPlan>(`/characters/reference-sheets?character_ids=${encodeURIComponent(ids)}`);
+      sheetProblem = plan.ready ? '' : (plan.problem ?? '');
+    } catch (e) {
+      sheetError = errorMessage(e);
+      sheetProblem = '';
+    } finally {
+      sheetChecking = false;
+    }
+  }
   $effect(() => {
     if (intent.action !== 'generate_character_references' || !intent.character_ids?.length) return;
     const ids = intent.character_ids.join(',');
-    untrack(() => {
-      get<CharacterSheetPlan>(`/characters/reference-sheets?character_ids=${encodeURIComponent(ids)}`)
-        .then(plan => (sheetProblem = plan.ready ? '' : (plan.problem ?? '')))
-        .catch(() => (sheetProblem = '')); // the button's own request checks again before spending
-    });
+    untrack(() => void loadSheetPlan(ids));
   });
 
   // make_voice_tracks: the scene's dialogue tracks, read for free when the card opens.
+  // storyboard: live preview of current scene image and tweak vs regenerate option.
+  let boardRefState = $state<SceneReferenceState | null>(null);
+  let editCurrent = $state(untrack(() => intent.edit_current ?? Boolean(intent.has_storyboard && intent.idea?.trim())));
+  $effect(() => {
+    if (intent.action !== 'storyboard' || !sceneId) {
+      boardRefState = null;
+      return;
+    }
+    const id = sceneId;
+    untrack(() => {
+      get<SceneReferenceState>(`/scenes/${encodeURIComponent(id)}/references`)
+        .then(state => (boardRefState = state))
+        .catch(() => (boardRefState = null));
+    });
+  });
+  const currentBoardAsset = $derived.by(() => {
+    const list = boardRefState?.storyboards ?? [];
+    if (!list.length) return null;
+    return (
+      list.find(a => a.id === boardRefState?.active_storyboard_id) ??
+      list.find(a => a.metadata_json?.consistency_review !== 'rejected') ??
+      null
+    );
+  });
+  const currentBoardUrl = $derived(
+    currentBoardAsset?.file_path
+      ? mediaUrl(currentBoardAsset.file_path)
+      : sceneId === intent.scene_id && intent.current_storyboard_url
+        ? mediaUrl(intent.current_storyboard_url)
+        : ''
+  );
+  const hasExistingBoard = $derived(!!currentBoardUrl || (sceneId === intent.scene_id && !!intent.has_storyboard));
+  const isTweakMode = $derived(hasExistingBoard && editCurrent);
+
   let voiceTracks = $state<VoiceTrack[]>([]);
   // approve_clips: what Approve all did.
   let approvalResult = $state('');
@@ -250,40 +250,30 @@
     const id = sceneId;
     untrack(() => {
       get<{ tracks: VoiceTrack[] }>(`/scenes/${encodeURIComponent(id)}/voice-tracks`)
-        .then(r => (voiceTracks = r.tracks ?? []))
-        .catch(() => (voiceTracks = [])); // the button's own request reports any problem
+        .then(r => {
+          if (!unmounted) voiceTracks = r.tracks ?? [];
+        })
+        .catch(() => {
+          if (!unmounted) voiceTracks = [];
+        }); // the button's own request reports any problem
     });
   });
 
-  const needsShot = (action: string) => action === 'render_shot' || action === 'refine_shot';
-
-  /** Example chips for the unknown card, filtered to what the project can
-   * actually do right now (each chip needs its previous pipeline stage). */
-  const exampleChips = $derived.by(() => {
-    const scenes = projectState?.scenes ?? [];
-    const hasShots = scenes.some(s => s.has_shots);
-    const hasStoryboard = scenes.some(s => s.has_storyboard);
-    const hasRendered = scenes.some(s => s.rendered);
-    return [
-      'Generate a script',
-      ...(!projectState || hasShots ? ['生成分镜图'] : []),
-      ...(!projectState || hasStoryboard ? ['Render scene'] : []),
-      ...(!projectState || hasRendered ? ['Add captions'] : []),
-      '生成场景道具',
-      '帮我改一下场景',
-      'Suggest assets'
-    ];
-  });
-
+  let shotsLoading = $state(false);
+  let shotsError = $state('');
   async function loadShots() {
     shotId = intent.shot_id && sceneId === intent.scene_id ? intent.shot_id : '';
     shots = [];
+    shotsError = '';
     if (!sceneId) return;
+    shotsLoading = true;
     try {
       shots = await get(`/scenes/${sceneId}/shots`);
       if (shotId && !shots.some(s => s.id === shotId)) shotId = '';
     } catch (e) {
-      toast.error(`Failed to load shots: ${errorMessage(e)}`);
+      shotsError = errorMessage(e);
+    } finally {
+      shotsLoading = false;
     }
   }
 
@@ -312,13 +302,16 @@
       case 'generate_scenes':
       case 'generate_shots':
       case 'audit_storyboard':
-      case 'storyboard':
       case 'render_scene':
       case 'generate_assets':
       case 'delete_scene':
       case 'plan_assets':
       case 'fit_script':
         return !!sceneId;
+      case 'storyboard':
+        return !!sceneId && (!hasExistingBoard || !editCurrent || idea.trim().length > 0);
+      case 'set_scene_background':
+        return !!intent.asset_id && !!(intent.scene_ids?.length || sceneId);
       case 'refine_scene':
         return !!sceneId && idea.trim().length > 0;
       case 'render_shot':
@@ -336,32 +329,76 @@
     }
   });
 
-  function videoLabel(o: ChatOptions['outputs'][number]): string {
-    const file = o.video?.split('/').pop();
-    return file ?? o.id;
-  }
+  const readyHint = $derived.by(() => {
+    switch (intent.action) {
+      case 'generate_image':
+        return !idea.trim() ? 'Describe the image you want to generate above.' : '';
+      case 'generate_character_reference':
+        return !characterId ? 'Choose a character above.' : '';
+      case 'generate_character_references':
+        return sheetProblem || (!intent.character_ids?.length ? 'No characters selected.' : '');
+      case 'update_character':
+        return !characterId
+          ? 'Choose a character above.'
+          : !Object.values(characterDraft).some(v => v?.trim())
+            ? 'Edit at least one character field above before saving.'
+            : '';
+      case 'generate_script': {
+        if (!creationBrief.idea.trim()) return 'Describe your story idea above.';
+        const missing = missingBriefFields(creationBrief);
+        if (missing.length) return `Fill in ${missing.join(', ')} in the creative brief above.`;
+        if (!briefConfirmed) return 'Click "Confirm creative brief" above before creating.';
+        return '';
+      }
+      case 'storyboard':
+        if (!sceneId) return 'Choose a scene above.';
+        if (hasExistingBoard && editCurrent && !idea.trim()) return 'Describe what to tweak in the current scene image.';
+        return '';
+      case 'set_scene_background':
+        return !(intent.scene_ids?.length || sceneId) ? 'Choose a scene above.' : '';
+      case 'refine_scene':
+        return !sceneId ? 'Choose a scene above.' : !idea.trim() ? 'Describe what should change in this scene.' : '';
+      case 'render_shot':
+        return !sceneId ? 'Choose a scene above.' : !shotId ? 'Choose a shot above.' : '';
+      case 'refine_shot':
+        return !sceneId ? 'Choose a scene above.' : !shotId ? 'Choose a shot above.' : !idea.trim() ? 'Describe what should change in this shot.' : '';
+      case 'render_scene':
+        if (!sceneId) return 'Choose a scene above.';
+        if (sceneSetupBlocking) return 'Resolve the scene production issue above before rendering.';
+        return '';
+      case 'retry_render':
+        return !outputId ? 'Choose a finished video above (or render a scene first).' : '';
+      case 'repair_clip_speech':
+        return !outputId ? 'No clip selected.' : speechRepair?.quote.blocked || '';
+      case 'generate_scenes':
+      case 'generate_shots':
+      case 'audit_storyboard':
+      case 'generate_assets':
+      case 'delete_scene':
+      case 'plan_assets':
+      case 'fit_script':
+      case 'make_voice_tracks':
+        return !sceneId ? 'Choose a scene above.' : '';
+      default:
+        return '';
+    }
+  });
 
   /** Phase 1 -> 2: develop the raw idea into two mature concept options. */
   async function developIdeas() {
     developing = true;
     try {
-      const result = await post<IdeaOptions>('/ideas/develop', { idea: idea.trim() });
+      const seed = creationBrief.idea.trim() || idea.trim();
+      const result = await post<IdeaOptions>('/ideas/develop', { idea: seed });
       ideaOptions = result;
       selectedIdea = result.recommended_index ?? 0;
-      idea = composedIdea();
+      idea = composeDevelopedIdea(seed, ideaOptions, selectedIdea);
       editBrief({ ...creationBrief, idea });
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
       developing = false;
     }
-  }
-
-  /** Compose the chosen concept into the idea passed to script generation. */
-  function composedIdea(): string {
-    const o = ideaOptions?.options[selectedIdea];
-    if (!o) return idea.trim();
-    return [`${o.title} — ${o.premise}`, o.hook].filter(Boolean).join(' ').trim();
   }
 
   /** Long generations run as background ops: busy holds until the op is terminal. */
@@ -376,56 +413,38 @@
     const handle = ctx ? onop?.(label, ctx) : undefined;
     try {
       await runBackgroundOp(proposalPath(path), body, {
-        signal: operationScope.signal,
         label,
         onStarted: opId => handle?.started?.(opId),
         onDone: async op => {
-          busy = false;
+          if (!unmounted) busy = false;
           await handle?.done(op); // settle the chat progress row (thumbs + nav chips) first
           await onran?.(op.result_json ?? op, ctx); // let the canvas refresh before zooming to the new node
           const focusId = focus(op);
           if (focusId) onfocus?.(focusId);
         },
         onFail: op => {
-          busy = false;
+          if (!unmounted) busy = false;
           handle?.fail(op);
         }
       });
     } catch (e) {
-      busy = false;
+      if (!unmounted) busy = false;
       handle?.fail({ error: errorMessage(e) } as Op);
       toast.error(errorMessage(e));
     }
   }
 
-  // Free planning steps the assistant may carry out itself in Auto mode. Nothing here
-  // spends image, video or voice credits, and each result can be changed again.
-  const AUTO_FREE = new Set(['refine_scene', 'refine_shot', 'generate_shots', 'plan_assets']);
-  // Free steps the user asked for in words: they start by themselves in every mode.
-  const AUTO_ASKED = new Set(['approve_clips']);
-  // Paid steps that start by themselves only in Full auto, where the user already agreed
-  // that the assistant spends image credits without asking again.
-  const AUTO_FULL = new Set([
-    'replace_real_people',
-    'approve_clips',
-    'make_voice_tracks',
-    'generate_character_references',
-    'generate_character_reference',
-    'generate_scenes',
-    'storyboard',
-    'audit_storyboard',
-    'generate_assets',
-    'render_scene',
-    'render_shot',
-    'retry_render',
-    'generate_image',
-    'style_ingest',
-    'fit_script',
-    'repair_clip_speech'
-  ]);
   let autoStarted = false;
   $effect(() => {
-    if (autoStarted || busy || !ready || !(AUTO_ASKED.has(intent.action) || (auto && (AUTO_FREE.has(intent.action) || (full && AUTO_FULL.has(intent.action))))))
+    if (
+      autoStarted ||
+      busy ||
+      !ready ||
+      !(
+        AUTO_ASKED.has(intent.action) ||
+        (auto && (AUTO_FREE.has(intent.action) || AUTO_PREP.has(intent.action) || (full && AUTO_FULL.has(intent.action))))
+      )
+    )
       return;
     if (intent.action === 'render_scene' && speechHold) return;
     autoStarted = true;
@@ -450,7 +469,13 @@
         briefConfirmed = false;
         return runInBackground(
           '/videos/generate?background=true',
-          { ...brief, character_ids: castIds, create_characters: true, review_before_render: true },
+          {
+            ...brief,
+            character_ids: castIds,
+            create_characters: true,
+            review_before_render: true,
+            ...(full ? { first_image_only: true } : {})
+          },
           'Story & reference images',
           op => op.result_json?.scene_ids?.[0],
           ctx
@@ -535,7 +560,7 @@
           {},
           'Voice tracks',
           op => {
-            voiceTracks = ((op.result_json as { tracks?: VoiceTrack[] } | undefined)?.tracks ?? []);
+            if (!unmounted) voiceTracks = ((op.result_json as { tracks?: VoiceTrack[] } | undefined)?.tracks ?? []);
             return sceneId;
           },
           ctx
@@ -572,14 +597,24 @@
           op => op.result_json?.asset_id ?? sceneId,
           ctx
         );
-      case 'storyboard':
+      case 'storyboard': {
+        const trimmed = idea.trim();
+        const body =
+          trimmed || hasExistingBoard
+            ? {
+                instruction: trimmed,
+                edit_current: hasExistingBoard && editCurrent,
+                ...(currentBoardAsset?.id ? { source_asset_id: currentBoardAsset.id } : {})
+              }
+            : undefined;
         return runInBackground(
           `/scenes/${sceneId}/storyboard`,
-          undefined,
-          'Storyboard',
+          body,
+          isTweakMode ? 'Tweak scene image' : 'Scene image',
           op => op.result_json?.asset_id ?? op.scene_id ?? sceneId,
           ctx
         );
+      }
       case 'render_scene': {
         const quote = { ...renderQuote };
         const anotherVersion = newRenderVersion;
@@ -587,7 +622,6 @@
         return runInBackground(
           `/scenes/${sceneId}/render`,
           {
-            prepare_storyboard: true,
             use_scene_cast: true,
             new_version: anotherVersion,
             confirmed_plan_id: renderPlanId,
@@ -595,7 +629,7 @@
             confirmed_seconds: quote.seconds,
             confirmed_storyboard_calls: quote.storyboards
           },
-          'Update storyboard & render',
+          'Render scene',
           op => op.result_json?.job_id,
           ctx
         );
@@ -697,6 +731,19 @@
           toast.success(`Corrective re-render started — job ${started.job_id}`);
           break;
         }
+        case 'set_scene_background': {
+          const targetIds = intent.scene_ids?.length ? intent.scene_ids : sceneId ? [sceneId] : [];
+          const updated = await post<{ asset_id: string; updated_scene_ids: string[] }>('/scenes/batch-background', {
+            asset_id: intent.asset_id,
+            scene_ids: targetIds,
+            replace_existing: true
+          });
+          result = updated;
+          focusId = updated.updated_scene_ids?.[0] ?? targetIds[0];
+          const n = updated.updated_scene_ids?.length ?? targetIds.length;
+          toast.success(`Background applied to ${n} ${n === 1 ? 'scene' : 'scenes'}`);
+          break;
+        }
       }
       await onran?.(result, ctx); // let the canvas refresh before zooming to the new node
       if (focusId) onfocus?.(focusId);
@@ -783,35 +830,6 @@
         auto={full}
         onstarted={onautostart}
         onopen={rev => (window.location.href = `/?view=edit&revision=${encodeURIComponent(rev)}`)} />
-    {:else if intent.action === 'unknown'}
-      {#if projectState?.next_steps?.length}
-        <div class="text-sm space-y-1">
-          <p class="font-medium">Next steps:</p>
-          <ol class="list-decimal pl-5 space-y-0.5">
-            {#each projectState.next_steps as step (step)}
-              <li>{step}</li>
-            {/each}
-          </ol>
-        </div>
-      {/if}
-      <details class="text-sm text-muted-foreground">
-        <summary class="cursor-pointer text-xs hover:text-foreground select-none">
-          What can I ask?
-        </summary>
-        <ul class="list-disc pl-4 mt-1 space-y-0.5">
-          <li>start a new story from an idea</li>
-          <li>plan shots, make a storyboard, or render a scene</li>
-          <li>make a character picture, prop or background</li>
-          <li>change a scene or shot in your own words</li>
-          <li>add voices, music or captions, and export (opens the editor)</li>
-          <li>ask why something failed and how to fix it</li>
-        </ul>
-      </details>
-      <div class="flex flex-wrap gap-2">
-        {#each exampleChips as s (s)}
-          <Button variant="outline" size="sm" onclick={()=>onsuggest?.(s)}>{s}</Button>
-        {/each}
-      </div>
     {:else}
       {#if intent.action === 'generate_script'}
         {#if !ideaOptions}
@@ -833,7 +851,11 @@
                 class="w-full rounded-md border p-2.5 text-left text-sm transition-colors {selectedIdea === i
                   ? 'border-primary bg-primary/5'
                   : 'border-input hover:border-muted-foreground/40'}"
-                onclick={()=>{selectedIdea=i;idea=composedIdea();editBrief({...creationBrief,idea})}}
+                onclick={() => {
+                  selectedIdea = i;
+                  idea = composeDevelopedIdea(idea, ideaOptions, selectedIdea);
+                  editBrief({ ...creationBrief, idea });
+                }}
               >
                 <div class="flex items-center gap-1.5 flex-wrap">
                   <span class="font-bold">{o.title}</span>
@@ -852,6 +874,14 @@
               <p class="text-xs text-muted-foreground">{ideaOptions.reasoning}</p>
             {/if}
           </div>
+        {/if}
+        {#if options.characters.length}
+        <fieldset class="space-y-1"><legend
+          class="text-xs">Cast</legend>{#each options.characters as character(character.id)}<label class="flex items-center gap-2 text-xs"><input
+          type="checkbox"
+          bind:group={castIds}
+          value={character.id}
+          onchange={()=>briefConfirmed=false}/>{character.name}</label>{/each}</fieldset>
         {/if}
         <CreativeBriefEditor
           bind:value={creationBrief}
@@ -892,10 +922,10 @@
       {/if}
       {#if intent.action === 'make_voice_tracks'}
         <p class="text-xs text-muted-foreground">Speaks each clip's lines with the characters' voices and joins them into one track per clip (speech credits; unchanged lines are reused). Listen before making the clips.</p>
-        {#if voiceTracks.length}<VoiceTrackPlayer tracks={voiceTracks} />{/if}
+        {#if voiceTracks.length}<VoiceTrackPlayer tracks={voiceTracks} {sceneId} />{/if}
       {/if}
       {#if intent.action === 'approve_clips'}
-        <p class="text-sm text-muted-foreground">Approves every finished clip whose checks passed, so the final video can be rendered. Flagged or unfinished clips are skipped and listed. Free.</p>
+        <p class="text-sm text-muted-foreground">Approves every finished clip, including flagged ones, so the final video can be rendered. Unfinished scenes are skipped and listed. Free.</p>
         {#if approvalResult}<p role="status" class="text-xs">{approvalResult}</p>{/if}
       {/if}
       {#if intent.action === 'replace_real_people'}
@@ -907,32 +937,27 @@
       {#if intent.action==='generate_character_references'}<div class="space-y-2"><p
         class="text-xs text-muted-foreground">Makes a reference picture for each of these characters, side by side:</p><ul
         class="list-disc pl-5 text-sm">{#each sheetCharacters as c (c.id)}<li>{c.name}</li>{/each}</ul><p
-        class="text-xs text-muted-foreground">{intent.image_calls ?? sheetCharacters.length} picture {(intent.image_calls ?? sheetCharacters.length)===1?'call':'calls'} in all (one each, with the face close-up and full body in one picture). Uses image credits.</p>{#if sheetProblem}<p
-        role="alert" class="text-xs text-destructive">{sheetProblem}</p>{/if}</div>{/if}
+        class="text-xs text-muted-foreground">{intent.image_calls ?? sheetCharacters.length} picture {(intent.image_calls ?? sheetCharacters.length)===1?'call':'calls'} in all (one each, with the face close-up and full body in one picture). Uses image credits.</p>{#if sheetProblem || sheetError}<div
+        role="alert" class="space-y-1.5 text-xs text-destructive"><p>{sheetProblem || `Could not verify image service: ${sheetError}`}</p><div class="flex flex-wrap items-center gap-2"><a href="/settings#providers" class="underline underline-offset-4 text-foreground">Open Provider Settings</a><Button size="sm" variant="outline" class="h-7 px-2 text-xs" disabled={sheetChecking} onclick={() => void loadSheetPlan((intent.character_ids ?? []).join(','))}>{sheetChecking ? 'Checking…' : 'Recheck'}</Button></div></div>{/if}</div>{/if}
 
-      {#if intent.action === 'generate_script' && options.characters.length}
-      <fieldset class="space-y-1"><legend
-        class="text-xs">Cast</legend>{#each options.characters as character(character.id)}<label class="flex items-center gap-2 text-xs"><input
-        type="checkbox"
-        bind:group={castIds}
-        value={character.id}
-        onchange={()=>briefConfirmed=false}/>{character.name}</label>{/each}</fieldset>
+      {#if intent.action === 'set_scene_background'}
+        <div class="space-y-2 text-xs">
+          <p><span class="font-medium">Background:</span> {intent.asset_name || intent.asset_id}</p>
+          {#if intent.scenes?.length}
+            <p class="text-muted-foreground">Scenes: {intent.scenes.map(s => s.title).join(', ')}</p>
+          {:else}
+            <div>
+              <label class={labelClass} for="scene-bg-target">Scene</label>
+              <select id="scene-bg-target" bind:value={sceneId} class={selectClass}>
+                <option value="">choose…</option>
+                {#each options.scenes as s (s.id)}<option value={s.id}>{formatSceneOptionLabel(s)}</option>{/each}
+              </select>
+            </div>
+          {/if}
+          <p class="text-muted-foreground">Updates the selected scene background cleanly. Free.</p>
+        </div>
       {/if}
-      {#if [
-          'generate_scenes',
-          'generate_shots',
-          'audit_storyboard',
-          'storyboard',
-          'render_scene',
-          'render_shot',
-          'generate_assets',
-          'refine_scene',
-          'refine_shot',
-          'delete_scene',
-          'plan_assets',
-          'fit_script',
-          'make_voice_tracks'
-        ].includes(intent.action)}
+      {#if SCENE_SELECT_ACTIONS.includes(intent.action as (typeof SCENE_SELECT_ACTIONS)[number])}
         <div>
           <label class={labelClass} for="scene-{intent.action}">Scene</label>
           <select
@@ -942,23 +967,53 @@
             class={selectClass}
           >
             <option value="">choose…</option>
-            {#each options.scenes as s (s.id)}<option value={s.id}>{s.title}</option>{/each}
+            {#each options.scenes as s (s.id)}<option value={s.id}>{formatSceneOptionLabel(s)}</option>{/each}
           </select>
         </div>
       {/if}
 
       {#if needsShot(intent.action)}
-        <div>
+        <div class="space-y-1">
           <label class={labelClass} for="shot-{intent.action}">Shot</label>
-          <select id="shot-{intent.action}" bind:value={shotId} disabled={!shots.length} class={selectClass}>
-            <option value="">choose…</option>
+          <select id="shot-{intent.action}" bind:value={shotId} disabled={!shots.length || shotsLoading} class={selectClass}>
+            <option value="">{shotsLoading ? 'Loading shots…' : 'choose…'}</option>
             {#each shots as sh (sh.id)}
               <option value={sh.id}>#{sh.shot_order + 1} {sh.prompt.slice(0, 50)}</option>
             {/each}
           </select>
+          {#if shotsError}
+            <p role="alert" class="text-xs text-destructive">
+              Could not load shots: {shotsError}
+              <button type="button" class="ml-1 underline underline-offset-4 text-foreground" onclick={loadShots}>Retry</button>
+            </p>
+          {:else if sceneId && !shotsLoading && !shots.length}
+            <p class="text-xs text-muted-foreground">
+              No shots in this scene yet.
+              <a href={`/?view=story&scene_id=${encodeURIComponent(sceneId)}`} class="ml-1 underline underline-offset-4 text-foreground">Generate shots first</a>
+            </p>
+          {/if}
         </div>
       {/if}
 
+      {#if intent.action==='storyboard'}
+        <div class="space-y-2">
+          {#if currentBoardUrl}
+            <img class="max-h-40 rounded-md border border-border object-cover" src={currentBoardUrl} alt="Current scene frame" loading="lazy" />
+          {/if}
+          <div>
+            <label class={labelClass} for="instr-storyboard">{hasExistingBoard && editCurrent ? 'What to tweak in the current scene image' : 'Visual note (optional)'}</label>
+            <Textarea id="instr-storyboard" bind:value={idea} rows={2} class="bg-muted/50"
+              placeholder={hasExistingBoard && editCurrent ? 'e.g. warmer sunset light, make the mug red, zoom slightly closer' : 'e.g. wide golden-hour framing'} />
+          </div>
+          {#if hasExistingBoard}
+            <label class="flex items-start gap-2 text-xs">
+              <input type="checkbox" class="mt-0.5" bind:checked={editCurrent} disabled={busy} />
+              Edit current scene image (keeps framing, poses &amp; style; 1 picture call)
+            </label>
+          {/if}
+          <p class="text-xs text-muted-foreground">Makes or tweaks just the scene opening photo (picture credits only) before paying for video.</p>
+        </div>
+      {/if}
       {#if intent.action==='audit_storyboard'}
         <label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={repairStoryboard} disabled={busy}/>Repair if needed</label>
         <p class="text-xs text-muted-foreground">Checks the image against the scene and its references. Repair can generate one replacement and check it. Provider charges may apply.</p>
@@ -966,10 +1021,14 @@
       {#if intent.action==='render_scene'}<p
         class="text-xs text-muted-foreground">Uses the saved clip and sound plan below. Automatic mode groups consecutive shots to reduce paid calls. Matching clips are reused. Image and video generation may use account quota or provider credits.</p>{#if sceneId}<ProductionControls
           scene={sceneId}
+          characters={options.characters.map(c => ({ id: c.id, name: c.name || c.title || c.id }))}
           bind:newVersion={newRenderVersion}
           onplan={(id,cost)=>{renderPlanId=id;renderQuote=cost}}
           disabled={busy}
           autofit={full}
+          onOpenStoryboard={() => (window.location.href = `/?view=story&scene_id=${encodeURIComponent(sceneId)}&focus=storyboard`)}
+          onOpenReferences={() => (window.location.href = `/?view=story&scene_id=${encodeURIComponent(sceneId)}&focus=references`)}
+          onOpenShots={() => (window.location.href = `/?view=story&scene_id=${encodeURIComponent(sceneId)}&focus=shots`)}
           onstate={s=>{sceneSetupBlocking=s.blocking||s.loading;speechHold=s.speechHold}}
           onask={text=>onsuggest?.(text)}/>{/if}{/if}
       {#if intent.action === 'generate_shots'}
@@ -988,9 +1047,14 @@
       {/if}
 
       {#if intent.action === 'delete_scene'}
-        <p class="text-xs text-destructive">
-          Deletes the scene and its shots; renders are kept.
-        </p>
+        <div class="space-y-1 text-xs text-destructive">
+          {#if selectedScene}
+            <p class="font-medium">
+              Will delete: {formatSceneOptionLabel(selectedScene)}{selectedScene.summary ? ` — ${selectedScene.summary.length > 100 ? selectedScene.summary.slice(0, 99) + '…' : selectedScene.summary}` : ''}
+            </p>
+          {/if}
+          <p>Deletes the scene and its shots; renders are kept.</p>
+        </div>
       {/if}
 
       {#if intent.action === 'style_ingest'}
@@ -1072,58 +1136,63 @@
           <label class={labelClass} for="output-{intent.action}">Output</label>
           <select id="output-{intent.action}" bind:value={outputId} class={selectClass}>
             <option value="">choose…</option>
-            {#each options.outputs as o (o.id)}<option value={o.id}>{videoLabel(o)}</option>{/each}
+            {#each options.outputs as o (o.id)}<option value={o.id}>{videoOptionLabel(o)}</option>{/each}
           </select>
         </div>
       {/if}
 
-      <div class="flex items-center gap-1.5 pt-1">
-        {#if intent.action === 'generate_script' && !ideaOptions}
-          <Button
-            size="sm"
-            class="rounded-full px-4"
-            disabled={busy||developing||!ready}
-            onclick={run}>{#if busy}<LoaderCircle class="size-4 mr-1 animate-spin"/>{:else}<Play
-              class="size-4 mr-1"/>{/if}{busy?'Running…':'Create story & references'}</Button>
-          <Button
-            size="sm"
-            variant="outline"
-            class="rounded-full px-3"
-            disabled={busy||developing||!idea.trim()}
-            onclick={developIdeas}><Lightbulb class="size-4 mr-1"/>{developing?'Exploring…':'Explore ideas first'}</Button>
-        {:else if intent.action === 'generate_script'}
-          <Button size="sm" class="rounded-full px-4" disabled={busy} onclick={run}>
-            {#if busy}
-              <LoaderCircle class="size-4 mr-1 animate-spin" />
-            {:else}
-              <Play class="size-4 mr-1" />
-            {/if}
-            {busy ? 'Running…' : 'Create story & references'}
-          </Button>
-          <IconTip
-            icon={ArrowLeft}
-            label="Back"
-            tip="Back to the idea"
-            class="rounded-full text-muted-foreground"
-            disabled={busy}
-            onclick={() => (ideaOptions = null)} />
-        {:else}
-          <Button
-            size="sm"
-            variant={intent.action === 'delete_scene' ? 'destructive' : 'default'}
-            class="rounded-full px-4"
-            disabled={busy || !ready || (intent.action==='render_scene'&&sceneSetupBlocking)}
-            onclick={run}
-          >
-            {#if busy}
-              <LoaderCircle class="size-4 mr-1 animate-spin" />
-            {:else if intent.action === 'delete_scene'}
-              <Trash2 class="size-4 mr-1" />
-            {:else}
-              <Play class="size-4 mr-1" />
-            {/if}
-            {busy ? 'Running…' : intent.action==='render_scene'&&renderPlanId&&!renderQuote.storyboards ? 'Render scene' : intent.action==='repair_clip_speech'&&speechRepair ? `Save & re-render (${speechRepair.quote.seconds} s of video)` : intent.action==='set_sound_mode' ? (intent.sound_mode==='voice_first' ? (intent.video_switch ? `Use voice first with ${intent.video_switch.label}` : 'Use voice first') : 'Make picture and voices together') : (labels[intent.action] ?? 'Run')}
-          </Button>
+      <div class="space-y-1.5 pt-1">
+        <div class="flex flex-wrap items-center gap-1.5">
+          {#if intent.action === 'generate_script' && !ideaOptions}
+            <Button
+              size="sm"
+              class="rounded-full px-4"
+              disabled={busy||developing||!ready}
+              onclick={run}>{#if busy}<LoaderCircle class="size-4 mr-1 animate-spin"/>{:else}<Play
+                class="size-4 mr-1"/>{/if}{busy?'Running…':'Create story & references'}</Button>
+            <Button
+              size="sm"
+              variant="outline"
+              class="rounded-full px-3"
+              disabled={busy||developing||!creationBrief.idea.trim()}
+              onclick={developIdeas}><Lightbulb class="size-4 mr-1"/>{developing?'Exploring…':'Explore ideas first'}</Button>
+          {:else if intent.action === 'generate_script'}
+            <Button size="sm" class="rounded-full px-4" disabled={busy||!ready} onclick={run}>
+              {#if busy}
+                <LoaderCircle class="size-4 mr-1 animate-spin" />
+              {:else}
+                <Play class="size-4 mr-1" />
+              {/if}
+              {busy ? 'Running…' : 'Create story & references'}
+            </Button>
+            <IconTip
+              icon={ArrowLeft}
+              label="Back"
+              tip="Back to the idea"
+              class="rounded-full text-muted-foreground"
+              disabled={busy}
+              onclick={() => (ideaOptions = null)} />
+          {:else}
+            <Button
+              size="sm"
+              variant={intent.action === 'delete_scene' ? 'destructive' : 'default'}
+              class="rounded-full px-4"
+              disabled={busy || !ready || (intent.action==='render_scene'&&sceneSetupBlocking)}
+              onclick={run}
+            >
+              {#if busy}
+                <LoaderCircle class="size-4 mr-1 animate-spin" />
+              {:else if intent.action === 'delete_scene'}
+                <Trash2 class="size-4 mr-1" />
+              {:else}
+                <Play class="size-4 mr-1" />
+              {/if}
+              {busy ? 'Running…' : intent.action==='storyboard' ? (isTweakMode ? 'Tweak scene image' : 'Generate scene image') : intent.action==='render_scene' ? 'Render scene' : intent.action==='repair_clip_speech'&&speechRepair ? `Save & re-render (${speechRepair.quote.seconds} s of video)` : intent.action==='set_sound_mode' ? (intent.sound_mode==='voice_first' ? (intent.video_switch ? `Use voice first with ${intent.video_switch.label}` : 'Use voice first') : 'Make picture and voices together') : (ACTION_LABELS[intent.action] ?? 'Run')}
+            </Button>
+          {/if}
+        </div>
+        {#if !busy && !developing && readyHint}
+          <p class="text-xs text-muted-foreground">{readyHint}</p>
         {/if}
       </div>
     {/if}

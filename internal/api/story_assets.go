@@ -28,7 +28,7 @@ func (s *Server) storyAssetCatalog(project *string) ([]models.Asset, error) {
 	}
 	result := []models.Asset{}
 	for _, a := range assets {
-		if a.Type != "prop" && a.Type != "location" {
+		if a.Type != "prop" && !isLocationType(a.Type) {
 			continue
 		}
 		var metadata map[string]any
@@ -60,7 +60,9 @@ func (s *Server) materializeStoryAssets(ctx context.Context, scene *models.Scene
 	}
 	result := []models.Asset{}
 	for index, item := range plan.Assets {
-		if (item.Type != "prop" && item.Type != "location") || strings.TrimSpace(item.Name) == "" || strings.TrimSpace(item.Description) == "" {
+		item.Type = normalizeAssetType(item.Type)
+		plan.Assets[index].Type = item.Type
+		if (item.Type != "prop" && !isLocationType(item.Type)) || strings.TrimSpace(item.Name) == "" || strings.TrimSpace(item.Description) == "" {
 			return result, fmt.Errorf("invalid asset plan item")
 		}
 		catalog, err := s.storyAssetCatalog(scene.ProjectID)
@@ -78,7 +80,7 @@ func (s *Server) materializeStoryAssets(ctx context.Context, scene *models.Scene
 		var asset *models.Asset
 		if id != "" {
 			for i := range catalog {
-				if catalog[i].ID == id && catalog[i].Type == item.Type {
+				if catalog[i].ID == id && (catalog[i].Type == item.Type || (isLocationType(catalog[i].Type) && isLocationType(item.Type))) {
 					asset = &catalog[i]
 					break
 				}
@@ -146,7 +148,7 @@ func sceneStoryAssetIDs(scene *models.Scene) []string {
 // Keep reusable design assets free of scene-specific action and character contamination.
 func productionAssetPrompt(kind, description string) string {
 	switch kind {
-	case "location":
+	case "location", "background":
 		return description + "\nReusable location reference: show a single readable space with foreground, middle ground, background, entrances and pathways. Preserve stable architecture, lighting sources and spatial landmarks. Do not include characters, story action, captions or watermarks. Respect the selected visual medium."
 	case "prop":
 		return description + "\nReusable prop reference: clearly show the complete object, silhouette, material, colors and distinguishing structural details against a simple background. No hands, characters, story action, captions or watermarks. Respect the selected visual medium."

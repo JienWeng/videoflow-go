@@ -391,16 +391,16 @@ func (a *autopilotRunner) retryRefusedScenes(ctx context.Context, waiting map[st
 			a.scenes = append(a.scenes, scene)
 		}
 	}
-	again, err := a.startSceneVideos(ctx, nil)
+	again, stuck, err := a.startSceneVideos(ctx, nil)
 	a.scenes = all
 	if err != nil {
-		return true, nil, err
+		return true, stuck, err
 	}
 	for id, jobs := range again {
 		waiting[id] = jobs
 	}
 	// Wait for every clip of the run: the new ones and those still being made.
-	stuck, err := a.waitForSceneVideos(ctx, waiting)
+	stuck, err = a.waitForSceneVideos(ctx, waiting)
 	return true, stuck, err
 }
 

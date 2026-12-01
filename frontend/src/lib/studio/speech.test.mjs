@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyVoiceSound, canSpeedUp, captionTimingNote, voiceoverSummary } from './speech.mjs';
+import { applyVoiceSound, canSpeedUp, captionTimingNote, voiceoverSummary } from './speech.ts';
 
 test('the caption note says which timing each caption uses', () => {
   assert.equal(captionTimingNote({ heard: 2, estimated: 0, voice: 0, changed: 0 }), 'Timing: 2 follow the speech heard in the clips.');

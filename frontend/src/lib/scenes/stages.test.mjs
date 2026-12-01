@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {sceneStages} from './stages.mjs';
+import {sceneStages} from './stages.ts';
 const stage=(input,key)=>sceneStages(input).find(s=>s.key===key);
 assert.deepEqual(sceneStages({}).filter(s=>s.visible).map(s=>s.key),['scene']);
 assert.equal(stage({expanded:true},'shots').visible,true);

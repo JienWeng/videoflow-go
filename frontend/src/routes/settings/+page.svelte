@@ -2,12 +2,17 @@
   import { errorMessage } from '$lib/errors';
   import CreativePresetManager from '$lib/CreativePresetManager.svelte';
   import { protectDraft } from '$lib/protect-draft';
+  import { THEME_KEY, setTheme as saveThemePreference } from '$lib/shell/theme';
   import GenerationRecovery from '$lib/GenerationRecovery.svelte';
   import { replaceState } from '$app/navigation';
   import { page } from '$app/state';
   import { onMount, tick } from 'svelte';
   import { get, put, post } from '$lib/api';
+  import type { KeyCheck, ProviderInfo } from '$lib/api-types';
   import AISetup from '$lib/settings/AISetup.svelte';
+  import AppearanceSection from '$lib/settings/AppearanceSection.svelte';
+  import EndpointsSection from '$lib/settings/EndpointsSection.svelte';
+  import ModelNamesSection from '$lib/settings/ModelNamesSection.svelte';
   import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '$lib/components/ui/card';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
@@ -17,31 +22,12 @@
   import {
     Plug,
     KeyRound,
-    Sparkles,
-    Palette,
-    Sun,
-    Moon,
-    Monitor,
-    Plus,
-    Trash2,
     LoaderCircle,
     CircleCheck,
     Wifi
   } from '@lucide/svelte';
 
   // -------------------------------------------------------------- types
-  type Provider = {
-    name: string;
-    label?: string;
-    protocol?: string;
-    configured: boolean;
-    models: string[];
-    suggested_models: string[];
-    default_model: string;
-    allow_custom: boolean;
-    from_db: boolean;
-  };
-  type KeyCheck = { state: 'accepted' | 'rejected' | 'unchecked' | 'no_credit'; message?: string; checked_at: string };
   type ProviderConfig = {
     name: string;
     configured: boolean;
@@ -58,6 +44,7 @@
     default_image_provider: string;
     default_scene_duration: number;
     dialogue_language: string;
+    self_check_mode?: string;
     image_model: string;
     ref_image_model: string;
     video_model: string;
@@ -86,7 +73,7 @@
   };
 
   // -------------------------------------------------------------- state
-  let providers = $state<Provider[]>([]);
+  let providers = $state<ProviderInfo[]>([]);
   let app = $state<AppSettings | null>(null);
   let loaded = $state(false);
   let error = $state('');
@@ -201,7 +188,6 @@
   }
 
   // Theme radio — persisted to the shared localStorage key the shell reads.
-  const THEME_KEY = 'videoflow.theme';
   let theme = $state<'light' | 'dark' | 'system'>('system');
 
   // Active settings tab (bound so clicking a trigger switches sections).
@@ -280,7 +266,7 @@
     // Everything the page needs is asked for at once, so it appears after one round trip.
     const [pr, pv, ap] = await Promise.all([
       get<Record<string, ProviderPreset>>('/settings/connection-presets').catch(() => FALLBACK_PRESETS),
-      get<Provider[]>('/settings/providers'),
+      get<ProviderInfo[]>('/settings/providers'),
       get<AppSettings>('/settings/app')
     ]);
     presets = pr;
@@ -550,19 +536,7 @@
   // ------------------------------------------------------------- theme
   function setTheme(value: 'light' | 'dark' | 'system') {
     theme = value;
-    try {
-      localStorage.setItem(THEME_KEY, value);
-    } catch {
-      /* ignore */
-    }
-    // Data-attribute + class fallback so the choice applies immediately even
-    // before the shell's ModeWatcher reacts. ModeWatcher owns the final state.
-    const root = document.documentElement;
-    root.setAttribute('data-theme', value);
-    const prefersDark =
-      typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-    const dark = value === 'dark' || (value === 'system' && prefersDark);
-    root.classList.toggle('dark', dark);
+    saveThemePreference(value);
   }
 </script>
 
@@ -635,54 +609,7 @@
       {#if tab === 'presets'}<CreativePresetManager />{/if}
       <!-- ============================================ APPEARANCE -->
       {#if tab === 'general'}
-      <section id="appearance" class="settings-section">
-        <Card>
-          <CardHeader>
-            <CardTitle role="heading" aria-level={2} class="flex items-center gap-2 text-base">
-              <Palette class="size-4" />Appearance
-            </CardTitle>
-            <CardDescription>Choose a theme for this device.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div role="radiogroup" aria-label="Theme" class="flex flex-wrap gap-2">
-              {#each [
-                  { v: 'light', label: 'Light', icon: Sun },
-                  { v: 'dark', label: 'Dark', icon: Moon },
-                  { v: 'system', label: 'System', icon: Monitor }
-                ] as opt (opt.v)}
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={theme === opt.v}
-                  class="flex items-center gap-2 rounded-lg border px-4 py-2 text-sm transition-colors
-                         {theme === opt.v
-                    ? 'border-primary bg-accent font-medium'
-                    : 'border-border hover:bg-accent/50'}"
-                  onclick={() => setTheme(opt.v as 'light' | 'dark' | 'system')}
-                  tabindex={theme === opt.v ? 0 : -1}
-                  onkeydown={e => {
-                    if (['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
-                      e.preventDefault();
-                      const options = ['light', 'dark', 'system'] as const;
-                      const index =
-                        e.key === 'Home'
-                          ? 0
-                          : e.key === 'End'
-                            ? 2
-                            : (options.indexOf(theme) + (['ArrowRight', 'ArrowDown'].includes(e.key) ? 1 : 2)) % 3;
-                      setTheme(options[index]);
-                      ((e.currentTarget as HTMLElement).parentElement?.querySelectorAll('button')[index] as HTMLElement)?.focus();
-                    }
-                  }}
-                >
-                  <opt.icon class="size-4" />
-                  {opt.label}
-                </button>
-              {/each}
-            </div>
-          </CardContent>
-        </Card>
-      </section>
+        <AppearanceSection {theme} onsetTheme={setTheme} />
       {/if}
       <!-- ============================================ PROVIDERS -->
       {#if tab === 'connections'}
@@ -693,7 +620,7 @@
               <Plug class="size-4" />AI connections
             </CardTitle>
             <CardDescription>
-              Add a key for each service you have an account with: fal.ai, OpenAI or OpenRouter for pictures and video, any of the video services (ArgoLink, BytePlus) to compare prices, and Fish Audio or ElevenLabs for voices. Planning and writing use your Claude or Codex session. Keys stay on the backend and are never shown again after saving.
+              Add a key for each service you have an account with: fal.ai, OpenAI or OpenRouter for pictures and video, any of the video services (ArgoLink, BytePlus) to compare prices, and Fish Audio or ElevenLabs for voices. Planning and writing use your Claude Code, Codex or Gemini (AGY) session. Keys stay on the backend and are never shown again after saving.
             </CardDescription>
           </CardHeader>
           <CardContent class="space-y-5">
@@ -798,6 +725,7 @@
                   <Button
                     size="sm"
                     disabled={!!busy || !providerDirty(p.name)}
+                    title={!providerDirty(p.name) ? 'No unsaved changes to save' : undefined}
                     onclick={() => saveProvider(p.name)}
                   >
                     {busy === `prov-${p.name}` ? 'Saving…' : 'Save'}
@@ -806,6 +734,11 @@
                     size="sm"
                     variant="outline"
                     disabled={busy === `test-${p.name}` || !cfg?.configured}
+                    title={!cfg?.configured
+                      ? 'Save an API key first to test the connection'
+                      : providerDirty(p.name)
+                        ? 'Save your changes above before testing the new key'
+                        : undefined}
                     onclick={() => testProvider(p.name)}
                   >
                     {#if busy === `test-${p.name}`}
@@ -831,6 +764,11 @@
                     >
                       Clear key
                     </Button>
+                  {/if}
+                  {#if !cfg?.configured}
+                    <span class="settings-help">{providerDirty(p.name) ? 'Click Save first to store and test this key.' : 'Paste an API key above and click Save to enable testing.'}</span>
+                  {:else if providerDirty(p.name)}
+                    <span class="settings-help">Unsaved edits above — Save first to test the updated key.</span>
                   {/if}
 
                   {#if confirmClear === p.name}
@@ -943,6 +881,25 @@
                   {/each}
                 </select>
               </div>
+
+              <div class="flex flex-wrap items-start gap-3">
+                <div class="min-w-[180px] flex-1">
+                  <div class="text-sm font-medium">Visual quality check</div>
+                  <p class="settings-help">Balanced passes minor nitpicks and skips uploaded photos; Off skips automatic visual checks in Full auto.</p>
+                </div>
+                <select
+                  aria-label="Visual quality check"
+                  class="w-48 rounded-md border border-input bg-background px-2 py-1.5 text-sm"
+                  disabled={busy === 'app'}
+                  value={app.self_check_mode || 'balanced'}
+                  onchange={(e) =>
+                    saveApp({ self_check_mode: (e.currentTarget as HTMLSelectElement).value })}
+                >
+                  <option value="balanced">Balanced (Recommended)</option>
+                  <option value="strict">Strict</option>
+                  <option value="off">Off (Skip auto checks)</option>
+                </select>
+              </div>
             {/if}
           </CardContent>
         </Card>
@@ -952,181 +909,57 @@
 
       <!-- ============================================ MODEL NAMES -->
       {#if tab === 'advanced'}
-      <section id="engines" class="settings-section">
-        <Card>
-          <CardHeader>
-            <CardTitle role="heading" aria-level={2} class="flex items-center gap-2 text-base">
-              <Sparkles class="size-4" />Exact model names
-            </CardTitle>
-            <CardDescription>
-              The exact model each service is asked for. The service itself is chosen in AI setup.
-            </CardDescription>
-          </CardHeader>
-          <CardContent class="settings-section">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={catalogBusy}
-              onclick={loadEngineCatalogs}>{catalogBusy ? 'Loading catalogs…' : 'Refresh model catalogs'}</Button>
-            {#if catalogError}<p class="text-sm text-destructive">{catalogError}</p>{/if}
-            {#if app}
-              {@const engines = [
-                { key: 'image_model', label: 'Image model', hint: `Image generation via ${providerLabels[app.default_image_provider] ?? app.default_image_provider}.` },
-                { key: 'ref_image_model', label: 'Character and prop image model', hint: `Character references and props via ${providerLabels[app.default_image_provider] ?? app.default_image_provider}.` },
-                { key: 'video_model', label: 'Video model', hint: videoModelHint() },
-              ] as const}
-              {#each engines as eng (eng.key)}
-                {@const cur = app[eng.key] as string}
-                <div class="flex flex-wrap items-center gap-3">
-                  <div class="min-w-[180px] flex-1">
-                    <div class="settings-label">{eng.label}</div>
-                    <div class="settings-help">{eng.hint}</div>
-                  </div>
-                  <div class="flex items-center gap-2">
-                    {#if app.default_image_provider === 'openai' && (eng.key === 'image_model' || eng.key === 'ref_image_model')}
-                      <span class="text-sm">{cur}</span>
-                    {:else if engineCustomOpen[eng.key]}
-                      <Input
-                        class="h-8 w-64 text-sm"
-                        placeholder="Custom model id"
-                        bind:value={engineCustomVal[eng.key]}
-                        onkeydown={(e) => e.key === 'Enter' && commitEngineCustom(eng.key, cur)}
-                      />
-                      <Button size="sm" disabled={busy === 'app'} onclick={() => commitEngineCustom(eng.key, cur)}>
-                        Save
-                      </Button>
-                      <Button size="sm" variant="ghost" onclick={() => (engineCustomOpen[eng.key] = false)}>
-                        Cancel
-                      </Button>
-                    {:else}
-                      <select
-                        aria-label={eng.label}
-                        class="w-64 rounded-md border border-input bg-background px-2 py-1.5 text-sm"
-                        disabled={busy === 'app'}
-                        value={cur}
-                        onchange={(e) => onEngineSelect(eng.key, (e.currentTarget as HTMLSelectElement).value, cur)}
-                      >
-                        {#if cur && !engineOptions(eng.key).includes(cur)}
-                          <option value={cur}>{cur} — unverified custom ID</option>
-                        {/if}
-                        {#each engineOptions(eng.key) as m (m)}
-                          <option value={m}>{m}</option>
-                        {/each}
-                        <option value={CUSTOM}>Custom…</option>
-                      </select>
-                    {/if}
-                  </div>
-                </div>
-              {/each}
-
-            {/if}
-          </CardContent>
-        </Card>
-      </section>
-      {/if}
-
-      {#if tab === 'advanced'}<section aria-label="Render preferences">
-        <Card class="mt-4">
-          <CardHeader>
-            <CardTitle role="heading" aria-level={2} class="text-base">Render negative prompts</CardTitle>
-            <CardDescription>
-              Fragments appended to every render to steer the model away from common artefacts.
-            </CardDescription>
-          </CardHeader>
-          <CardContent class="space-y-3">
-            {#if app}
-              {#if app.render_negatives.length}
-                <div class="flex flex-wrap gap-2">
-                  {#each app.render_negatives as neg, i (neg)}
-                    <span
-                      class="inline-flex items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-1 text-xs"
-                    >
-                      {neg}
-                      <button
-                        type="button"
-                        class="text-muted-foreground hover:text-destructive disabled:opacity-40"
-                        title="Remove"
-                        aria-label="Remove {neg}"
-                        disabled={busy === 'app'}
-                        onclick={() => removeNegative(i)}
-                      >
-                        <Trash2 class="size-3" />
-                      </button>
-                    </span>
-                  {/each}
-                </div>
-              {:else}
-                <p class="settings-help">No negative prompts yet.</p>
-              {/if}
-              <form
-                class="flex items-center gap-2"
-                onsubmit={(e) => {
-                  e.preventDefault();
-                  addNegative();
-                }}
-              >
-                <Input
-                  class="h-8 max-w-xs text-sm"
-                  aria-label="New negative prompt"
-                  placeholder="e.g. blurry, extra fingers"
-                  bind:value={newNegative}
-                  disabled={busy === 'app'}
-                />
-                <Button type="submit" size="sm" variant="outline" disabled={busy === 'app' || !newNegative.trim()}>
-                  <Plus class="size-3.5 mr-1" />Add
-                </Button>
-              </form>
-            {/if}
-          </CardContent>
-        </Card>
-      </section>{/if}
-
-      <!-- ============================================ CONNECTION DETAILS -->
-      {#if tab === 'advanced'}
-      <section id="endpoints" class="settings-section">
-        <Card>
-          <CardHeader>
-            <CardTitle role="heading" aria-level={2} class="text-base">Connection details</CardTitle>
-            <CardDescription>The address each service is reached at, and extra named connections. Keys are saved in AI connections.</CardDescription>
-          </CardHeader>
-          <CardContent class="space-y-3">
-            {#each orderedProviders as p (p.name)}
-              <div class="flex flex-wrap items-center gap-3">
-                <label class="min-w-[180px] flex-1 text-sm font-medium" for="url-{p.name}">{providerLabels[p.name] ?? p.name} base URL</label>
-                <Input id="url-{p.name}" class="h-8 w-full text-sm sm:w-96" readonly value={provCfg[p.name]?.base_url ?? ''} />
-              </div>
-            {/each}
-            <details class="rounded-lg border p-4">
-              <summary class="cursor-pointer text-sm font-medium">Additional connections</summary>
-              <div class="mt-3 space-y-3">
-              <p class="settings-help">Only add a named OpenRouter connection if you need a separate account or configuration. To set up your primary account, use OpenRouter in AI connections.</p>
-              <div class="grid gap-3 sm:grid-cols-2">
-                <label class="text-xs">Name<Input bind:value={newLabel} placeholder="My OpenRouter" /></label>
-                <label class="text-xs">Provider<select class="block w-full rounded border p-2 bg-background" bind:value={newPreset} onchange={choosePreset}>
-                  {#each selectablePresets as [id, p]}<option value={id}>{p.label}</option>{/each}
-                </select></label>
-                <label class="text-xs">Protocol<select class="block w-full rounded border p-2 bg-background" bind:value={newProtocol}>
-                  <option value="chat">OpenRouter Chat Completions</option>
-
-                </select></label>
-                <label class="text-xs">Default model<Input bind:value={newModel} placeholder="Model ID from your provider" /></label>
-                {#if newProtocol !== 'codex'}
-                  <label class="text-xs">Base URL<Input bind:value={newUrl} /></label>
-                  <label class="text-xs">Chat Completions output mode<select
-                    class="block w-full rounded border p-2 bg-background"
-                    bind:value={newMode}
-                    disabled={newProtocol !== 'chat'}>
-                    <option value="auto">Provider default</option><option value="prompt">JSON in prompt</option>
-                  </select></label>
-                {/if}
-              </div>
-              <label class="flex items-center gap-2 text-xs"><input type="checkbox" bind:checked={newVision} />Models on this connection accept images</label>
-              <Button size="sm" disabled={!newLabel.trim() || busy === 'add-connection'} onclick={addConnection}>Add connection</Button>
-              </div>
-            </details>
-          </CardContent>
-        </Card>
-      </section>
+        <ModelNamesSection
+          mode="models"
+          {app}
+          {busy}
+          {catalogBusy}
+          {catalogError}
+          {providerLabels}
+          bind:engineCustomOpen
+          bind:engineCustomVal
+          customToken={CUSTOM}
+          {videoModelHint}
+          {engineOptions}
+          onloadCatalogs={loadEngineCatalogs}
+          onengineSelect={onEngineSelect}
+          oncommitCustom={commitEngineCustom}
+          onaddNegative={addNegative}
+          onremoveNegative={removeNegative}
+        />
+        <ModelNamesSection
+          mode="negatives"
+          {app}
+          {busy}
+          {catalogBusy}
+          {catalogError}
+          {providerLabels}
+          bind:newNegative
+          customToken={CUSTOM}
+          {videoModelHint}
+          {engineOptions}
+          onloadCatalogs={loadEngineCatalogs}
+          onengineSelect={onEngineSelect}
+          oncommitCustom={commitEngineCustom}
+          onaddNegative={addNegative}
+          onremoveNegative={removeNegative}
+        />
+        <EndpointsSection
+          {orderedProviders}
+          {providerLabels}
+          {provCfg}
+          {selectablePresets}
+          {busy}
+          bind:newLabel
+          bind:newPreset
+          bind:newProtocol
+          bind:newModel
+          bind:newUrl
+          bind:newMode
+          bind:newVision
+          onchoosePreset={choosePreset}
+          onaddConnection={addConnection}
+        />
       {/if}
 
       </div>

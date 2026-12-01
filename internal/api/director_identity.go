@@ -64,7 +64,13 @@ func (s *Server) directorImageInputs(ctx context.Context, project *string, refer
 		}
 	}
 	if len(out) > 8 {
-		return nil, "", fmt.Errorf("selected context exceeds eight image references; explicitly reduce selection before generation")
+		if ctx.Value(storyboardEditKey{}) != nil {
+			// Scene image editing puts the current scene image at out[0] and keeps as many
+			// character/prop/location references as fit within the provider's 8-image cap.
+			out = out[:8]
+		} else {
+			return nil, "", fmt.Errorf("selected context exceeds eight image references; explicitly reduce selection before generation")
+		}
 	}
 	raw, _ := json.Marshal(snapshot)
 	return out, "\nAuthoritative selected identity constraints and reference bindings (preserve object kind, colors and speaker identity): " + string(raw), nil

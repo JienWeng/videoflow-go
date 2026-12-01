@@ -124,17 +124,61 @@ func TestChatAcceptsASelectedFinalVideoAndIgnoresAStaleSelection(t *testing.T) {
 	}
 }
 
-// A run started by POST /autopilot/finish reads the episode plan with an in-process GET.
-// That GET must route as a GET, not take on the outer request's POST (which chi answers 405).
+// A run started by POST /autopilot/finish reads the episode plan in-process via
+// buildScriptCompositionDraft rather than sub-routing through chi on a POST request.
 func TestInternalGetFromAPostRouteIsRoutedAsAGet(t *testing.T) {
 	s := routerServer(t, nil)
 	scenes := storyScenes(t, s, "One")
 	var code int
 	s.router.Post("/test/internal-get", func(w http.ResponseWriter, r *http.Request) {
-		code, _ = s.internalCall(r.Context(), "GET", "/scripts/"+*scenes[0].ScriptID+"/composition-draft", nil)
+		_, code, _ = s.buildScriptCompositionDraft(r.Context(), *scenes[0].ProjectID, *scenes[0].ScriptID)
 	})
 	call(t, s, "POST", "/test/internal-get", `{}`)
 	if code == http.StatusMethodNotAllowed || code == 0 {
-		t.Fatalf("internal GET answered %d: it was routed as the outer POST", code)
+		t.Fatalf("internal draft read answered %d: expected conflict for unrendered story", code)
+	}
+}
+
+func TestGraphAssignsSceneOrderAndLatestRenderMarkers(t *testing.T) {
+	s := routerServer(t, nil)
+	project, _ := s.database.GetActiveProjectID()
+	scenes := storyScenes(t, s, "Alpha", "Beta")
+
+	// Scene 0 has a failed job, an older succeeded job, and a newer succeeded job.
+	failedJob := &models.RenderJob{ProjectID: &project, SceneID: &scenes[0].ID, Provider: "argolink", Model: "seedance-2.0", Status: models.StatusFailed}
+	if err := s.database.CreateRenderJob(failedJob); err != nil {
+		t.Fatal(err)
+	}
+	oldOut := finishedVideo(t, s, scenes[0])
+	newOut := finishedVideo(t, s, scenes[0])
+	if oldOut == newOut {
+		t.Fatal("expected distinct output IDs")
+	}
+
+	var graph struct {
+		Nodes []struct {
+			ID, Type string
+			Data     map[string]any
+		}
+	}
+	if w := call(t, s, "GET", "/graph", ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &graph) != nil {
+		t.Fatalf("GET /graph failed: %d %s", w.Code, w.Body.String())
+	}
+
+	byID := map[string]map[string]any{}
+	for _, n := range graph.Nodes {
+		byID[n.ID] = n.Data
+	}
+	if byID[scenes[0].ID]["scene_order"] != float64(1) || byID[scenes[1].ID]["scene_order"] != float64(2) {
+		t.Fatalf("expected 1-based scene_order per episode, got s0=%v s1=%v", byID[scenes[0].ID]["scene_order"], byID[scenes[1].ID]["scene_order"])
+	}
+	if byID[failedJob.ID]["is_latest"] == true {
+		t.Fatalf("failed render job must not be marked is_latest: %+v", byID[failedJob.ID])
+	}
+	if byID[oldOut]["is_latest"] == true {
+		t.Fatalf("superseded output must not be marked is_latest: %+v", byID[oldOut])
+	}
+	if byID[newOut]["is_latest"] != true {
+		t.Fatalf("newest succeeded output must be marked is_latest: %+v", byID[newOut])
 	}
 }

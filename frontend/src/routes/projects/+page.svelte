@@ -5,7 +5,7 @@
   import { page } from '$app/state';
   import { onMount } from 'svelte';
   import { goto, invalidateAll, replaceState } from '$app/navigation';
-  import { get, post, patch, mediaUrl } from '$lib/api';
+  import { get, post, patch, mediaUrl, thumbUrl } from '$lib/api';
   import { protectDraft } from '$lib/protect-draft';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
@@ -30,7 +30,8 @@
     createdProject = $state<Project | null>(null);
   let renameTarget = $state<Project | null>(null),
     renameValue = $state(''),
-    deleteTarget = $state<Project | null>(null);
+    deleteTarget = $state<Project | null>(null),
+    importError = $state('');
   let importInput: HTMLInputElement | null = $state(null);
   // Details dialog: counts and the project look (the look can only be edited on the active project).
   let detailId = $state(''),
@@ -176,17 +177,27 @@
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
-    void run('import', async () => {
-      let data;
+    importError = '';
+    void (async () => {
+      if (busy) return;
+      busy = 'import';
       try {
-        data = JSON.parse(await file.text());
-      } catch {
-        throw Error('Choose a VideoFlow project JSON export. ZIP files are not supported.');
+        let data;
+        try {
+          data = JSON.parse(await file.text());
+        } catch {
+          throw Error('Choose a VideoFlow project JSON export. ZIP files are not supported.');
+        }
+        await post('/projects/import', data);
+        await refresh();
+        toast.success('Project imported');
+      } catch (err) {
+        importError = errorMessage(err);
+      } finally {
+        busy = '';
+        input.value = '';
       }
-      await post('/projects/import', data);
-      await refresh();
-      toast.success('Project imported');
-    }).finally(() => (input.value = ''));
+    })();
   }
   function startRename(p: Project) {
     renameTarget = p;
@@ -263,6 +274,13 @@
    role="alert"
    class="mb-4 rounded-md border border-destructive p-4 text-sm"><p>{error}</p><Button variant="outline"
      class="mt-2" onclick={refresh}>Try again</Button></div>{/if}
+ {#if importError}<div
+   role="alert"
+   class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive bg-destructive/10 p-4 text-sm text-destructive"><p
+     class="min-w-0 flex-1 break-words">{importError}</p><Button
+     variant="outline"
+     size="sm"
+     onclick={() => (importError = '')}>Dismiss</Button></div>{/if}
  {#if !loaded}<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{#each [1,2,3] as n}<Skeleton class="h-48 rounded-lg"/>{/each}</div>
  {:else if !projects.length&&!error}<div class="py-20 text-center"><Folder
    class="mx-auto mb-4 size-10 text-muted-foreground"/><h2
@@ -276,7 +294,7 @@
    class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">{#each filtered as p (p.id)}<article
      class="group relative flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card transition hover:border-foreground/30 {p.is_active?'ring-1 ring-primary/50':''}"><div
      class="relative aspect-[16/9] bg-muted">{#if p.cover}<img
-   src={mediaUrl(p.cover)??''}
+   src={thumbUrl(p.cover,480)??mediaUrl(p.cover)??''}
    alt=""
    class="absolute inset-0 size-full object-cover"
    loading="lazy"/>{:else}<div

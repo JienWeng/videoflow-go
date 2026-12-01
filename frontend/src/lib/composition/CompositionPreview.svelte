@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import { mediaUrl } from '$lib/api';
-  import { clipStyle } from './edits.mjs';
+  import { clipStyle } from './edits';
   import type { Clip, CompositionManifest, CompositionSource } from './types';
   let {
     draft,

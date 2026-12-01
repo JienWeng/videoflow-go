@@ -99,7 +99,7 @@ export function toFlow(g: ApiGraph): { nodes: Node[]; edges: Edge[] } {
   return { nodes, edges };
 }
 
-const POS_KEY = 'videoflow.canvas.positions';
+const POS_KEY = 'videoflow.canvas.positions.v2';
 
 export function loadPositions(): Record<string, { x: number; y: number }> {
   try {

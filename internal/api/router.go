@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -16,7 +18,6 @@ import (
 	"videoflow-go/internal/events"
 	"videoflow-go/internal/jobs"
 	"videoflow-go/internal/media"
-	"videoflow-go/internal/providers"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -24,26 +25,37 @@ import (
 )
 
 type Server struct {
-	directorRunner  *director.Runner
-	agentAuth       *director.AuthManager
-	agentAuthOnce   sync.Once
-	directorCancels sync.Map
-	cfg             *config.Config
-	database        *db.DB
-	broker          *events.Broker
-	workers         *jobs.WorkerPool
-	agents          *agents.AgentEngine
-	openrouter      *providers.OpenRouterClient
-	media           *media.MediaEngine
-	router          *chi.Mux
-	ctx             context.Context
-	cancel          context.CancelFunc
-	tasks           sync.WaitGroup
-	activeRequests  sync.Map
-	recoveryMu      sync.Mutex
-	referenceLocks  sync.Map
-	paidRequests    chan struct{}
-	operationSlots  chan struct{}
+	directorRunner      *director.Runner
+	agentAuth           *director.AuthManager
+	agentAuthOnce       sync.Once
+	directorCancels     sync.Map
+	cfg                 *config.Config
+	database            *db.DB
+	broker              *events.Broker
+	workers             *jobs.WorkerPool
+	agents              *agents.AgentEngine
+	media               *media.MediaEngine
+	router              *chi.Mux
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	tasks               sync.WaitGroup
+	activeRequests      sync.Map
+	recoveryMu          sync.Mutex
+	voiceProfileMu      sync.Mutex
+	brandMu             sync.Mutex
+	compositionImportMu sync.Mutex
+	videoPriceRefresh   sync.Mutex
+	keyCheckRefresh     sync.Mutex
+	autopilotMu         sync.Mutex
+	autopilotOps        map[string]string
+	selfCheckMu         sync.Mutex
+	selfCheckUsed       map[string][]time.Time
+	referenceLocks      sync.Map
+	thumbMu             [64]sync.Mutex
+	paidRequests        chan struct{}
+	operationSlots      chan struct{}
+	compositionSlots    chan struct{}
+	aiEditSlots         chan struct{}
 }
 
 func NewServer(
@@ -52,21 +64,25 @@ func NewServer(
 	broker *events.Broker,
 	workers *jobs.WorkerPool,
 	agentsEngine *agents.AgentEngine,
-	openrouter *providers.OpenRouterClient,
 	mediaEngine *media.MediaEngine,
 ) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		directorRunner: &director.Runner{Codex: cfg.CodexExecutable, Claude: cfg.ClaudeExecutable},
-		ctx:            ctx, cancel: cancel, paidRequests: make(chan struct{}, 3), operationSlots: make(chan struct{}, 3),
-		cfg:        cfg,
-		database:   database,
-		broker:     broker,
-		workers:    workers,
-		agents:     agentsEngine,
-		openrouter: openrouter,
-		media:      mediaEngine,
-		router:     chi.NewRouter(),
+		directorRunner: &director.Runner{Codex: cfg.CodexExecutable, Claude: cfg.ClaudeExecutable, Agy: cfg.AgyExecutable},
+		ctx:            ctx, cancel: cancel,
+		paidRequests:     make(chan struct{}, 3),
+		operationSlots:   make(chan struct{}, 3),
+		compositionSlots: make(chan struct{}, 1),
+		aiEditSlots:      make(chan struct{}, 1),
+		autopilotOps:     map[string]string{},
+		selfCheckUsed:    map[string][]time.Time{},
+		cfg:              cfg,
+		database:         database,
+		broker:           broker,
+		workers:          workers,
+		agents:           agentsEngine,
+		media:            mediaEngine,
+		router:           chi.NewRouter(),
 	}
 	s.agents.SetLanguageResolver(func() string { return s.routes().Setting("dialogue_language", "English") })
 	s.agents.SetStructuredRunner(func(ctx context.Context, name, system, prompt string, target any) error {
@@ -74,6 +90,7 @@ func NewServer(
 	})
 	s.workers.SetSubmissionValidator(s.validateFrozenVideo)
 	s.setupRoutes()
+	s.startThumbnailBackfill()
 	return s
 }
 
@@ -87,11 +104,18 @@ func (s *Server) Database() *db.DB {
 	return s.database
 }
 
+func (s *Server) mediaEngine() *media.MediaEngine {
+	if s != nil && s.media != nil {
+		return s.media
+	}
+	return media.NewMediaEngine()
+}
+
 func (s *Server) setupRoutes() {
 	s.useMiddleware()
 	s.registerDirectorRoutes()
 	s.registerCompositionRoutes()
-	s.RegisterVoiceCaptionRoutes()
+	s.registerVoiceCaptionRoutes()
 	s.registerServiceRoutes()
 	s.registerProjectRoutes()
 	s.registerSceneRoutes()
@@ -137,10 +161,9 @@ func (s *Server) useMiddleware() {
 
 // registerServiceRoutes serves stored files, request recovery, health and the event stream.
 func (s *Server) registerServiceRoutes() {
-	// Static storage server
+	// Static & cached-thumbnail storage server
 	_ = os.MkdirAll(s.cfg.StorageRoot, 0755)
-	fileServer := http.FileServer(http.Dir(s.cfg.StorageRoot))
-	s.router.Handle("/storage/*", http.StripPrefix("/storage/", fileServer))
+	s.router.Handle("/storage/*", http.HandlerFunc(s.handleStorageFile))
 
 	// Recovery does not submit or retry any paid job.
 	s.router.Get("/generation-requests", s.handlePendingRequests)
@@ -167,24 +190,33 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// missingKeys names the API keys the selected text, image and video services still need.
+var mediaProviderEnvKey = map[string]string{
+	"fal":      "FAL_KEY",
+	"byteplus": "BYTEPLUS_API_KEY",
+	"gemini":   "GEMINI_API_KEY",
+	"openai":   "OPENAI_API_KEY",
+	"argolink": "ARGOLINK_API_KEY",
+}
+
+// missingKeys names the API keys the selected image, reference and video services still need.
 func (s *Server) missingKeys() []string {
 	missing := []string{}
-	if _, err := s.routes().Client("openrouter"); err != nil {
-		missing = append(missing, "OPENROUTER_API_KEY")
-	}
 	seen := map[string]bool{}
-	for _, kind := range []string{"image", "video"} {
+	for _, kind := range []string{"image", "reference", "video"} {
 		provider, _ := s.routes().MediaSelection(kind)
-		if provider == "openrouter" || seen[provider] {
+		if provider == "" || seen[provider] {
 			continue
 		}
 		seen[provider] = true
+		if provider == "openrouter" {
+			if _, err := s.routes().Client("openrouter"); err != nil {
+				missing = append(missing, "OPENROUTER_API_KEY")
+			}
+			continue
+		}
 		if _, _, _, err := s.routes().Credentials(provider); err != nil {
-			if provider == "fal" {
-				missing = append(missing, "FAL_KEY")
-			} else if provider == "byteplus" {
-				missing = append(missing, "BYTEPLUS_API_KEY")
+			if envKey := mediaProviderEnvKey[provider]; envKey != "" {
+				missing = append(missing, envKey)
 			}
 		}
 	}
@@ -242,7 +274,10 @@ func (s *Server) registerSceneRoutes() {
 	s.router.Put("/sound-mode", s.handleSoundMode)
 	s.router.Post("/scenes/{id}/storyboard/audit", s.handleStoryboardAudit)
 	s.router.Post("/scenes/{id}/storyboard", s.handleStoryboard)
+	s.router.Put("/scenes/{id}/storyboard", s.handleSelectStoryboard)
+	s.router.Post("/scenes/{id}/storyboard/upload", s.handleUploadStoryboard)
 	s.router.Get("/scenes/{id}/references", s.handleSceneReferences)
+	s.router.Post("/scenes/batch-background", s.handleBatchBackground)
 	s.router.Post("/scenes/{id}/references/{asset_id}", s.handleSetSceneReference)
 	s.router.Delete("/scenes/{id}/references/{asset_id}", s.handleSetSceneReference)
 	s.router.Post("/scenes/{id}/assets/plan", s.handlePlanSceneAssets)
@@ -253,6 +288,7 @@ func (s *Server) registerSceneRoutes() {
 	s.router.Get("/scenes/{id}/revisions", s.handleSceneRevisions)
 	s.router.Post("/scenes/conversationalize", s.handleConversationalize)
 
+	s.router.Get("/shots", s.handleListProjectShots)
 	s.router.Get("/scenes/{id}/shots", s.handleListShots)
 	s.router.Post("/scenes/{id}/shots", s.handleCreateShot)
 	s.router.Put("/scenes/{id}/shots/order", s.handleReorderShots)
@@ -266,6 +302,8 @@ func (s *Server) registerSceneRoutes() {
 
 	s.router.Post("/ideas/develop", s.handleDevelopIdea)
 	s.router.Get("/scripts", s.handleListScripts)
+	s.router.Patch("/scripts/{id}", s.handleUpdateScript)
+	s.router.Delete("/scripts/{id}", s.handleDeleteScript)
 }
 
 // registerAssetRoutes serves the asset library.
@@ -277,6 +315,8 @@ func (s *Server) registerAssetRoutes() {
 	s.router.Post("/assets/upload", s.handleUploadAsset)
 	s.router.Post("/assets/import-link", s.handleImportLinkAsset)
 	s.router.Patch("/assets/{id}", s.handleUpdateAssetDetails)
+	s.router.Post("/assets/{id}/replace-file", s.handleReplaceAssetFile)
+	s.router.Post("/assets/{id}/tweak", s.handleTweakAsset)
 	s.router.Post("/assets/{id}/regenerate", s.handleRegenerateAsset)
 	s.router.Get("/assets/{id}/usage", s.handleAssetUsage)
 	s.router.Get("/assets/{id}", s.handleGetAsset)
@@ -290,10 +330,13 @@ func (s *Server) registerRenderRoutes() {
 	s.router.Post("/render/from-shot", s.handleRenderFromShot)
 	s.router.Get("/render-jobs", s.handleListRenderJobs)
 	s.router.Get("/render-jobs/{id}", s.handleGetRenderJob)
+	s.router.Delete("/render-jobs/{id}", s.handleDeleteRenderJob)
 	s.router.Post("/render-jobs/{id}/resubmit", s.handleResubmitJob)
 	s.registerRenderRecoveryRoutes()
 
+	s.router.Post("/outputs/{id}/select", s.handleSelectRenderOutput)
 	s.router.Post("/outputs/{id}/retry", s.handleRetryOutput)
+	s.router.Delete("/outputs/{id}", s.handleDeleteOutput)
 	s.router.Post("/outputs/{id}/speech-repair", s.handleSpeechRepair)
 	s.router.Post("/outputs/{id}/speech-repair/apply", s.handleSpeechRepairApply)
 	s.router.Get("/outputs/{id}/download", s.handleDownloadOutput)
@@ -353,6 +396,75 @@ func writeJSON(w http.ResponseWriter, status int, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(data)
+}
+
+const defaultJSONLimit = int64(1 << 20)
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) error {
+	if maxBytes <= 0 {
+		maxBytes = defaultJSONLimit
+	}
+	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes)).Decode(dst)
+}
+
+func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) error {
+	err := decodeJSON(w, r, dst, maxBytes)
+	if err == io.EOF {
+		return nil
+	}
+	return err
+}
+
+func (s *Server) handleGetGraph(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusInternalServerError)
+		return
+	}
+
+	graphData, err := s.database.GetGraphData(projectID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	s.storyGraph(projectID, graphData)
+	writeJSON(w, http.StatusOK, graphData)
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "Streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+
+	// The server's five-minute write limit would end the stream; this one has none.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush() // the page learns the stream is open without waiting for the first message
+	ch := s.broker.Subscribe()
+	defer s.broker.Unsubscribe(ch)
+
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case msg := <-ch:
+			fmt.Fprint(w, msg)
+			flusher.Flush()
+		case <-ticker.C:
+			fmt.Fprint(w, ": heartbeat\n\n")
+			flusher.Flush()
+		}
+	}
 }
 
 // exemptFromRequestTimeout names the requests that are allowed to outlast five minutes:

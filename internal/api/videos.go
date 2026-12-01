@@ -77,7 +77,7 @@ func (s *Server) handleGenerateVideo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var brief generationBrief
-	if json.NewDecoder(r.Body).Decode(&brief) != nil {
+	if decodeJSON(w, r, &brief, 0) != nil {
 		http.Error(w, "invalid generation request", 400)
 		return
 	}
@@ -92,7 +92,7 @@ func (s *Server) handleGenerateVideo(w http.ResponseWriter, r *http.Request) {
 	}
 	preflightCtx := context.WithValue(r.Context(), mediaRoutesKey{}, routes)
 	if missing := s.generationPrerequisites(preflightCtx, brief); len(missing) > 0 {
-		http.Error(w, missing[0]["reason"], 400)
+		writeJSON(w, 400, map[string]any{"error": fmt.Sprint(missing[0]["reason"]), "missing": missing})
 		return
 	}
 	select {
@@ -175,7 +175,7 @@ func (g *videoGeneration) run(ctx context.Context) error {
 	if !approved {
 		return fmt.Errorf("story references are unavailable or excluded")
 	}
-	storyboardsMade, err := g.s.storyboardStory(ctx, scenes)
+	storyboardsMade, err := g.s.storyboardStory(ctx, scenes, g.brief.FirstImageOnly)
 	if err != nil {
 		return err
 	}
@@ -267,11 +267,29 @@ func (g *videoGeneration) writeShots(ctx context.Context, scenes []models.Scene)
 // makeStoryAssets plans and makes each scene's places and props, keeping what was made
 // even when a later one fails.
 func (g *videoGeneration) makeStoryAssets(ctx context.Context, scenes []models.Scene) error {
+	pinnedLocations := map[string]bool{}
+	for _, id := range g.brief.LocationIDs {
+		pinnedLocations[id] = true
+	}
 	for i := range scenes {
 		scene := &scenes[i]
 		plan, planErr := g.s.planAssets(ctx, scene, g.brief.Style, 3)
 		if planErr != nil {
 			return planErr
+		}
+		if len(pinnedLocations) > 0 {
+			filtered := plan.Assets[:0]
+			for _, item := range plan.Assets {
+				// Keep props and pinned story backgrounds; avoid generating competing locations.
+				if isLocationType(item.Type) && !pinnedLocations[item.ExistingAssetID] {
+					continue
+				}
+				filtered = append(filtered, item)
+			}
+			plan.Assets = filtered
+		}
+		if len(plan.Assets) == 0 {
+			continue
 		}
 		assets, assetErr := g.s.materializeStoryAssets(ctx, scene, plan)
 		g.assetDecisions = append(g.assetDecisions, plan.Assets...)

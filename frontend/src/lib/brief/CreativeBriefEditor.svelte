@@ -7,7 +7,7 @@
   import type { ProjectStylePreset, StyleCatalog, StyleFields } from '$lib/api-types';
   import { Button } from '$lib/components/ui/button';
   import StyleCards from './StyleCards.svelte';
-  import { normalizeBrief, missingBriefFields } from './brief.mjs';
+  import { normalizeBrief, missingBriefFields } from './brief';
   type Brief = ReturnType<typeof normalizeBrief>;
   let {
     value = $bindable(normalizeBrief()),
@@ -44,6 +44,7 @@
       : []
   );
   const selected = $derived(options.find(p => p.id === value.style_preset_id));
+  const styleOutdated = $derived(!!selected?.fingerprint && selected.fingerprint !== value.style_fingerprint);
   const styleValid = $derived(!!selected?.fingerprint && selected.fingerprint === value.style_fingerprint);
   const missing = $derived(missingBriefFields(value));
   const stepReady = $derived(
@@ -126,6 +127,18 @@
    disabled={disabled}
    onclick={()=>{step=index;attempted=false}}>{index+1}. {label}</button>{/each}</nav>
  <fieldset disabled={disabled} class="min-w-0 space-y-3">
+ {#if styleOutdated && selected}
+   <div role="status" class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+     <span>“{selected.name}” was updated since this brief saved its look.</span>
+     <Button
+       type="button"
+       size="sm"
+       variant="outline"
+       disabled={disabled}
+       onclick={() => change({ style_preset_id: selected.id, style_fingerprint: selected.fingerprint ?? '' })}
+     >Use updated style</Button>
+   </div>
+ {/if}
  {#if step===0}
  <details class="rounded-md border border-border p-2"><summary
    class="min-h-11 cursor-pointer py-3 text-sm font-medium">Use an image, video or link</summary><StyleReference
@@ -253,13 +266,14 @@
      ] as [label,text]}<dt
      class="text-muted-foreground">{label}</dt><dd class="min-w-0 break-words">{text||'Not chosen'}</dd>{/each}</dl>
  {#if missing.length||!styleValid}<p role="status"
-   class="text-sm text-muted-foreground">Complete the missing choices using the steps above. {missing.join(', ')}{!styleValid?' · Choose the current visual style':''}</p>{/if}
+   class="text-sm text-muted-foreground">Complete the missing choices using the steps above: {missing.join(', ')}{!styleValid ? (styleOutdated ? ' · Click "Use updated style" above' : ' · Choose a visual style in Step 1') : ''}</p>{/if}
  <label class="flex min-h-11 items-start gap-2 text-sm"><input
    class="mt-1"
    type="checkbox"
    checked={confirmed}
    disabled={loading||missing.length>0||!styleValid}
    onchange={e=>confirmed=e.currentTarget.checked}/>These are the settings I want to use</label>
+ {#if loading}<p class="text-xs text-muted-foreground">Waiting for style catalog to finish loading…</p>{/if}
  <p class="text-xs text-muted-foreground">Confirmation does not start generation. The Create action uses this brief to plan the story and generate references; account quota or provider credits may apply. Video rendering stays separate.</p>
  {/if}
  </fieldset>

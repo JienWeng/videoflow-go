@@ -27,12 +27,6 @@ type CostEntry struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-func (d *DB) ensureCosts() error {
-	_, err := d.conn.Exec(`CREATE TABLE IF NOT EXISTS cost_entries(ref TEXT PRIMARY KEY,project_id TEXT NOT NULL,script_id TEXT NOT NULL DEFAULT '',scene_id TEXT NOT NULL DEFAULT '',category TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL DEFAULT '',label TEXT NOT NULL DEFAULT '',quantity REAL NOT NULL DEFAULT 0,unit TEXT NOT NULL DEFAULT '',amount REAL NOT NULL DEFAULT 0,basis TEXT NOT NULL,created_at TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS cost_entries_project ON cost_entries(project_id,created_at);`)
-	return err
-}
-
 // RecordCost saves an entry once; a second call with the same ref changes nothing.
 func (d *DB) RecordCost(e CostEntry) error {
 	if e.CreatedAt.IsZero() {
@@ -132,10 +126,18 @@ func (d *DB) SyncCosts(project string) error {
 	for refs.Next() {
 		var ref string
 		if err = refs.Scan(&ref); err != nil {
+			if err = refs.Err(); err != nil {
+				refs.Close()
+				return err
+			}
 			refs.Close()
 			return err
 		}
 		recorded[ref] = true
+	}
+	if err = refs.Err(); err != nil {
+		refs.Close()
+		return err
 	}
 	refs.Close()
 	settings, _ := d.AppSettingsSnapshot()

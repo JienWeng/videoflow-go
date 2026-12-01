@@ -168,10 +168,10 @@ func (s *Server) clipTranscript(ctx context.Context, out *models.RenderOutput, j
 	if hearing.Words == nil {
 		hearing.Words = []providers.SpokenWord{}
 	}
-	entry := db.CostEntry{Ref: "listen:" + out.ID, Category: "voice", Provider: "openai", Model: providers.OpenAISpeechModel, Label: "Listening to a clip", Quantity: seconds, Unit: "seconds", Amount: seconds / 60 * providers.OpenAISpeechDollarsPerMin, Basis: costs.Rate}
+	entry := db.CostEntry{Ref: "listen:" + out.ID, Category: "voice", Provider: listener, Model: providers.OpenAISpeechModel, Label: "Listening to a clip", Quantity: seconds, Unit: "seconds", Amount: costs.Listen(listener, seconds), Basis: costs.Rate}
 	if listener == "gemini" {
 		hearing.Model = providers.GeminiTranscribeModel
-		entry.Provider, entry.Model, entry.Amount = "gemini", providers.GeminiTranscribeModel, seconds/60*providers.GeminiTranscribeDollarsPerMin
+		entry.Model = providers.GeminiTranscribeModel
 	}
 	if job.ProjectID != nil {
 		entry.ProjectID = *job.ProjectID
@@ -191,10 +191,7 @@ func (s *Server) clipTranscript(ctx context.Context, out *models.RenderOutput, j
 
 // listenCost is what listening to seconds of a clip costs with the chosen listener.
 func (s *Server) listenCost(seconds float64) float64 {
-	if s.listener() == "gemini" {
-		return seconds / 60 * providers.GeminiTranscribeDollarsPerMin
-	}
-	return seconds / 60 * providers.OpenAISpeechDollarsPerMin
+	return costs.Listen(s.listener(), seconds)
 }
 
 // Caption timing when a line is heard.

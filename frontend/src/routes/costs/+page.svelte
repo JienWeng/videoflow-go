@@ -65,6 +65,7 @@
     openrouter: 'OpenRouter',
     codex: 'Codex',
     claude: 'Claude Code',
+    agy: 'Gemini (AGY)',
     byteplus: 'BytePlus',
     argolink: 'ArgoLink',
     loopling: 'Loopling',
@@ -306,7 +307,12 @@
         <h1 class="text-2xl font-semibold">{title}</h1>
       </div>
       <div class="no-print flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" disabled={!rows.length} onclick={exportCSV}><Download class="size-4" />Download CSV</Button>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!rows.length}
+          title={!rows.length ? 'No charges in the current view to download' : undefined}
+          onclick={exportCSV}><Download class="size-4" />Download CSV</Button>
         <Button variant="outline" size="sm" onclick={() => window.print()}><Printer class="size-4" />Print or save as PDF</Button>
         <Button
           variant="ghost"
@@ -350,7 +356,10 @@
   </header>
 
   {#if error}
-    <p role="alert" class="mt-6 text-sm text-destructive">{error}</p>
+    <div role="alert" class="mt-6 flex flex-wrap items-center gap-3 text-sm text-destructive">
+      <span>{error}</span>
+      <Button variant="outline" size="sm" disabled={loading} onclick={() => load()}>Try again</Button>
+    </div>
   {:else if !data}
     <div class="mt-6 grid gap-4"><Skeleton class="h-28 w-full" /><Skeleton class="h-56 w-full" /></div>
   {:else}
@@ -446,7 +455,10 @@
                 <p>fal.ai's own billing shows <strong
                   class="tabular-nums">{usd(data.fal_billed.amount)}</strong> charged to your whole account since {date(data.fal_billed.since)}, including anything made outside VideoFlow.</p>
               {:else if data.fal_billed?.unavailable}
-                <p class="text-muted-foreground">fal.ai would not share billing with this key. Create a key with billing access at fal.ai, add it in Settings, then try again.</p>
+                <div class="flex flex-wrap items-center gap-2 text-muted-foreground">
+                  <p>fal.ai would not share billing with this key. Create a key with billing access at fal.ai, add it in <a class="underline hover:text-foreground" href="/settings#providers">Settings</a>, then try again.</p>
+                  <Button variant="outline" size="sm" disabled={loading} onclick={() => load(true)}>Try again</Button>
+                </div>
               {:else}
                 <Button variant="outline" size="sm" disabled={loading} onclick={() => load(true)}>Compare with fal.ai billing</Button>
               {/if}
@@ -492,7 +504,7 @@
 
         <section id="no-charge" class="grid scroll-mt-6 gap-3" aria-labelledby="free-h">
           <div><h2 id="free-h" class="text-lg font-semibold">No extra charge</h2><p
-            class="text-sm text-muted-foreground">Work in the open project covered by your Claude or Codex subscription, so nothing is billed per use.</p></div>
+            class="text-sm text-muted-foreground">Work in the open project covered by your Claude Code, Codex or Gemini (AGY) account, so nothing is billed per use.</p></div>
           {#if data.included.length}
             <ul class="grid gap-1 text-sm">{#each data.included as g (g.key)}<li
               class="flex justify-between gap-4 border-b border-border py-2"><span>{g.label}</span><span

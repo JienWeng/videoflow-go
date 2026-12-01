@@ -12,8 +12,6 @@ import (
 // keyCheckBase is where key checks are sent. Tests replace it so they never touch the network.
 var keyCheckBase = func(provider, endpoint string) string { return endpoint }
 
-var keyCheckRefresh sync.Mutex
-
 // checkVideoKey asks a video service whether it accepts a key. It is free: see
 // providers.CheckKey. Nothing is saved here.
 func checkVideoKey(ctx context.Context, provider, key, endpoint string) providers.KeyCheck {
@@ -25,7 +23,7 @@ func checkVideoKey(ctx context.Context, provider, key, endpoint string) provider
 // refreshKeyChecks checks saved video keys that are due (see KeyCheckDue). It waits a
 // few seconds so the screen that asked can show the answer; slower checks finish behind.
 func (s *Server) refreshKeyChecks() {
-	if !keyCheckRefresh.TryLock() {
+	if !s.keyCheckRefresh.TryLock() {
 		return
 	}
 	routes, now := s.routes(), time.Now()
@@ -46,7 +44,7 @@ func (s *Server) refreshKeyChecks() {
 	}
 	done := make(chan struct{})
 	go func() {
-		defer keyCheckRefresh.Unlock()
+		defer s.keyCheckRefresh.Unlock()
 		wg.Wait()
 		close(done)
 	}()

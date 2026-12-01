@@ -215,8 +215,13 @@ func TestCheckAgainOnALockedAccountWaitsAndSaysWhy(t *testing.T) {
 	if body := call(t, s, "GET", "/settings/providers/fal", "").Body.String(); !strings.Contains(body, `"state":"no_credit"`) {
 		t.Fatalf("Settings: %s", body)
 	}
-	if plan, _ := s.sceneProductionPlan(context.Background(), renderableScene(t, s, nil, "Another", 2, "auto")); !strings.Contains(plan.Blocked, "no balance left") {
-		t.Fatalf("a new video would go to the empty account: %q", plan.Blocked)
+	another := renderableScene(t, s, nil, "Another", 2, "auto")
+	var blockedPlan struct {
+		Blocked       string `json:"blocked"`
+		BlockedReason string `json:"blocked_reason"`
+	}
+	if w := call(t, s, "GET", "/scenes/"+another.ID+"/production", ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &blockedPlan) != nil || !strings.Contains(blockedPlan.Blocked, "no balance left") || blockedPlan.BlockedReason != string(providers.KeyNoCredit) {
+		t.Fatalf("a new video would go to the empty account: code=%d %+v", w.Code, blockedPlan)
 	}
 
 	// fal.ai has no free balance check: Check again forgets the answer and the next real
@@ -224,6 +229,13 @@ func TestCheckAgainOnALockedAccountWaitsAndSaysWhy(t *testing.T) {
 	test := call(t, s, "POST", "/settings/providers/fal/test", "")
 	if !strings.Contains(test.Body.String(), `"ok":true`) || !s.routes().Connected("fal") {
 		t.Fatalf("Check again: %s", test.Body.String())
+	}
+	var unblockedPlan struct {
+		Blocked       string `json:"blocked"`
+		BlockedReason string `json:"blocked_reason"`
+	}
+	if w := call(t, s, "GET", "/scenes/"+another.ID+"/production", ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &unblockedPlan) != nil || unblockedPlan.Blocked != "" || unblockedPlan.BlockedReason != "" {
+		t.Fatalf("plan stayed blocked after Check again: code=%d %+v", w.Code, unblockedPlan)
 	}
 }
 
@@ -443,8 +455,8 @@ func TestSceneIsBlockedUpFrontWhenTheServiceRefusedTheKey(t *testing.T) {
 		t.Fatal(e)
 	}
 	plan, _ := s.sceneProductionPlan(context.Background(), scene)
-	if !strings.Contains(plan.Blocked, "did not accept this key") {
-		t.Fatalf("blocked = %q", plan.Blocked)
+	if !strings.Contains(plan.Blocked, "did not accept this key") || plan.BlockedReason != string(providers.KeyRejected) {
+		t.Fatalf("blocked = %q reason = %q", plan.Blocked, plan.BlockedReason)
 	}
 	plainForOwner(t, plan.Blocked)
 	if fal.posts.Load() != 0 {
@@ -497,5 +509,41 @@ func TestTheSameVideoRunAskedForTwiceIsOneRun(t *testing.T) {
 	}
 	if third == first {
 		t.Fatal("a finished run still blocks a new one")
+	}
+}
+
+func TestArgoLinkNoCreditPlanUnblocksAfterProviderCheckAgain(t *testing.T) {
+	s := routerServer(t, func(w http.ResponseWriter, r *http.Request) { t.Error("no other service may be called") })
+	fakeArgoLink(t)
+	result, body := saveKey(t, s, "good-key")
+	if result.Code != 200 || !body.Configured || body.KeyCheck == nil || body.KeyCheck.State != "accepted" {
+		t.Fatalf("save good key: %d %s", result.Code, result.Body.String())
+	}
+	s.database.SetAppSetting("default_video_provider", `"argolink"`)
+	s.database.SetAppSetting("video_model", `"seedance-2.0"`)
+	scene := renderableScene(t, s, nil, "Topped Up Scene", 1, "auto")
+
+	s.routes().NoteServiceAnswer("argolink", &providers.HTTPError{Status: 402, Message: "insufficient balance"})
+
+	var blockedPlan struct {
+		Provider      string `json:"provider"`
+		Blocked       string `json:"blocked"`
+		BlockedReason string `json:"blocked_reason"`
+	}
+	if w := call(t, s, "GET", "/scenes/"+scene.ID+"/production", ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &blockedPlan) != nil || blockedPlan.Provider != "argolink" || !strings.Contains(blockedPlan.Blocked, "no balance left") || blockedPlan.BlockedReason != string(providers.KeyNoCredit) {
+		t.Fatalf("expected ArgoLink no_credit block: code=%d %+v", w.Code, blockedPlan)
+	}
+
+	test := call(t, s, "POST", "/settings/providers/argolink/test", "")
+	if test.Code != 200 || !strings.Contains(test.Body.String(), `"ok":true`) {
+		t.Fatalf("ArgoLink Check again: %d %s", test.Code, test.Body.String())
+	}
+
+	var unblockedPlan struct {
+		Blocked       string `json:"blocked"`
+		BlockedReason string `json:"blocked_reason"`
+	}
+	if w := call(t, s, "GET", "/scenes/"+scene.ID+"/production", ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &unblockedPlan) != nil || unblockedPlan.Blocked != "" || unblockedPlan.BlockedReason != "" {
+		t.Fatalf("ArgoLink plan still blocked after Check again: code=%d %+v", w.Code, unblockedPlan)
 	}
 }

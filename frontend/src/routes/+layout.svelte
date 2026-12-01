@@ -45,7 +45,7 @@
       /* Expanded is the safe default. */
     }
     initActivity();
-    // ModeWatcher-style: keep <html> in sync with the saved theme preference
+    // Keep <html> in sync with the saved theme preference
     // (the Settings appearance toggle writes localStorage['videoflow.theme']).
     // app.html applied the initial value pre-paint; this reacts to changes.
     const stopTheme = watchTheme();

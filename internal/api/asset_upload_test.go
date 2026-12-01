@@ -86,3 +86,50 @@ func TestReferenceUploadRejectsUnknownCharacterWithoutSavingAsset(t *testing.T) 
 		t.Fatal("failed upload left orphaned assets")
 	}
 }
+
+func TestAssetUploadNormalizesBackgroundAndLocationTypes(t *testing.T) {
+	server, cleanup := setupTestServer(t)
+	defer cleanup()
+	router := server.Router()
+	png, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO1cAAAAASUVORK5CYII=")
+
+	for _, tc := range []struct {
+		field, val, name, desc string
+	}{
+		{"type", "background", "Sunset Alley", "Warm brick alley at dusk"},
+		{"asset_type", "location", "Library Hall", ""},
+	} {
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		file, _ := form.CreateFormFile("file", "bg.png")
+		_, _ = file.Write(png)
+		_ = form.WriteField(tc.field, tc.val)
+		if tc.name != "" {
+			_ = form.WriteField("name", tc.name)
+		}
+		if tc.desc != "" {
+			_ = form.WriteField("description", tc.desc)
+		}
+		_ = form.Close()
+		req := httptest.NewRequest("POST", "/assets/upload", &body)
+		req.Header.Set("Content-Type", form.FormDataContentType())
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
+		if resp.Code != 200 {
+			t.Fatalf("%s=%s upload failed: %d %s", tc.field, tc.val, resp.Code, resp.Body.String())
+		}
+		var asset models.Asset
+		if json.Unmarshal(resp.Body.Bytes(), &asset) != nil {
+			t.Fatal("invalid JSON")
+		}
+		if asset.Type != "location" {
+			t.Fatalf("%s=%s saved type=%q, want location", tc.field, tc.val, asset.Type)
+		}
+		if tc.name != "" && asset.Name != tc.name {
+			t.Fatalf("name=%q, want %q", asset.Name, tc.name)
+		}
+		if tc.desc != "" && asset.Description != tc.desc {
+			t.Fatalf("desc=%q, want %q", asset.Description, tc.desc)
+		}
+	}
+}

@@ -13,7 +13,7 @@ Use these pages when identity, recurring objects, or a consistent visual style m
 5. Use **Upload reference photo** for your own images, or the reference-sheet generation action for AI angles.
 6. Link the character to the scene's cast in Scenes or Studio.
 
-The reference-sheet action may still say “ERNIE”; the selected image provider and model determine the request. Generating reference sheets can make several image requests. OpenRouter-generated outputs preserve their returned image format and extension.
+The selected image provider and model determine how reference-sheet requests run (Codex built-in image generation first when active, otherwise OpenAI, Google Gemini, fal.ai, or OpenRouter). Generating reference sheets can make several image requests and preserves the returned image format and extension.
 
 ## Add and describe assets
 
@@ -35,4 +35,4 @@ An existing project style guide takes precedence over the style selected on Crea
 
 ## Know the limits
 
-A character bible is reusable production information, not a trained identity model or a guarantee of consistent faces. The default AtlasCloud H3 Developer Reference-to-Video route can send character, prop, and storyboard images as visual references within the configured cap. H3 Developer Text-to-Video omits them. OpenRouter sends ordinary references as visual guidance; only explicit first/last-frame asset IDs become frame anchors. Preview every generated take before accepting it.
+A character bible is reusable production information, not a trained identity model or a guarantee of consistent faces. Reference-capable image and video routes (see [Provider routing](../PROVIDERS.md)) send character, prop, location, and scene-photo images as visual references within each model's cap; text-only models omit them, while first/last-frame routes anchor start/end frames. Preview every generated take before accepting it.

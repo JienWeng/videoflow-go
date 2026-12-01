@@ -67,7 +67,7 @@ func TestRemoteGuidedReviewNeverQueuesVideo(t *testing.T) {
 		case "/images":
 			w.Write([]byte(`{"data":[{"b64_json":"iVBORw0KGgo=","media_type":"image/png"}]}`))
 		case "/videos/models":
-			w.Write([]byte(`{"data":[{"id":"google/veo-3.1-lite","supported_durations":[1],"supported_aspect_ratios":["16:9"],"supported_frame_images":["first_frame"]}]}`))
+			w.Write([]byte(`{"data":[{"id":"bytedance/seedance-2.0","supported_durations":[1],"supported_aspect_ratios":["16:9"],"supported_frame_images":["first_frame"]}]}`))
 		default:
 			t.Errorf("unexpected provider call %s", r.URL.Path)
 			w.WriteHeader(500)

@@ -59,6 +59,20 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 	}
 	return n, nil
 }
+func runBounded(ctx context.Context, limit time.Duration, bin, dir string, env []string, args ...string) (string, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, args...)
+	containProcess(cmd)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
+	var out boundedOutput
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	return out.String(), errors.Is(ctx.Err(), context.DeadlineExceeded), err
+}
+
 func Run(ctx context.Context, dir, operation string) (string, error) {
 	var args []string
 	switch operation {
@@ -81,21 +95,12 @@ func Run(ctx context.Context, dir, operation string) (string, error) {
 	if operation == "render" {
 		limit = 30 * time.Minute
 	}
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, args...)
-	containProcess(cmd)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "DO_NOT_TRACK=1", "HYPERFRAMES_NO_TELEMETRY=1")
-	var out boundedOutput
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	e = cmd.Run()
+	out, timedOut, e := runBounded(ctx, limit, bin, dir, []string{"DO_NOT_TRACK=1", "HYPERFRAMES_NO_TELEMETRY=1"}, args...)
 	if e != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return out.String(), fmt.Errorf("local %s stopped after %s because it took too long", operation, limit)
+		if timedOut {
+			return out, fmt.Errorf("local %s stopped after %s because it took too long", operation, limit)
 		}
-		return out.String(), fmt.Errorf("local %s failed: %w", operation, e)
+		return out, fmt.Errorf("local %s failed: %w", operation, e)
 	}
-	return out.String(), nil
+	return out, nil
 }

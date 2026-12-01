@@ -42,6 +42,10 @@ export type AssetMetadata = {
   scene_id?: string;
   director_context_revision?: string;
   composition_revision?: string;
+  edited_from_asset_id?: string;
+  tweak_instruction?: string;
+  user_tweaked?: boolean;
+  uploaded?: boolean;
 };
 
 export type Asset = {
@@ -122,6 +126,7 @@ export type RenderJob = {
   error?: string | null;
   created_at: string;
   updated_at: string;
+  outputs?: RenderOutput[] | null;
 };
 
 export type RenderOutput = {
@@ -199,6 +204,8 @@ export type SceneReferenceState = {
   missing_asset_ids: string[];
   missing_character_ids: string[];
   references_ready: boolean;
+  reference_limit?: number;
+  reference_block_reason?: 'too_many_references' | 'excluded_references' | 'missing_references' | string;
   storyboard_ready: boolean;
   active_storyboard_id: string;
   scene_input_revision: string;
@@ -242,6 +249,8 @@ export type OpResult = {
   script_id?: string;
   cast_character_ids?: string[];
   story_asset_ids?: string[];
+  keyframes_only?: boolean;
+  photos?: { scene_id: string; title: string; asset_id?: string; file_path?: string }[];
   evidence?: string;
   videos_only?: boolean;
   scene_titles?: string[];
@@ -259,6 +268,7 @@ export type OpResult = {
   decision?: unknown;
   /** Autopilot: what the run did, in words, and which clips it approved or left. */
   summary?: string;
+  voice_warning?: string;
   approval?: { approved: { label: string }[]; skipped: { label: string; reason: string }[] };
 };
 
@@ -313,11 +323,16 @@ export type GraphNodeData = {
   duration?: number;
   summary?: string;
   scene_id?: string | null;
+  scene_order?: number;
+  script_id?: string;
+  episode_number?: number;
+  episode_title?: string;
   shot_order?: number;
   prompt?: string;
   camera?: string | null;
   movement?: string | null;
   status?: string;
+  is_latest?: boolean;
   video_path?: string;
   thumbnail_path?: string | null;
   captioned_path?: string | null;
@@ -367,7 +382,17 @@ export type StyleCatalog = {
 };
 
 /** A setup step that blocks generation (generationPrerequisites). */
-export type MissingPrerequisite = { route: string; setting: string; reason: string };
+export type MissingPrerequisite = {
+  route: string;
+  setting: string;
+  reason: string;
+  step?: number;
+  action?: string;
+  session_id?: string;
+  engine?: string;
+  provider?: string;
+  state?: string;
+};
 
 /** GET /videos/preflight */
 export type VideoPreflight = {
@@ -432,10 +457,27 @@ export type DirectorTurn = {
   created_at: string;
 };
 
+export type DirectorLogin = {
+  status: string;
+  url?: string;
+  code?: string;
+  needs_code?: boolean;
+  message?: string;
+  expires_at?: string;
+};
+
 /** GET /director/status */
 export type DirectorStatus = {
   all_text_local: boolean;
-  engines: { engine: string; installed: boolean; signed_in: boolean; method?: string; reason?: string }[];
+  engines: {
+    engine: string;
+    installed: boolean;
+    signed_in: boolean;
+    signed_out?: boolean;
+    method?: string;
+    reason?: string;
+    login?: DirectorLogin | null;
+  }[];
   voice_default?: string;
   host_requirement?: string;
 };
@@ -477,6 +519,7 @@ export type VideoService = {
   per_second: number;
   total: number;
   checked: string;
+  key_saved?: boolean;
   connected: boolean;
   usable: boolean;
   checked_at?: string;
@@ -626,6 +669,9 @@ export type ProductionSettings = {
   strategy: string;
   music_prompt: string;
   video_input?: string;
+  transition?: '' | 'last_frame' | 'storyboard';
+  end_transition?: '' | 'next_storyboard' | 'asset';
+  end_frame_asset_id?: string;
 };
 
 /** GET/PUT /scenes/{id}/production */
@@ -657,10 +703,89 @@ export type ProductionPlan = {
   new_seconds: number;
   edited_seconds: number;
   storyboard_ready: boolean;
+  storyboard_required?: boolean;
+  storyboard_message?: string;
+  active_storyboard_id?: string;
   references_ready: boolean;
+  reference_limit?: number;
+  reference_block_reason?: 'too_many_references' | 'excluded_references' | 'missing_references' | string;
   blocked?: string;
+  blocked_reason?: string;
+  sound_mode?: string;
   /** Whether the spoken lines can be said in each clip; absent when nothing is said. */
   speech?: SceneSpeech;
   video_input: string;
+  chain_from_output?: string;
+  chain_from_scene?: string;
+  chain_pending?: boolean;
+  end_frame_supported?: boolean;
+  end_frame_asset_id?: string;
+  end_frame_url?: string;
+  end_frame_label?: string;
+  voice_sample_notice?: string;
   pictures?: { asset_id: string; name: string; kind: string; sheet?: boolean; character_id?: string }[];
+};
+
+/** Cost summary on a project stage action (internal/api/stages.go). */
+export type StageCost = {
+  class: string;
+  image_calls?: number;
+  video_seconds?: number;
+  note?: string;
+};
+
+/** Recommended next action for a project stage (GET /stages). */
+export type StageAction = {
+  action: string;
+  label: string;
+  scene_ids?: string[];
+  character_ids?: string[];
+  editor_panel?: string;
+  cost?: StageCost;
+  reversible?: boolean;
+};
+
+/** Flagged item summarized on a stage (review stage findings). */
+export type StageFinding = {
+  kind?: string;
+  id?: string;
+  scene_id?: string;
+  label?: string;
+  verdict?: string;
+  problem?: string;
+  [key: string]: unknown;
+};
+
+/** One stage in GET /stages. */
+export type ProjectStage = {
+  id: string;
+  label: string;
+  status: string;
+  optional?: boolean;
+  done: number;
+  total: number;
+  missing?: string[];
+  next?: StageAction | null;
+  findings?: StageFinding[];
+  sound?: string;
+};
+
+/** Authoritative saved workflow progress returned by GET /stages. */
+export type StageMap = {
+  current: string;
+  complete: boolean;
+  summary: string;
+  next?: StageAction | null;
+  stages: ProjectStage[];
+};
+
+/** GET /generation-requests */
+export type PendingGenerationRequest = {
+  key: string;
+  created_at: string;
+  label?: string;
+  method?: string;
+  path?: string;
+  project_id?: string;
+  project_name?: string;
 };

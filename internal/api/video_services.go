@@ -21,6 +21,7 @@ func (s *Server) registerVideoServiceRoutes() {
 type videoService struct {
 	costs.Offer
 	Total     float64 `json:"total"`
+	KeySaved  bool    `json:"key_saved"`
 	Connected bool    `json:"connected"`
 	Usable    bool    `json:"usable"`
 	Cheapest  bool    `json:"cheapest"`
@@ -64,13 +65,16 @@ func (s *Server) videoOffers(family, resolution string, seconds float64, setting
 	provider, model := routes.MediaSelection("video")
 	list, picked := []videoService{}, false
 	for _, offer := range costs.Offers(family, resolution, "16:9", costs.LiveFromSettings(settings)) {
-		v := videoService{Offer: offer, Total: money(offer.PerSecond * seconds), Connected: routes.Connected(offer.Provider), KeyCheck: s.keyCheckView(offer.Provider), InUse: offer.Provider == provider && offer.Model == model}
+		_, _, _, credErr := routes.Credentials(offer.Provider)
+		v := videoService{Offer: offer, Total: money(offer.PerSecond * seconds), KeySaved: credErr == nil, Connected: routes.Connected(offer.Provider), KeyCheck: s.keyCheckView(offer.Provider), InUse: offer.Provider == provider && offer.Model == model}
 		v.CheckedAt, v.Problem = settings["video_checked_"+offer.Provider], settings["video_problem_"+offer.Provider]
 		switch {
 		case s.serviceProblem(offer.Provider) != "":
 			v.Note = s.serviceProblem(offer.Provider)
-		case !v.Connected:
+		case !v.KeySaved:
 			v.Note = "Add its API key to use it."
+		case !v.Connected:
+			v.Note = "Check its saved API key in Settings."
 		default:
 			v.Usable = true
 			if !picked {
@@ -95,7 +99,7 @@ func (s *Server) chatVideoFamily(settings map[string]string) string {
 // and which other services could make them now (cheapest first).
 func (s *Server) chatVideoService() map[string]any {
 	provider, model := s.routes().MediaSelection("video")
-	out := map[string]any{"service": videoServiceLabel(provider), "picked": "by the user"}
+	out := map[string]any{"service": videoServiceLabel(provider), "model": model, "picked": "by the user"}
 	if s.routes().Setting("video_routing", "manual") == "cheapest" {
 		out["picked"] = "automatically, the cheapest connected service"
 	}
@@ -104,6 +108,9 @@ func (s *Server) chatVideoService() map[string]any {
 	}
 	settings, _ := s.database.AppSettingsSnapshot()
 	family := costs.FamilyOf(provider, model)
+	if family != "" {
+		out["model_family"] = family
+	}
 	if price, ok := costs.HostPrice(provider, family, "720p", "16:9", costs.LiveFromSettings(settings)); ok {
 		out["dollars_per_second_720p"] = money(price)
 	}
@@ -116,16 +123,63 @@ func (s *Server) chatVideoService() map[string]any {
 	if len(others) > 0 {
 		out["can_switch_to"] = others
 	}
+	otherModels := []map[string]any{}
+	for _, f := range costs.Families {
+		if f.ID == family {
+			continue
+		}
+		for _, v := range s.videoOffers(f.ID, "720p", 1, settings) {
+			if v.Usable {
+				otherModels = append(otherModels, map[string]any{"family": f.ID, "label": f.Label, "id": v.Provider, "service": v.Label, "dollars_per_second_720p": v.PerSecond})
+				break
+			}
+		}
+	}
+	if len(otherModels) > 0 {
+		out["other_models"] = otherModels
+	}
 	return out
 }
 
-// chatVideoSwitch checks the service the planner offers to switch to (a service id or
-// label, or "cheapest"). It returns the button's routing request, or the plain reason
+func resolveVideoFamilyTarget(want string) (string, string, bool) {
+	if strings.EqualFold(want, "seedance") {
+		for _, f := range costs.Families {
+			if f.ID == "seedance-2.0" {
+				return f.ID, f.Label, true
+			}
+		}
+	}
+	for _, f := range costs.Families {
+		if strings.EqualFold(want, f.ID) || strings.EqualFold(want, f.Label) {
+			return f.ID, f.Label, true
+		}
+	}
+	return "", "", false
+}
+
+// chatVideoSwitch checks the service or model the planner offers to switch to (a service id or
+// label, a model family id or label, or "cheapest"). It returns the button's routing request, or the plain reason
 // no switch can be offered.
 func (s *Server) chatVideoSwitch(want string) (map[string]any, string) {
 	settings, _ := s.database.AppSettingsSnapshot()
 	family := s.chatVideoFamily(settings)
 	want = strings.TrimSpace(want)
+	if targetFamily, targetLabel, ok := resolveVideoFamilyTarget(want); ok {
+		offers := s.videoOffers(targetFamily, "720p", 1, settings)
+		for _, v := range offers {
+			if !v.Usable {
+				continue
+			}
+			if v.InUse && targetFamily == family {
+				return nil, v.Label + " already makes your " + targetLabel + " videos, so there is nothing to switch."
+			}
+			return map[string]any{"mode": "manual", "model": targetFamily, "provider": v.Provider, "label": v.Label, "per_second": v.PerSecond}, ""
+		}
+		if len(offers) > 0 {
+			return nil, offers[0].Label + " can't make your " + targetLabel + " videos right now. " + offers[0].Note
+		}
+		return nil, "No connected video service can make " + targetLabel + " videos yet. Add a working key in Settings, then ask me again."
+	}
 	cheapest := strings.EqualFold(want, "cheapest")
 	for _, v := range s.videoOffers(family, "720p", 1, settings) {
 		if cheapest && !v.Usable || !cheapest && !strings.EqualFold(want, v.Provider) && !strings.EqualFold(want, v.Label) {
@@ -147,6 +201,36 @@ func (s *Server) chatVideoSwitch(want string) (map[string]any, string) {
 		// A voice service that does not sell the model in use: voice first moves to Seedance there.
 		if choice := s.voiceVideoSwitch(want); choice != nil {
 			return choice, ""
+		}
+	}
+	for _, h := range costs.Hosts {
+		if !strings.EqualFold(want, h.Name) && !strings.EqualFold(want, h.Label) {
+			continue
+		}
+		candidateFamily := ""
+		if h.Models["seedance-2.0"] != "" {
+			candidateFamily = "seedance-2.0"
+		} else {
+			for _, f := range costs.Families {
+				if h.Models[f.ID] != "" {
+					candidateFamily = f.ID
+					break
+				}
+			}
+		}
+		if candidateFamily != "" {
+			for _, v := range s.videoOffers(candidateFamily, "720p", 1, settings) {
+				if v.Provider != h.Name {
+					continue
+				}
+				if !v.Usable {
+					return nil, v.Label + " can't make your videos right now. " + v.Note
+				}
+				if v.InUse {
+					return nil, v.Label + " already makes your videos, so there is nothing to switch."
+				}
+				return map[string]any{"mode": "manual", "model": candidateFamily, "provider": v.Provider, "label": v.Label, "per_second": v.PerSecond}, ""
+			}
 		}
 	}
 	fix := "No other connected video service can make these videos yet."

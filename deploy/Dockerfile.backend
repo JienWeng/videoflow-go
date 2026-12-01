@@ -5,6 +5,14 @@ RUN npm install --global --prefix /opt/agent-clis --no-audit --no-fund \
     "@openai/codex@${CODEX_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force
 
+FROM debian:bookworm-slim AS agy
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /opt/agent-clis/bin \
+    && curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /opt/agent-clis/bin \
+    && chmod 755 /opt/agent-clis/bin/agy \
+    && /opt/agent-clis/bin/agy --version
+
 FROM node:24-bookworm-slim AS video-runtime
 ENV PUPPETEER_SKIP_DOWNLOAD=true PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 RUN npm install --prefix /opt/videoflow-hyperframes --save-exact --no-audit --no-fund hyperframes@0.9.33 && npm cache clean --force
@@ -45,14 +53,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg chromium
 COPY --from=build /videoflow /usr/local/bin/videoflow
 COPY --from=agents /usr/local/bin/node /usr/local/bin/node
 COPY --from=agents /opt/agent-clis /opt/agent-clis
+COPY --from=agy /opt/agent-clis/bin/agy /opt/agent-clis/bin/agy
 COPY --from=video-runtime /opt/videoflow-hyperframes /opt/videoflow-hyperframes
 COPY --from=earshot /opt/earshot /opt/earshot
 ENV VIDEOFLOW_EARSHOT_BIN=/opt/earshot/bin/earshot EARSHOT_HOME=/opt/earshot/home EARSHOT_OFFLINE=1 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 VIDEOFLOW_EARSHOT_LISTEN=${EARSHOT_LISTEN}
 ENV VIDEOFLOW_HYPERFRAMES_BIN=/opt/videoflow-hyperframes/node_modules/.bin/hyperframes HYPERFRAMES_BROWSER_PATH=/usr/bin/chromium HYPERFRAMES_NO_TELEMETRY=1 DO_NOT_TRACK=1
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 ENV PATH="/opt/agent-clis/bin:${PATH}"
 USER videoflow
-RUN codex --version && claude --version \
-    && rm -rf /home/videoflow/.codex /home/videoflow/.claude /home/videoflow/.claude.json
+RUN codex --version && claude --version && agy --version \
+    && rm -rf /home/videoflow/.codex /home/videoflow/.claude /home/videoflow/.claude.json /home/videoflow/.gemini /home/videoflow/.cache/antigravity
 ENV DATABASE_PATH=/data/db.sqlite STORAGE_ROOT=/data/storage PORT=8000
 EXPOSE 8000
 CMD ["videoflow", "--host", "0.0.0.0"]

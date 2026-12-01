@@ -67,7 +67,7 @@ func TestGuidedRenderScopeAvoidsStaleCastButKeepsExcludedReferenceGuard(t *testi
 	}
 }
 
-const dogStoryDraft = `{"title":"Home","summary":"A puppy finds his mother","characters":[{"key":"pup","name":"Pip","description":"A lost puppy","appearance":"small golden puppy","personality":"curious"},{"key":"mother","name":"Mother dog","description":"Pip's mother","appearance":"large cream dog","personality":"gentle"}],"scenes":[{"title":"Reunion","summary":"Pip finds his mother","duration":1,"aspect_ratio":"16:9","character_ids":["new:pup","new:mother"],"spoken_lines":[{"id":"line-1","character_id":"new:pup","language":"English","text":"Mama!","visible":true}]}]}`
+const dogStoryDraft = `{"title":"Home","summary":"A puppy finds his mother","characters":[{"key":"pup","name":"Pip","description":"A lost puppy","appearance":"small golden puppy","personality":"curious","voice_rules":["young boy puppy","bright clear energetic voice"]},{"key":"mother","name":"Mother dog","description":"Pip's mother","appearance":"large cream dog","personality":"gentle","voice_rules":["warm gentle female voice"]}],"scenes":[{"title":"Reunion","summary":"Pip finds his mother","duration":1,"aspect_ratio":"16:9","character_ids":["new:pup","new:mother"],"spoken_lines":[{"id":"line-1","character_id":"new:pup","language":"English","text":"Mama!","visible":true}]}]}`
 
 func storyCharacterFixture(t *testing.T, allow bool, raw string) (*Server, string, *agents.ScriptDraft, generationBrief) {
 	t.Helper()
@@ -139,9 +139,25 @@ func TestStoryCharacterProfilesAndSpeakerBindingsAreSavedTogether(t *testing.T) 
 		t.Fatalf("cast missing: %v", cast)
 	}
 	for _, id := range cast {
-		if _, e := s.database.GetCharacter(id); e != nil {
+		ch, e := s.database.GetCharacter(id)
+		if e != nil {
 			t.Fatal(e)
 		}
+		var rules []string
+		if e := json.Unmarshal(ch.VoiceRulesJSON, &rules); e != nil || len(rules) == 0 {
+			t.Fatalf("expected voice rules persisted for %s, got %s (%v)", ch.Name, string(ch.VoiceRulesJSON), e)
+		}
+	}
+	pup, err := s.database.GetCharacter(cast[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pupVoiceRules []string
+	if err := json.Unmarshal(pup.VoiceRulesJSON, &pupVoiceRules); err != nil {
+		t.Fatalf("unmarshal VoiceRulesJSON: %v", err)
+	}
+	if len(pupVoiceRules) != 2 || pupVoiceRules[0] != "young boy puppy" || pupVoiceRules[1] != "bright clear energetic voice" {
+		t.Fatalf("expected pup voice rules persisted, got %s", string(pup.VoiceRulesJSON))
 	}
 	if !strings.Contains(sceneBrief(&scenes[0]).CharacterNotes, "small golden puppy") {
 		t.Fatal("saved scene lost new appearance")
@@ -196,7 +212,7 @@ func runGuidedStoryCharacterPipeline(t *testing.T, imageFailure bool, options ..
 		case "/images/models":
 			w.Write([]byte(`{"data":[{"id":"openai/gpt-image-2","supported_parameters":{"input_references":{"type":"array"},"aspect_ratio":{"type":"enum","values":["16:9","1:1"]}}}]}`))
 		case "/videos/models":
-			w.Write([]byte(`{"data":[{"id":"google/veo-3.1-lite","supported_durations":[1,4],"supported_aspect_ratios":["16:9"],"supported_frame_images":["first_frame"]}]}`))
+			w.Write([]byte(`{"data":[{"id":"bytedance/seedance-2.0","supported_durations":[1,4],"supported_aspect_ratios":["16:9"],"supported_frame_images":["first_frame"]}]}`))
 		case "/images":
 			images.Add(1)
 			if (imageFailure && images.Load() == 3) || (opts.failReference && images.Load() == 2) {

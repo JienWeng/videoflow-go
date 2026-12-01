@@ -16,6 +16,9 @@
   type VoiceState = {
     project_id: string;
     primary_provider?: string;
+    auto_lock?: boolean;
+    sound_mode?: string;
+    video_service_takes_voice?: boolean;
     profiles: Document[];
     samples?: Record<string, string>;
   };
@@ -25,6 +28,9 @@
   let selectedCharacter = $state('');
   let project = $state('');
   let primary = $state('fish');
+  let autoLock = $state(false);
+  let soundMode = $state('together');
+  let takesVoice = $state(false);
   let profiles = $state<Document[]>([]);
   // Each character's voice sample file, and a counter so a replaced sample is fetched again.
   let samples = $state<Record<string, string>>({});
@@ -56,6 +62,9 @@
     if (project && state.project_id !== project) throw new Error('Project changed. Reload this page.');
     project = state.project_id;
     primary = state.primary_provider ?? 'fish';
+    autoLock = !!state.auto_lock;
+    soundMode = state.sound_mode === 'voice_first' ? 'voice_first' : 'together';
+    takesVoice = !!state.video_service_takes_voice;
     profiles = state.profiles;
     samples = state.samples ?? {};
     characters = await get<Character[]>('/characters');
@@ -77,6 +86,32 @@
     primary = p;
     // Characters with no saved voice and no edits follow the new preference.
     for (const c of characters) if (!profileFor(c.id) && !changed(c.id)) resetForm(c.id);
+  }
+  async function toggleAutoLock(next: boolean) {
+    await put('/voice/preferences', { auto_lock: next });
+    autoLock = next;
+    notice = next
+      ? 'Auto-lock enabled: new characters will automatically receive distinct voices and lock voice-first lip-sync on ArgoLink.'
+      : 'Auto-lock turned off. Existing saved character voices stay unchanged.';
+  }
+  async function setSoundMode(next: 'together' | 'voice_first') {
+    await put('/sound-mode', { sound_mode: next });
+    soundMode = next;
+    notice = next === 'voice_first'
+      ? 'Sound mode switched to voice-first lip-sync.'
+      : 'Sound mode switched to native together mode.';
+  }
+  async function autoAssignVoices() {
+    const res = await post<{
+      assigned?: { character_name: string; voice_name: string }[];
+      already_configured?: number;
+      sound_mode?: string;
+    }>('/voice/auto-assign', { enable_voice_first: takesVoice });
+    await refresh(true);
+    const items = res.assigned ?? [];
+    notice = items.length
+      ? `Assigned voices: ${items.map(a => `${a.character_name} → ${a.voice_name}`).join(', ')}.`
+      : 'All character voices are already configured.';
   }
   async function saveProfile(id: string, name: string) {
     const submitted: Profile = { ...forms[id], voice_id: forms[id].voice_id.trim() };
@@ -101,22 +136,29 @@
     samples = rest;
     notice = `Voice sample removed for ${name}.`;
   }
+  const labelCls = 'my-3 flex flex-col gap-1.5 text-xs text-foreground';
+  const fieldCls =
+    'w-full min-h-9 rounded-md border border-input bg-background px-2.5 py-2 text-foreground focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[3px]';
+  const linkCls =
+    'inline-flex items-center gap-1.5 text-xs underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[3px]';
+  const hintCls = 'text-[11px] leading-[1.7] text-muted-foreground [overflow-wrap:anywhere]';
 </script>
 
 <svelte:head><title>Voices · VideoFlow</title></svelte:head>
 
-<div class="workspace">
-  <header class="page-head">
-    <div><h1><Mic
-      size={22} /> Voices</h1><p>Choose a voice for each character. When you add narration in the editor, each character's lines are spoken with the voice saved here.</p></div>
+<div class="mx-auto max-w-[1160px] px-4 pt-6 pb-[60px] md:px-7 md:pt-8 md:pb-20">
+  <header class="flex flex-col items-start justify-between gap-[14px] md:flex-row">
+    <div><h1 class="my-2 flex items-center gap-3 text-[24px] font-[650] tracking-[-0.035em] md:text-[28px]"><Mic
+      size={22} /> Voices</h1><p class="max-w-[650px] text-muted-foreground">Choose a voice for each character. When you add narration in the editor, each character's lines are spoken with the voice saved here.</p></div>
     <Button variant="outline" disabled={!!busy} onclick={() => action('refresh', () => refresh())}><RefreshCw size={15} /> Refresh</Button>
   </header>
-  <nav class="links" aria-label="Related pages"><a href="/library?tab=characters">Back to Characters</a><a
-    href="/settings#providers">Voice service keys</a></nav>
-  {#if error}<div role="alert" class="message error">{error}</div>{/if}
-  {#if notice}<div role="status" class="message">{notice}</div>{/if}
-  {#if !loaded}<p class="muted">Loading this project's voices…</p>{:else}
-  <div class="preferred"><label>Preferred voice service<select
+  <nav class="my-5 mb-6 flex items-center gap-[14px] text-[13px]" aria-label="Related pages"><a class={linkCls} href="/library?tab=characters">Back to Characters</a><a
+    class={linkCls} href="/settings#providers">Voice service keys</a></nav>
+  {#if error}<div role="alert" class="my-3.5 rounded-lg border border-destructive/25 bg-muted px-4 py-3 text-[13px] text-destructive">{error}</div>{/if}
+  {#if notice}<div role="status" class="my-3.5 rounded-lg border border-border bg-muted px-4 py-3 text-[13px]">{notice}</div>{/if}
+  {#if !loaded}<p class={hintCls}>Loading this project's voices…</p>{:else}
+  <div class="max-w-[420px]"><label class={labelCls}>Preferred voice service<select
+    class={fieldCls}
     aria-label="Preferred voice service"
     value={primary}
     disabled={!!busy}
@@ -125,24 +167,74 @@
       e.currentTarget.value = primary;
       void action('primary', () => setPrimary(p));
     }}>{#each providers as p}<option value={p}>{providerName(p)}</option>{/each}</select></label><p
-      class="hint">Used first when a character has no voice yet. Voices already saved keep their service.</p></div>
-  <section aria-labelledby="voice-heading">
-    <div class="section-head"><h2 id="voice-heading">Character voices</h2></div>
-    {#if !characters.length}<p class="empty">Add a character in <a href="/library?tab=characters">Characters</a>, then choose its voice here.</p>{:else}
-    <label class="filter">Character<select
+      class={hintCls}>Used first when a character has no voice yet. Voices already saved keep their service.</p></div>
+  <section class="mt-6 rounded-xl border border-border bg-card p-5" aria-labelledby="auto-voice-heading">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h2 id="auto-voice-heading" class="text-base font-semibold">Automatic voice consistency</h2>
+        <p class={hintCls}>Automatically picks distinct voices for each character and locks voice-first lip-sync on ArgoLink (Seedance).</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <Badge variant={soundMode === 'voice_first' ? 'default' : 'secondary'}>
+          {soundMode === 'voice_first' ? 'Voice-first lip-sync' : 'Native together'}
+        </Badge>
+        {#if takesVoice || soundMode === 'voice_first'}
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!!busy}
+            onclick={() => action('sound-mode', () => setSoundMode(soundMode === 'voice_first' ? 'together' : 'voice_first'))}
+          >
+            {soundMode === 'voice_first' ? 'Use native together' : 'Use voice-first lip-sync'}
+          </Button>
+        {/if}
+      </div>
+    </div>
+    {#if !takesVoice}
+      <p class="mt-2 text-xs text-amber-700 dark:text-amber-300">
+        Your active video service does not accept voice-first audio tracks directly; switch to ArgoLink (Seedance) in <a class="underline" href="/settings#ai">Settings → AI setup</a> to lock voices natively during video generation.
+      </p>
+    {/if}
+    <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
+      <label class="flex items-center gap-2 text-xs font-medium text-foreground">
+        <input
+          type="checkbox"
+          class="accent-primary focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[3px]"
+          checked={autoLock}
+          disabled={!!busy}
+          onchange={e => void action('auto-lock', () => toggleAutoLock(e.currentTarget.checked))}
+        />
+        Auto-lock consistent character voices on every run
+      </label>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={!!busy || !characters.length}
+        onclick={() => action('auto-assign', autoAssignVoices)}
+      >
+        {busy === 'auto-assign' ? 'Assigning voices…' : 'Auto-assign missing voices'}
+      </Button>
+    </div>
+  </section>
+  <section class="mt-8" aria-labelledby="voice-heading">
+    <div class="mb-2 flex items-center gap-[14px]"><h2 id="voice-heading" class="text-[20px] tracking-[-0.025em]">Character voices</h2></div>
+    {#if !characters.length}<p class="rounded-[10px] border border-dashed border-border p-6 text-[13px] text-muted-foreground">Add a character in <a class={linkCls} href="/library?tab=characters">Characters</a>, then choose its voice here.</p>{:else}
+    <label class="{labelCls} max-w-[320px]">Character<select
+      class={fieldCls}
       aria-label="Voice character"
       bind:value={selectedCharacter}><option value="">All characters</option>{#each characters as c}<option
         value={c.id}>{c.name}</option>{/each}</select></label>
-    <div class="profile-grid">
+    <div class="mt-2 grid grid-cols-1 gap-4 md:grid-cols-2">
       {#each characters.filter(c => !selectedCharacter || c.id === selectedCharacter) as character (character.id)}
         {@const profile = forms[character.id]}
         {@const saved = profileFor(character.id)?.data}
         {#if profile}
-        <article class="panel">
+        <article class="rounded-xl border border-border bg-card p-[22px]">
           <div
-            class="row"><h3>{character.name}</h3>{#if saved?.approved && saved.voice_id && providers.includes(saved.provider ?? '')}<Badge>Voice saved</Badge>{:else}<Badge
+            class="flex flex-wrap items-center gap-[14px]"><h3 class="flex-1 text-base font-semibold">{character.name}</h3>{#if saved?.approved && saved.voice_id && providers.includes(saved.provider ?? '')}<Badge>Voice saved</Badge>{:else}<Badge
             variant="secondary">No voice yet</Badge>{/if}</div>
-          <label>Voice service<select
+          <label class={labelCls}>Voice service<select
+            class={fieldCls}
             aria-label={`Voice service for ${character.name}`}
             value={profile.provider}
             onchange={e => {
@@ -156,31 +248,42 @@
             character={character.id}
             bind:model={profile.model}
             bind:voice={profile.voice_id}
-            onchange={() => profile.approved = false} />
-          <label>Voice ID<input
+            onpick={() => {
+              profile.approved = true;
+            }}
+            onchange={() => {
+              if (!profile.voice_id.trim()) profile.approved = false;
+            }} />
+          <label class={labelCls}>Voice ID<input
+            class={fieldCls}
             aria-label={`Voice ID for ${character.name}`}
             bind:value={profile.voice_id}
             placeholder="Choose a voice above, or paste its ID"
-            oninput={() => profile.approved = false} /></label>
-          <label class="check"><input
+            oninput={() => {
+              if (!profile.voice_id.trim()) profile.approved = false;
+            }} /></label>
+          <label class="my-3 flex flex-row items-center gap-2 text-xs leading-[1.5] text-foreground"><input
+            class="accent-primary focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[3px]"
             type="checkbox"
             bind:checked={profile.approved}
             disabled={!profile.voice_id.trim()} /> Use this voice for {character.name}</label>
-          <div class="actions"><Button
+          <div class="mt-4 flex flex-wrap items-center gap-[14px]"><Button
             disabled={!!busy || !changed(character.id)}
             onclick={() => action(`profile-${character.id}`, () => saveProfile(character.id, character.name))}>{busy === `profile-${character.id}` ? 'Saving…' : 'Save voice'}</Button>{#if changed(character.id)}<span
-              class="hint">Not saved yet</span>{/if}</div>
-          <div class="sample">
-            <h4>Voice sample for videos</h4>
-            <p class="hint">A few seconds of {character.name} speaking. Scene videos made from reference pictures are sent it, on video services that accept voice samples, so {character.name} sounds the same in every clip. Only the first 5 seconds are kept. Use only a voice you have the right to use.</p>
+              class={hintCls}>Not saved yet</span>{/if}</div>
+          <div class="mt-[18px] border-t border-border pt-4">
+            <h4 class="mb-1 text-sm font-semibold">Voice sample for videos</h4>
+            <p class={hintCls}>A few seconds of {character.name} speaking. Scene videos made from reference pictures are sent it, on video services that accept voice samples, so {character.name} sounds the same in every clip. Only the first 5 seconds are kept. Use only a voice you have the right to use.</p>
             {#if samples[character.id]}<audio
+              class="mt-2.5 w-full"
               controls
               preload="none"
               src={`${mediaUrl(samples[character.id])}?v=${sampleVersion}`}
               aria-label={`Voice sample of ${character.name}`}></audio>{/if}
-            <div class="actions">
-              <label class="upload"
-                class:off={!!busy}>{busy === `sample-${character.id}` ? 'Saving…' : samples[character.id] ? 'Replace recording' : 'Upload a recording'}<input
+            <div class="mt-4 flex flex-wrap items-center gap-[14px]">
+              <label class="m-0 inline-flex min-h-9 cursor-pointer items-center rounded-lg border border-border px-3.5 text-sm hover:bg-accent focus-within:outline-2 focus-within:outline-ring focus-within:outline-offset-2 {busy ? 'cursor-not-allowed opacity-50' : ''}"
+                >{busy === `sample-${character.id}` ? 'Saving…' : samples[character.id] ? 'Replace recording' : 'Upload a recording'}<input
+                class="sr-only"
                 type="file"
                 accept="audio/*,.mp3,.wav,.m4a,.flac"
                 disabled={!!busy}
@@ -190,11 +293,16 @@
                   e.currentTarget.value = '';
                   if (file) void action(`sample-${character.id}`, () => saveSample(character.id, character.name, file));
                 }} /></label>
-              {#if saved?.approved && saved.voice_id}<Button
+              <Button
                 variant="outline"
-                disabled={!!busy}
-                title="Uses a little speech credit"
-                onclick={() => action(`sample-${character.id}`, () => saveSample(character.id, character.name))}>Make from saved voice</Button>{/if}
+                disabled={!!busy || !(saved?.approved && saved.voice_id && !changed(character.id))}
+                title={saved?.approved && saved.voice_id && !changed(character.id) ? 'Uses a little speech credit' : 'Save an active voice above first to generate a sample.'}
+                onclick={() => action(`sample-${character.id}`, () => saveSample(character.id, character.name))}>Make from saved voice</Button>
+              {#if !(saved?.approved && saved.voice_id) || changed(character.id)}
+                <span class={hintCls}>
+                  {changed(character.id) ? 'Save voice changes above first.' : 'Save an active voice above first to generate a sample.'}
+                </span>
+              {/if}
               {#if samples[character.id]}<Button
                 variant="ghost"
                 disabled={!!busy}
@@ -209,209 +317,3 @@
   </section>
   {/if}
 </div>
-
-<style>
-  .workspace {
-    max-width: 1160px;
-    margin: 0 auto;
-    padding: 32px 28px 80px;
-  }
-  .page-head,
-  .section-head,
-  .row,
-  .actions,
-  .links {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-  }
-  .page-head {
-    justify-content: space-between;
-    align-items: flex-start;
-  }
-  .page-head h1 {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    font-size: 28px;
-    font-weight: 650;
-    letter-spacing: -0.035em;
-    margin: 8px 0;
-  }
-  .page-head p {
-    color: var(--muted-foreground);
-    max-width: 650px;
-  }
-  .links {
-    margin: 20px 0 24px;
-    font-size: 13px;
-  }
-  .preferred {
-    max-width: 420px;
-  }
-  section {
-    margin-top: 32px;
-  }
-  .section-head {
-    margin-bottom: 8px;
-  }
-  .section-head h2 {
-    font-size: 20px;
-    letter-spacing: -0.025em;
-  }
-  .filter {
-    max-width: 320px;
-  }
-  .profile-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-    margin-top: 8px;
-  }
-  .panel {
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    background: var(--card);
-    padding: 22px;
-  }
-  .panel h3 {
-    font-size: 16px;
-    font-weight: 600;
-  }
-  .row {
-    flex-wrap: wrap;
-  }
-  .row h3 {
-    flex: 1;
-  }
-  .actions {
-    flex-wrap: wrap;
-    margin-top: 16px;
-  }
-  .hint,
-  .muted {
-    font-size: 11px;
-    color: var(--muted-foreground);
-    line-height: 1.7;
-    overflow-wrap: anywhere;
-  }
-  .message {
-    border: 1px solid var(--border);
-    background: var(--muted);
-    padding: 12px 16px;
-    border-radius: 8px;
-    font-size: 13px;
-    margin: 14px 0;
-  }
-  .message.error {
-    color: var(--destructive);
-    border-color: color-mix(in srgb, var(--destructive) 25%, transparent);
-  }
-  label {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    font-size: 12px;
-    margin: 12px 0;
-    color: var(--foreground);
-  }
-  input:not([type='checkbox']),
-  select {
-    width: 100%;
-    min-height: 36px;
-    border: 1px solid var(--input);
-    background: var(--background);
-    color: var(--foreground);
-    border-radius: 6px;
-    padding: 8px 10px;
-    font: inherit;
-  }
-  .check {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    line-height: 1.5;
-  }
-  .check input {
-    accent-color: var(--primary);
-  }
-  a {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    text-decoration: underline;
-    text-underline-offset: 4px;
-    font-size: 12px;
-  }
-  .empty {
-    border: 1px dashed var(--border);
-    border-radius: 10px;
-    padding: 24px;
-    color: var(--muted-foreground);
-    font-size: 13px;
-  }
-  a:focus-visible,
-  input:focus-visible,
-  select:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 3px;
-  }
-  @media (max-width: 760px) {
-    .workspace {
-      padding: 24px 16px 60px;
-    }
-    .page-head {
-      flex-direction: column;
-    }
-    .profile-grid {
-      grid-template-columns: 1fr;
-    }
-    .page-head h1 {
-      font-size: 24px;
-    }
-  }
-  .sample {
-    margin-top: 18px;
-    padding-top: 16px;
-    border-top: 1px solid var(--border);
-  }
-  .sample h4 {
-    font-size: 14px;
-    font-weight: 600;
-    margin-bottom: 4px;
-  }
-  .sample audio {
-    width: 100%;
-    margin-top: 10px;
-  }
-  .upload {
-    display: inline-flex;
-    align-items: center;
-    min-height: 36px;
-    padding: 0 14px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    font-size: 14px;
-    cursor: pointer;
-    margin: 0;
-  }
-  .upload:hover {
-    background: var(--accent);
-  }
-  .upload:focus-within {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
-  }
-  .upload.off {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  .upload input {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    opacity: 0;
-    overflow: hidden;
-  }
-</style>

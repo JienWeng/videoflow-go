@@ -19,12 +19,6 @@ func (d *DB) SetAssetSelfCheck(project, id string, record json.RawMessage) error
 	return nil
 }
 
-// SetRenderOutputSelfCheck stores a clip check result under qa_json.self_check, the
-// same way: other clip notes and updated_at are kept.
-func (d *DB) SetRenderOutputSelfCheck(id string, record json.RawMessage) error {
-	return d.SetRenderOutputNote(id, "self_check", record)
-}
-
 // renderOutputNotes are the qa_json keys written one at a time, so a note written by
 // one step (the speech check, caption timing) never erases another's.
 var renderOutputNotes = map[string]bool{"self_check": true, "audio_check": true, "speech_timing": true, "approval": true}

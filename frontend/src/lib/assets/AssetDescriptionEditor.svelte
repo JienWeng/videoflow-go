@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { parseDescription, formatDescription, type AssetDescription as DescriptionFields } from './description.mjs';
+  import { parseDescription, formatDescription, type AssetDescription as DescriptionFields } from './description';
   import AssetDescription from './AssetDescription.svelte';
   import { Textarea } from '$lib/components/ui/textarea';
   import { Input } from '$lib/components/ui/input';

@@ -151,7 +151,7 @@ func TestNativeImageRejectsTruncatedRaster(t *testing.T) {
 func TestCodexFirstPreflightDoesNotRequireImageAPI(t *testing.T) {
 	s := routerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/videos/models" {
-			w.Write([]byte(`{"data":[{"id":"google/veo-3.1-lite","supported_durations":[1,4],"supported_aspect_ratios":["16:9"],"supported_frame_images":["first_frame"]}]}`))
+			w.Write([]byte(`{"data":[{"id":"bytedance/seedance-2.0","supported_durations":[1,4],"supported_aspect_ratios":["16:9"],"supported_frame_images":["first_frame"]}]}`))
 			return
 		}
 		t.Errorf("native preflight contacted image provider: %s", r.URL.Path)

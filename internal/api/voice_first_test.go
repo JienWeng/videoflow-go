@@ -68,7 +68,7 @@ func voiceScene(t *testing.T, s *Server) (*models.Scene, string) {
 	if e := s.database.CreateCharacter(ada); e != nil {
 		t.Fatal(e)
 	}
-	profile, _ := json.Marshal(VoiceProfile{CharacterID: ada.ID, Provider: "fish", VoiceID: "ada-voice", Model: "s1", Approved: true})
+	profile, _ := json.Marshal(voiceProfile{CharacterID: ada.ID, Provider: "fish", VoiceID: "ada-voice", Model: "s1", Approved: true})
 	if _, e := s.database.SaveVoiceDocument(project, "profile", ada.ID, 0, profile); e != nil {
 		t.Fatal(e)
 	}
@@ -170,7 +170,7 @@ func TestVoiceFirstPlanCoversTheTrackAndNeedsAServiceThatTakesVoice(t *testing.T
 	if e := s.setSoundMode(project, soundVoiceFirst, db.DecisionByUser); e != nil {
 		t.Fatal(e)
 	}
-	if p := plan(3); !strings.Contains(p.voiceFirstBlock, "make_voice_tracks") {
+	if p := plan(3); !strings.Contains(p.voiceFirstBlock, "voice tracks first") || strings.Contains(p.voiceFirstBlock, "make_voice_tracks") {
 		t.Fatalf("block = %q", p.voiceFirstBlock)
 	}
 	if p := plan(0); p.voiceFirstBlock != voiceFirstServiceBlock {

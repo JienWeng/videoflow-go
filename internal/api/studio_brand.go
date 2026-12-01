@@ -3,11 +3,8 @@ package api
 import (
 	"encoding/json"
 	"net/http"
-	"sync"
 	"videoflow-go/internal/composition"
 )
-
-var brandMu sync.Mutex
 
 type studioBrand struct {
 	Name     string `json:"name"`
@@ -25,8 +22,8 @@ func (s *Server) handleStudioBrand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := "studio_brand." + project
-	brandMu.Lock()
-	defer brandMu.Unlock()
+	s.brandMu.Lock()
+	defer s.brandMu.Unlock()
 	current := studioBrand{Primary: "#111827", Text: "#FFFFFF", Font: "sans-serif"}
 	raw, _ := s.database.GetAppSetting(key)
 	if raw != "" {
@@ -35,7 +32,7 @@ func (s *Server) handleStudioBrand(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	current.Revision = compositionHash(voiceJSON(struct{ Name, Primary, Text, Font, Logo string }{current.Name, current.Primary, current.Text, current.Font, current.Logo}))
+	current.Revision = voiceHash(voiceJSON(struct{ Name, Primary, Text, Font, Logo string }{current.Name, current.Primary, current.Text, current.Font, current.Logo}))
 	if r.Method == "GET" {
 		writeJSON(w, 200, current)
 		return
@@ -65,6 +62,6 @@ func (s *Server) handleStudioBrand(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, e.Error(), 500)
 		return
 	}
-	next.Revision = compositionHash(voiceJSON(struct{ Name, Primary, Text, Font, Logo string }{next.Name, next.Primary, next.Text, next.Font, next.Logo}))
+	next.Revision = voiceHash(voiceJSON(struct{ Name, Primary, Text, Font, Logo string }{next.Name, next.Primary, next.Text, next.Font, next.Logo}))
 	writeJSON(w, 200, next)
 }

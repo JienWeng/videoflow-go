@@ -1,22 +1,20 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 	"unicode/utf8"
 	"videoflow-go/internal/seedance"
 
 	"videoflow-go/internal/composition"
+	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
 	"videoflow-go/internal/providers"
 )
@@ -117,6 +115,9 @@ func (s *Server) handleCompositionVoiceover(w http.ResponseWriter, r *http.Reque
 		Mode string `json:"mode"`
 		// SpeedUp makes a line longer than its slot up to 1.15× faster.
 		SpeedUp bool `json:"speed_up"`
+		// ReplaceClipIDs optionally limits replacement to specific timeline clip IDs so
+		// sibling native clips keep their original sound and voiceovers.
+		ReplaceClipIDs []string `json:"replace_clip_ids,omitempty"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body) != nil {
 		http.Error(w, "invalid voice-over request", 400)
@@ -129,9 +130,16 @@ func (s *Server) handleCompositionVoiceover(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "choose keep (the video's own voices) or replace", 400)
 		return
 	}
+	replaceSet := map[string]bool{}
+	for _, cid := range body.ReplaceClipIDs {
+		if trimmed := strings.TrimSpace(cid); trimmed != "" {
+			replaceSet[trimmed] = true
+		}
+	}
+	hasReplaceFilter := len(replaceSet) > 0
 	cues := []clipCue{}
 	skipped := []map[string]string{}
-	native, keptNative := []string{}, 0
+	native, replacedNative, keptNative := []string{}, []string{}, 0
 	for _, clip := range body.Clips {
 		if !strings.HasPrefix(clip.AssetID, "output-") {
 			continue // Images and uploaded media have no script.
@@ -141,12 +149,21 @@ func (s *Server) handleCompositionVoiceover(w http.ResponseWriter, r *http.Reque
 			skipped = append(skipped, map[string]string{"reason": err.Error()})
 			continue
 		}
-		if len(c) > 0 && c[0].Native {
+		isNative := len(c) > 0 && c[0].Native
+		if hasReplaceFilter && !replaceSet[clip.ID] {
+			if isNative {
+				native = append(native, clip.ID)
+				keptNative += len(c)
+			}
+			continue
+		}
+		if isNative {
 			native = append(native, clip.ID)
 			if body.Mode == voiceKeepNative {
 				keptNative += len(c) // the clip's own voices say these
 				continue
 			}
+			replacedNative = append(replacedNative, clip.ID)
 		}
 		cues = append(cues, c...)
 	}
@@ -185,11 +202,8 @@ func (s *Server) handleCompositionVoiceover(w http.ResponseWriter, r *http.Reque
 			if c, err := s.database.GetCharacter(characterID); err == nil && c.ProjectID != nil && *c.ProjectID == project {
 				names[characterID] = c.Name
 			}
-			if doc, err := s.database.GetVoiceDocument(project, "profile", characterID); err == nil {
-				var p VoiceProfile
-				if json.Unmarshal(doc.Data, &p) == nil && p.Approved {
-					profiles[characterID] = voiceChoice{Provider: p.Provider, VoiceID: p.VoiceID, Model: p.Model}
-				}
+			if v := s.savedVoice(project, characterID); v.usable() {
+				profiles[characterID] = v
 			}
 		}
 		if v := profiles[characterID]; v.usable() {
@@ -250,10 +264,10 @@ func (s *Server) handleCompositionVoiceover(w http.ResponseWriter, r *http.Reque
 	shifted, overrun := spaceVoiceover(items, body.Clips)
 	mute := []string{}
 	if body.Mode == voiceReplaceNative {
-		mute = native
+		mute = replacedNative
 	}
 	writeJSON(w, 200, map[string]any{"items": items, "skipped": skipped, "generated": generated, "reused": reused, "shifted": shifted, "overrun": overrun,
-		"mode": body.Mode, "native_clip_ids": native, "mute_clip_ids": mute, "kept_native": keptNative, "too_long": tooLong, "sped_up": spedUp, "speed_up_limit": voiceTempoLimit})
+		"mode": body.Mode, "native_clip_ids": native, "mute_clip_ids": mute, "replaced_clip_ids": body.ReplaceClipIDs, "kept_native": keptNative, "too_long": tooLong, "sped_up": spedUp, "speed_up_limit": voiceTempoLimit})
 }
 
 // handleVoiceoverStatus (POST /compositions/voiceover/status {clips}) says which clips
@@ -361,7 +375,7 @@ func (s *Server) voiceoverFaster(ctx context.Context, project string, item voice
 	if tempo <= 1 {
 		return item, nil
 	}
-	id := "voiceover_" + compositionHash([]byte(fmt.Sprintf("%s\x00atempo=%.3f", item.AssetID, tempo)))[:20]
+	id := "voiceover_" + voiceHash([]byte(fmt.Sprintf("%s\x00atempo=%.3f", item.AssetID, tempo)))[:20]
 	faster := item
 	faster.AssetID, faster.Tempo = id, tempo
 	fit := func(seconds float64) voiceoverItem {
@@ -426,18 +440,7 @@ func (s *Server) voiceoverFaster(ctx context.Context, project string, item voice
 
 // atempoMP3 speeds speech up without changing its pitch.
 func atempoMP3(ctx context.Context, in, out string, tempo float64) error {
-	if !(tempo > 1 && tempo <= voiceTempoLimit) {
-		return fmt.Errorf("a voice line is sped up at most %.2f×", voiceTempoLimit)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	var problem bytes.Buffer
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file", "-i", in, "-vn", "-filter:a", fmt.Sprintf("atempo=%.3f", tempo), "-ac", "1", "-ar", "44100", "-b:a", "128k", "-f", "mp3", "-y", out)
-	cmd.Stderr = &problem
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("could not speed up the voice line; install FFmpeg (%s)", strings.TrimSpace(problem.String()))
-	}
-	return nil
+	return media.NewMediaEngine().SpeedAudioMP3(ctx, in, out, tempo, voiceTempoLimit)
 }
 
 // spaceVoiceover moves lines later so one voice never talks over the previous line
@@ -466,7 +469,7 @@ func (s *Server) voiceoverLine(ctx context.Context, project string, voice voiceC
 	if err != nil {
 		return voiceoverItem{}, false, err
 	}
-	id := "voiceover_" + compositionHash([]byte(strings.Join([]string{project, voice.Provider, model, voice.VoiceID, cue.Text}, "\x00")))[:20]
+	id := "voiceover_" + voiceHash([]byte(strings.Join([]string{project, voice.Provider, model, voice.VoiceID, cue.Text}, "\x00")))[:20]
 	public := "storage/assets/" + id + ".mp3"
 	item := voiceoverItem{AssetID: id, Start: cue.Start, Text: cue.Text, Speaker: speaker}
 	if a, err := s.database.GetAsset(id); err == nil && a.ProjectID != nil && *a.ProjectID == project {
@@ -527,14 +530,5 @@ func (s *Server) voiceoverLine(ctx context.Context, project string, voice voiceC
 
 // wavToMP3 turns Google's WAV speech into the MP3 every saved voice line is kept as.
 func wavToMP3(ctx context.Context, wav []byte) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-protocol_whitelist", "pipe", "-f", "wav", "-i", "pipe:0", "-vn", "-ac", "1", "-ar", "44100", "-b:a", "128k", "-f", "mp3", "pipe:1")
-	cmd.Stdin = bytes.NewReader(wav)
-	var out, problem bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &problem
-	if err := cmd.Run(); err != nil || out.Len() == 0 {
-		return nil, fmt.Errorf("could not turn Google Gemini speech into MP3; install FFmpeg (%s)", strings.TrimSpace(problem.String()))
-	}
-	return out.Bytes(), nil
+	return media.NewMediaEngine().WAVToMP3(ctx, wav)
 }

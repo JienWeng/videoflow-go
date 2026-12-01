@@ -118,6 +118,7 @@ func (d *DB) addSceneNodes(g *graphBuilder, projectID string) {
 				"aspect_ratio": s.AspectRatio,
 				"duration":     s.Duration,
 				"summary":      s.Summary,
+				"scene_order":  s.SceneOrder,
 			},
 		})
 
@@ -185,6 +186,11 @@ func (d *DB) addRenderNodes(g *graphBuilder, projectID string) {
 	if err != nil {
 		return
 	}
+	jobIDs := make([]string, len(jobs))
+	for i, j := range jobs {
+		jobIDs[i] = j.ID
+	}
+	outputsByJob, _ := d.ListOutputsByJobIDs(jobIDs)
 	for _, j := range jobs {
 		var request struct {
 			Unit json.RawMessage `json:"render_unit"`
@@ -219,13 +225,12 @@ func (d *DB) addRenderNodes(g *graphBuilder, projectID string) {
 			})
 		}
 
-		d.addOutputNodes(g, j.ID)
+		d.appendOutputNodes(g, j.ID, outputsByJob[j.ID])
 	}
 }
 
-// addOutputNodes adds a node per output of the render job, with its QA issues.
-func (d *DB) addOutputNodes(g *graphBuilder, jobID string) {
-	outputs, _ := d.ListOutputsForJob(jobID)
+// appendOutputNodes adds a node per output of the render job, with its QA issues.
+func (d *DB) appendOutputNodes(g *graphBuilder, jobID string, outputs []models.RenderOutput) {
 	for _, o := range outputs {
 		qaIssues := []string{}
 		if len(o.QAJSON) > 0 {

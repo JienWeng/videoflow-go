@@ -1,6 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { mediaUrl } from '$lib/api';
+  import { mediaUrl, thumbUrl } from '$lib/api';
   import { Play } from '@lucide/svelte';
 
   interface Props {
@@ -8,19 +8,19 @@
     /** When set, clicking the video body (not the control bar) navigates here. */
     href?: string | null;
     title?: string;
-    /** Stored thumbnail file_path — shown as a poster so we don't autoload full
-     * video metadata for every card on a busy page. */
+    /** Stored thumbnail file_path (or video file_path for on-demand ?w= poster) —
+     * shown as a lightweight JPEG poster so we don't autoload full MP4 metadata
+     * for every card on a busy page. */
     poster?: string | null;
   }
 
   let { path = null, href = null, title = 'Open in editor', poster = null }: Props = $props();
 
   const src = $derived(mediaUrl(path));
-  const posterUrl = $derived(mediaUrl(poster));
+  const posterUrl = $derived(thumbUrl(poster ?? path, 640));
 
-  // When we have a poster we render a lightweight thumbnail and only swap in the
-  // real <video> after the user opts in — keeps lists snappy and saves the
-  // browser from fetching metadata for dozens of takes at once.
+  // Render a lightweight JPEG poster first and only swap in the real <video>
+  // after the user clicks Play — keeps lists snappy and saves megabytes of MP4 downloads.
   let activated = $state(false);
 
   function onclick(e: MouseEvent) {
@@ -38,21 +38,12 @@
 
 {#if src}
   {#if posterUrl && !activated}
-    <!-- Poster-only preview: no <video> until activated, so metadata isn't fetched. -->
+    <!-- Poster-only preview: clicking ALWAYS starts inline playback instead of hijacking Play. -->
     <button
       type="button"
       class="group relative block {boxClass} overflow-hidden cursor-pointer p-0"
-      title={href ? title : 'Play'}
-      onclick={(e) => {
-        // Click the play affordance -> load the player inline; clicking elsewhere
-        // with an href navigates (matches the <video>-body behaviour).
-        if (href) {
-          e.preventDefault();
-          goto(href);
-        } else {
-          activated = true;
-        }
-      }}
+      title="Play video"
+      onclick={() => (activated = true)}
     >
       <img src={posterUrl} alt={title} class="h-full w-full object-contain" loading="lazy" />
       <span

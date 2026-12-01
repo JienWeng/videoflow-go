@@ -1,6 +1,6 @@
 # VideoFlow handbook
 
-This handbook describes the local VideoFlow workflow inspected on 27 September 2026. Start here whether you have an empty computer, an empty VideoFlow project, or an existing story.
+This handbook describes the local VideoFlow workflow. Start here whether you have an empty computer, an empty VideoFlow project, or an existing story.
 
 **Current readiness:** the backend and frontend checks run on every push (see `.github/workflows/ci.yml`). No paid live provider generation is run by them, so confirm credentials, account access, and model behavior before production use. See the [provider routing guide](../PROVIDERS.md) for which services make what.
 
@@ -26,6 +26,6 @@ This handbook describes the local VideoFlow workflow inspected on 27 September 2
 - **Nothing installed:** begin with Part 2. You do not need an existing code project, database, video, character, or GPU to open the app.
 - **App running, empty project:** configure Part 3, create a project in Part 4, and follow Part 5.
 - **Need controlled production:** follow Parts 6–10, reviewing each stage before the next paid request.
-- **Maintaining the code:** read the [working philosophy](../working-philosophy.md), [status and backlog](../audits/2026-09-27-implementation.md), [OpenRouter audit](../audits/2026-09-27-openrouter.md), and [UI audit](../audits/2026-09-27-ui.md).
+- **Maintaining the code:** read the [working philosophy](../working-philosophy.md), [provider routing](../PROVIDERS.md), and [local director guide](../LOCAL-DIRECTOR.md).
 
-Examples describe expected behavior, not a promise that every external model succeeds. Provider access, selected models, account credit, and the limitations recorded in the audit still apply.
+Examples describe expected behavior, not a promise that every external model succeeds. Provider access, selected models, account credit, and model-level limits still apply.

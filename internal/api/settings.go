@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 )
 
-type ProviderPresetInfo struct {
+type providerPresetInfo struct {
 	Label           string   `json:"label"`
 	Protocol        string   `json:"protocol"`
 	URL             string   `json:"url"`
@@ -25,7 +25,7 @@ type ProviderPresetInfo struct {
 	EnvKey          string   `json:"-"`
 }
 
-var presetCatalog = map[string]ProviderPresetInfo{
+var presetCatalog = map[string]providerPresetInfo{
 	"elevenlabs": {Label: "ElevenLabs", Protocol: "speech", URL: providers.ElevenURL, DefaultModel: "auto", EnvKey: "ELEVENLABS_API_KEY"},
 	"fish":       {Label: "Fish Audio", Protocol: "speech", URL: providers.FishURL, DefaultModel: "s2.1-pro", SuggestedModels: []string{"s2.1-pro", "s2.1-pro-free", "s2-pro"}, EnvKey: "FISH_API_KEY"},
 	"fal":        {Label: "fal.ai", Protocol: "media", URL: providers.FalURL, DefaultModel: providers.FalVideoModel, SuggestedModels: []string{providers.FalVideoModel, providers.FalImageModel}, EnvKey: "FAL_KEY"},
@@ -53,7 +53,7 @@ func init() {
 					models = append(models, id)
 				}
 			}
-			presetCatalog[host.Name] = ProviderPresetInfo{Label: host.Label, Protocol: "video", URL: host.URL, DefaultModel: host.Models[costs.Families[0].ID], SuggestedModels: models, EnvKey: host.EnvKey}
+			presetCatalog[host.Name] = providerPresetInfo{Label: host.Label, Protocol: "video", URL: host.URL, DefaultModel: host.Models[costs.Families[0].ID], SuggestedModels: models, EnvKey: host.EnvKey}
 			// Video services sit together, right after BytePlus.
 			for i, name := range presetOrder {
 				if name == "byteplus" {
@@ -92,6 +92,7 @@ func (s *Server) handleGetAppSettings(w http.ResponseWriter, r *http.Request) {
 		"default_image_provider": "fal",
 		"default_scene_duration": 5.0,
 		"dialogue_language":      "English",
+		"self_check_mode":        "balanced",
 		"image_model":            s.cfg.OpenRouterImageModel,
 		"ref_image_model":        s.cfg.OpenRouterImageModel,
 		"video_model":            s.cfg.OpenRouterVideoModel,
@@ -129,7 +130,7 @@ func (s *Server) handleGetAppSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePutAppSettings(w http.ResponseWriter, r *http.Request) {
 	var body map[string]interface{}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(w, r, &body, 0); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -159,6 +160,15 @@ func (s *Server) handlePutAppSettings(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "choose OpenAI or Google Gemini to listen to clips", 400)
 			return
 		}
+	}
+	if raw, ok := body["self_check_mode"]; ok {
+		value, valid := raw.(string)
+		trimmed := strings.ToLower(strings.TrimSpace(value))
+		if !valid || (trimmed != "balanced" && trimmed != "strict" && trimmed != "off") {
+			http.Error(w, "self_check_mode must be balanced, strict, or off", 400)
+			return
+		}
+		body["self_check_mode"] = trimmed
 	}
 	if raw, ok := body["default_scene_duration"]; ok {
 		value, valid := raw.(float64)
@@ -198,9 +208,6 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 		preset := presetCatalog[name]
 		key, _, fromDB := s.effectiveProviderKey(name)
 		isConfigured := key != ""
-		if name == "codex" {
-			isConfigured = false
-		}
 
 		models := preset.SuggestedModels
 		if models == nil {
@@ -275,7 +282,7 @@ func (s *Server) handlePutProviderConfig(w http.ResponseWriter, r *http.Request)
 		APIKey  *string `json:"api_key"`
 		BaseURL *string `json:"base_url"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(w, r, &body, 0); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -327,6 +334,8 @@ func (s *Server) handlePutProviderConfig(w http.ResponseWriter, r *http.Request)
 	}
 	if check != nil {
 		_ = s.routes().SaveKeyCheck(name, keyStr, *check)
+	} else if body.APIKey != nil || body.BaseURL != nil {
+		s.routes().ForgetKeyCheck(name)
 	}
 
 	s.handleGetProviderConfig(w, r)
@@ -356,11 +365,19 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": usable, "error": problem, "latency_ms": time.Since(start).Milliseconds(), "checked": "key", "credentials_verified": check.State == providers.KeyAccepted, "generation_tested": false, "message": message})
 		return
 	}
-	// fal.ai and BytePlus have no free way to ask about the balance: Check again forgets
-	// the "no balance left" answer and the next real video decides.
-	if check := s.keyCheckView(name); check != nil && check.State == providers.KeyNoCredit && name != "openrouter" {
-		s.routes().ForgetNoCredit(name)
-		writeJSON(w, 200, map[string]any{"ok": true, "error": nil, "latency_ms": 0, "checked": "key", "credentials_verified": false, "generation_tested": false, "message": costs.HostByName(name).Label + " has no free way to check the balance, so VideoFlow will use it again. The next video shows whether the top-up worked."})
+	// Services without a free key/balance endpoint remember local answers ("no balance"
+	// or "did not accept this key") until the owner saves again or presses Check again.
+	if check := s.keyCheckView(name); check != nil && (check.State == providers.KeyNoCredit || check.State == providers.KeyRejected) && name != "openrouter" {
+		s.routes().ForgetKeyCheck(name)
+		label := serviceLabel(name)
+		if host := costs.HostByName(name); host != nil {
+			label = host.Label
+		}
+		reason := "balance"
+		if check.State == providers.KeyRejected {
+			reason = "key acceptance"
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "error": nil, "latency_ms": 0, "checked": "key", "credentials_verified": false, "generation_tested": false, "message": fmt.Sprintf("%s has no free way to re-check %s, so VideoFlow cleared the lock. The next real request will test it.", label, reason)})
 		return
 	}
 	if name == "openai" || name == "gemini" || name == "fal" || name == "byteplus" || name == "fish" || name == "elevenlabs" {
@@ -382,7 +399,7 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		message = err.Error()
 	}
-	writeJSON(w, 200, map[string]any{"ok": err == nil, "latency_ms": time.Since(start).Milliseconds(), "error": message})
+	writeJSON(w, 200, map[string]any{"ok": err == nil, "checked": "key", "latency_ms": time.Since(start).Milliseconds(), "error": message})
 }
 func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 	modality := r.URL.Query().Get("modality")
@@ -417,7 +434,7 @@ func (s *Server) handleVerifyModel(w http.ResponseWriter, r *http.Request) {
 		Model    string `json:"model"`
 		Modality string `json:"modality"`
 	}
-	if json.NewDecoder(r.Body).Decode(&body) != nil || strings.TrimSpace(body.Model) == "" {
+	if decodeJSON(w, r, &body, 0) != nil || strings.TrimSpace(body.Model) == "" {
 		http.Error(w, "model is required", 400)
 		return
 	}
@@ -489,7 +506,7 @@ func (s *Server) handleCreateConnection(w http.ResponseWriter, r *http.Request) 
 		Mode     string  `json:"mode"`
 		Vision   bool    `json:"vision"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Label == "" {
+	if err := decodeJSON(w, r, &body, 0); err != nil || body.Label == "" {
 		http.Error(w, "invalid connection payload", http.StatusBadRequest)
 		return
 	}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { mediaUrl } from '$lib/api';
+  import { thumbUrl } from '$lib/api';
   import { Film } from '@lucide/svelte';
   import type { Asset, Scene } from '$lib/api-types';
 
@@ -12,6 +12,7 @@
     accentDot,
     dirty = false,
     storyboard = null,
+    thumbPath = null,
     script = '',
     onselect
   }: {
@@ -21,11 +22,14 @@
     accentDot: string;
     dirty?: boolean;
     storyboard?: Asset | null;
+    thumbPath?: string | null;
     /** A one-line read-only view of what is said in the scene. */
     script?: string;
     onselect: () => void;
   } = $props();
 
+  const resolvedThumb = $derived(thumbUrl(thumbPath ?? storyboard?.file_path, 160));
+  const portrait = $derived(!thumbPath && storyboard?.type === 'character_reference');
 </script>
 
 <button
@@ -37,11 +41,11 @@
     ? 'border-primary/60 bg-accent'
     : 'border-transparent hover:border-border hover:bg-accent/50'}"
 >
-  <!-- Thumbnail (storyboard) or status dot -->
-  {#if storyboard}
+  <!-- Thumbnail (video poster, scene photo, or fallback preview) -->
+  {#if resolvedThumb}
     <img
-      class="size-10 shrink-0 rounded-md border border-border object-cover"
-      src={mediaUrl(storyboard.file_path)}
+      class="size-10 shrink-0 rounded-md border border-border object-cover {portrait ? 'object-top' : 'object-center'}"
+      src={resolvedThumb}
       alt=""
       loading="lazy"
     />

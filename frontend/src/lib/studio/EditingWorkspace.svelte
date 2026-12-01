@@ -4,7 +4,9 @@
   import FinishingPanel from './FinishingPanel.svelte';
   import VoiceoverPanel from './VoiceoverPanel.svelte';
   import AIEditPanel from './AIEditPanel.svelte';
-  import { latestEdit, savedEditLabel } from '$lib/composition/ai-edit.mjs';
+  import ClipInspector from './ClipInspector.svelte';
+  import ExportSheet from './ExportSheet.svelte';
+  import { latestEdit, savedEditLabel } from '$lib/composition/ai-edit';
   import ChatPanel from '$lib/chat/ChatPanel.svelte';
   import NleTimeline from './NleTimeline.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -26,20 +28,20 @@
     Type,
     Bot,
     SlidersHorizontal,
-    ArrowLeft,
+    ArrowLeftRight,
+    Film,
     SkipBack,
     Sparkles
   } from '@lucide/svelte';
-  import { moveClip } from '$lib/composition/proposals.mjs';
+  import { moveClip } from '$lib/composition/proposals';
   import CompositionPreview from '$lib/composition/CompositionPreview.svelte';
-  import { defaults, splitClip, duplicateClip, trimStart, trimEnd, contentEnd } from '$lib/composition/edits.mjs';
+  import { defaults, splitClip, duplicateClip, trimStart, trimEnd, contentEnd } from '$lib/composition/edits';
   import { protectDraft } from '$lib/protect-draft';
-  import { onMount } from 'svelte';
-  import { get, post, upload, API_BASE, mediaUrl, APIError } from '$lib/api';
+  import { onMount, tick } from 'svelte';
+  import { get, post, upload, API_BASE, mediaUrl, thumbUrl, APIError } from '$lib/api';
   import type { Asset, Project, Script } from '$lib/api-types';
   import type {
     Clip,
-    ClipAdjustments,
     CompositionManifest as Draft,
     CompositionRuntime,
     CompositionSource,
@@ -49,8 +51,8 @@
     VoiceLine,
     VoiceSound
   } from '$lib/composition/types';
-  import { applyVoiceSound, captionTimingNote } from './speech.mjs';
-  let draft: Draft = {
+  import { applyVoiceSound, captionTimingNote } from './speech';
+  let draft = $state<Draft>({
     version: 1,
     width: 640,
     height: 360,
@@ -60,35 +62,49 @@
     clips: [],
     audio: [],
     captions: []
-  };
-  let assets: CompositionSource[] = [];
-  let sourcesLoaded = false;
-  let runtime: CompositionRuntime | null = null;
-  let error = '';
+  });
+  let assets = $state<CompositionSource[]>([]);
+  let sourcesLoaded = $state(false);
+  let runtime = $state<CompositionRuntime | null>(null);
+  let recheckingRuntime = $state(false);
+  async function recheckRuntime() {
+    recheckingRuntime = true;
+    try {
+      runtime = await get<CompositionRuntime>('/compositions/runtime');
+    } catch (e) {
+      error = errorMessage(e);
+    } finally {
+      recheckingRuntime = false;
+    }
+  }
+  let error = $state('');
   // Set when the export was refused because a clip in the edit is not approved.
-  let needsApproval = false;
-  let log = '';
-  let busy = false;
-  let revision = '';
-  let rendered = '';
-  let snapshots: string[] = [];
-  $: visualSources = assets.filter(a => a.media_kind === 'image' || a.media_kind === 'video');
-  $: audioSources = assets.filter(a => a.media_kind === 'audio' || a.media_kind === 'video');
-  let mobilePanel = 'editor';
+  let needsApproval = $state(false);
+  let log = $state('');
+  let busy = $state(false);
+  let revision = $state('');
+  let rendered = $state('');
+  let snapshots = $state<string[]>([]);
+  const visualSources = $derived(assets.filter(a => a.media_kind === 'image' || a.media_kind === 'video'));
+  const audioSources = $derived(assets.filter(a => a.media_kind === 'audio' || a.media_kind === 'video'));
   let draftKey = '';
   let draftReady = false;
-  let baseline = '';
-  let dirty = false;
+  let baseline = $state('');
+  let dirty = $state(false);
   protectDraft(
     () => (dirty && JSON.stringify(draft) !== baseline) || advancedDirty,
     'You have unsaved composition changes. Discard them and leave?'
   );
-  let savedEdits: SavedComposition[] = [];
+  let savedEdits = $state<SavedComposition[]>([]);
   // The AI editor panel: the story it edits, and the proposal open now, if any.
-  let aiEditOpen = false;
-  let aiScriptId = '';
-  $: openProposal = savedEdits.find(e => e.revision === revision && e.ai_edit?.status === 'proposed') ? revision : '';
-  $: if (openProposal) aiEditOpen = true;
+  let aiEditOpen = $state(false);
+  let aiScriptId = $state('');
+  const openProposal = $derived(
+    savedEdits.find(e => e.revision === revision && e.ai_edit?.status === 'proposed') ? revision : ''
+  );
+  $effect(() => {
+    if (openProposal) aiEditOpen = true;
+  });
   async function toggleAIEdit() {
     aiEditOpen = !aiEditOpen;
     if (aiEditOpen && !aiScriptId) {
@@ -106,7 +122,7 @@
   function openRevision(rev: string) {
     window.location.href = `/?view=edit&revision=${encodeURIComponent(rev)}`;
   }
-  let indexError = '';
+  let indexError = $state('');
   async function refreshIndex() {
     try {
       savedEdits = await get<SavedComposition[]>('/compositions');
@@ -115,17 +131,19 @@
       indexError = 'Could not load saved edits. ' + errorMessage(e);
     }
   }
-  let opening = true;
-  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-  $: if (notice && !exportOpen) {
-    clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => (notice = ''), 8000);
-  }
+  let opening = $state(true);
+  $effect(() => {
+    if (!notice || exportOpen) return;
+    const timer = setTimeout(() => {
+      notice = '';
+    }, 8000);
+    return () => clearTimeout(timer);
+  });
   let autoStarted = false;
-  let playhead = 0;
-  let activeClip = '';
-  let undoStack: string[] = [];
-  let redoStack: string[] = [];
+  let playhead = $state(0);
+  let activeClip = $state('');
+  let undoStack = $state<string[]>([]);
+  let redoStack = $state<string[]>([]);
   let historyCurrent = '';
   function resetHistory() {
     historyCurrent = JSON.stringify(draft);
@@ -198,11 +216,9 @@
     clip.adjustments = { ...defaults(), ...clip.adjustments, [key]: key === 'fit' ? value : Number(value) };
     invalidate();
   }
-  let selectedClip = '';
-  let selectedAudio = '';
-  let advanced = '';
-  let advancedDirty = false;
-  let notice = '';
+  let advanced = $state('');
+  let advancedDirty = $state(false);
+  let notice = $state('');
   const uid = (prefix: string) => prefix + '-' + randomId();
   const assetName = (id: string) => assets.find(a => a.id === id)?.name ?? id;
   let historyQueued = false;
@@ -235,8 +251,8 @@
       const params = new URL(window.location.href).searchParams;
       {
         const panel = params.get('panel');
-        if (panel === 'audio' || panel === 'text') {
-          leftTab = panel;
+        if (panel === 'audio' || panel === 'voice' || panel === 'text') {
+          leftTab = panel === 'voice' ? 'audio' : panel;
           mobileTab = 'media';
         } else if (panel === 'export') exportOpen = true;
       }
@@ -376,6 +392,75 @@
     }
   }
 
+  async function replaceClipMedia(index: number, newAssetId: string) {
+    const clip = draft.clips[index];
+    if (!clip || !newAssetId || clip.asset_id === newAssetId || busy) return;
+    busy = true;
+    error = '';
+    try {
+      const info = await sourceInfo(newAssetId);
+      const nextDuration =
+        info.source.media_kind === 'image'
+          ? clip.duration
+          : info.duration > 0
+            ? Math.min(clip.duration, info.duration)
+            : clip.duration;
+      draft.clips[index] = {
+        ...clip,
+        asset_id: newAssetId,
+        trim: 0,
+        duration: nextDuration,
+        has_audio: info.has_audio,
+        muted: false
+      };
+      fitLength();
+      invalidate();
+      notice = `Replaced clip with “${info.source.name}”.`;
+    } catch (e) {
+      error = errorMessage(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function replaceClipById(clipId: string, newAssetId: string) {
+    const idx = draft.clips.findIndex(c => c.id === clipId);
+    if (idx >= 0) void replaceClipMedia(idx, newAssetId);
+  }
+
+  async function uploadAndReplaceClip(index: number, file: File) {
+    const clip = draft.clips[index];
+    if (!clip || !file || busy) return;
+    busy = true;
+    error = '';
+    let newId = '';
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      form.append('type', file.type.startsWith('video/') ? 'video' : 'other');
+      form.append('name', file.name);
+      const created = await upload<Asset>('/assets/upload', form);
+      newId = created.id;
+      assets = await get<CompositionSource[]>('/compositions/sources');
+    } catch (e) {
+      error = errorMessage(e);
+      busy = false;
+      return;
+    }
+    busy = false;
+    await replaceClipMedia(index, newId);
+  }
+
+  let voiceoverPanel: VoiceoverPanel | undefined = $state();
+  async function replaceClipVoice(clipId: string) {
+    leftTab = 'audio';
+    mobileTab = 'media';
+    await tick();
+    if (voiceoverPanel?.replaceSingleClip) {
+      await voiceoverPanel.replaceSingleClip(clipId);
+    }
+  }
+
   async function uploadMusic(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
@@ -406,8 +491,19 @@
     try {
       assets = await get<CompositionSource[]>('/compositions/sources');
     } catch {}
+    const targetIds = sound.replacedClipIds?.length ? new Set(sound.replacedClipIds) : null;
+    const windows = targetIds
+      ? draft.clips
+          .filter(c => targetIds.has(c.id))
+          .map(c => ({ start: Math.max(0, c.start - 0.1), end: c.start + c.duration + 0.1 }))
+      : [];
+    const dropExistingVoice = (a: Clip) => {
+      if (!replace || !String(a.asset_id).startsWith('voiceover_')) return false;
+      if (!targetIds) return true;
+      return windows.some(w => a.start >= w.start && a.start < w.end);
+    };
     draft.audio = [
-      ...draft.audio.filter(a => !replace || !String(a.asset_id).startsWith('voiceover_')),
+      ...draft.audio.filter(a => !dropExistingVoice(a)),
       ...items.map(i => ({
         id: uid('audio'),
         asset_id: i.asset_id,
@@ -522,6 +618,7 @@
       const outputIds = [...new Set(draft.clips.map(c => c.asset_id).filter(id => id?.startsWith('output-')).map(id => id.slice(7)))];
       const r = await post<{ message: string; skipped: unknown[] }>('/clips/approve-all', { output_ids: outputIds });
       busy = false;
+      needsApproval = false;
       if (r.skipped?.length) {
         error = r.message;
         return;
@@ -536,14 +633,14 @@
   }
 
   // ---- Editor shell state (layout, playback, selection) ----
-  let playing = false;
-  let zoom = 60;
-  let leftTab = 'media';
-  let rightTab = 'inspect';
-  let exportOpen = false;
-  let mobileTab = 'media';
+  let playing = $state(false);
+  let zoom = $state(60);
+  let leftTab = $state('media');
+  let rightTab = $state('inspect');
+  let exportOpen = $state(false);
+  let mobileTab = $state('media');
   type Track = 'clips' | 'audio' | 'captions';
-  $: selTrack = (
+  const selTrack = $derived<Track | ''>(
     draft.clips.some(c => c.id === activeClip)
       ? 'clips'
       : draft.audio.some(c => c.id === activeClip)
@@ -551,23 +648,25 @@
         : draft.captions.some(c => c.id === activeClip)
           ? 'captions'
           : ''
-  ) as Track | '';
-  $: selIndex = selTrack ? draft[selTrack].findIndex((c: Clip | Cue) => c.id === activeClip) : -1;
-  $: firstClipName = (assets.find(a => a.id === draft.clips[0]?.asset_id)?.name ?? '')
-    .replace(/\.[a-z0-9]{2,4}$/i, '')
-    .trim();
-  $: editTitle = revision
-    ? (firstClipName || 'Saved edit') +
-      ' · ' +
-      (savedEdits.find(e => e.revision === revision)?.created_at
-        ? new Date(savedEdits.find(e => e.revision === revision)!.created_at).toLocaleDateString([], {
-            month: 'short',
-            day: 'numeric'
-          })
-        : revision.slice(0, 8))
-    : firstClipName
-      ? 'Edit · ' + firstClipName
-      : 'New edit';
+  );
+  const selIndex = $derived(selTrack ? draft[selTrack].findIndex((c: Clip | Cue) => c.id === activeClip) : -1);
+  const firstClipName = $derived(
+    (assets.find(a => a.id === draft.clips[0]?.asset_id)?.name ?? '').replace(/\.[a-z0-9]{2,4}$/i, '').trim()
+  );
+  const editTitle = $derived(
+    revision
+      ? (firstClipName || 'Saved edit') +
+          ' · ' +
+          (savedEdits.find(e => e.revision === revision)?.created_at
+            ? new Date(savedEdits.find(e => e.revision === revision)!.created_at).toLocaleDateString([], {
+                month: 'short',
+                day: 'numeric'
+              })
+            : revision.slice(0, 8))
+      : firstClipName
+        ? 'Edit · ' + firstClipName
+        : 'New edit'
+  );
   const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
   function fitLength() {
     draft.duration = Math.ceil(contentEnd(draft) * 1000) / 1000;
@@ -672,7 +771,7 @@
     fitLength();
     invalidate();
   }
-  let scriptNote = '';
+  let scriptNote = $state('');
   // Captions from each scene's script, placed at shot timing and shifted to where the clip sits.
   async function captionsFromScript() {
     if (busy) return;
@@ -737,6 +836,8 @@
       }
     } else if (e.key === 'Home') {
       playhead = 0;
+    } else if (e.key === 'Escape' && activeClip && !exportOpen) {
+      activeClip = '';
     }
   }
 </script><svelte:head><title>Edit video · VideoFlow</title></svelte:head>
@@ -744,9 +845,9 @@
 <div class="editor flex min-h-full flex-col bg-background text-sm text-foreground lg:h-full lg:min-h-0">
  <!-- Top bar: what you're editing, history and export. -->
  <div class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-  <details class="saved relative">
+  <details class="relative">
    <summary
-     class="inline-flex min-h-9 cursor-pointer list-none items-center gap-2 rounded-md px-2 font-medium hover:bg-accent"
+     class="inline-flex min-h-9 cursor-pointer list-none items-center gap-2 rounded-md px-2 font-medium hover:bg-accent [&::-webkit-details-marker]:hidden"
      title="Open another saved edit">{editTitle}<span
        class="text-xs font-normal text-muted-foreground">{savedEdits.length?`· ${savedEdits.length} saved ▾`:''}</span></summary>
    <div class="absolute left-0 top-full z-30 mt-1 w-72 rounded-lg border border-border bg-popover p-2 shadow-lg">
@@ -760,13 +861,13 @@
    </div>
   </details>
   <span class="text-xs text-muted-foreground"
-    role="status">{opening?'Opening your edit…':busy?'Working…':dirty?'Unsaved changes':revision?'All changes saved':''}</span>
+    role="status">{opening?'Opening your edit…':busy?'Working…':advancedDirty?'Unapplied Advanced JSON edits':dirty?'Unsaved changes':revision?'All changes saved':''}</span>
   <div class="ml-auto flex items-center gap-1">
    <Button
      variant="ghost"
      size="sm"
      disabled={busy||advancedDirty||(!dirty&&!!revision)}
-     title="Save edit (Ctrl/⌘ S)"
+     title={advancedDirty ? 'Apply or revert Advanced JSON edits in Properties → Video settings before saving' : 'Save edit (Ctrl/⌘ S)'}
      onclick={save}>{!dirty&&revision?'Saved':'Save'}</Button>
    <Button
      variant="ghost"
@@ -802,8 +903,26 @@
      onclick={()=>aiEditOpen=false}>Close</button></div>{#key openProposal||aiScriptId}<AIEditPanel
      scriptId={aiScriptId||savedEdits.find(e=>e.revision===openProposal)?.ai_edit?.script_id||''}
      revision={dirty?'':revision}
+     {dirty}
      proposal={openProposal}
+     onsavefirst={save}
+     onexport={rev => {
+       window.location.href = `/?view=edit&revision=${encodeURIComponent(rev)}&panel=export`;
+     }}
      onopen={openRevision}/>{/key}</section>{/if}
+ {#if advancedDirty}
+   <div role="status" class="flex flex-wrap items-center gap-3 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-200">
+     <span class="flex-1">You edited the Advanced JSON under Video settings. Click <b>Apply</b> there to keep those changes before saving.</span>
+     <button
+       type="button"
+       class="font-medium underline"
+       onclick={() => {
+         activeClip = '';
+         rightTab = 'inspect';
+         mobileTab = 'inspect';
+       }}>Open Video settings</button>
+   </div>
+ {/if}
  {#if notice&&!exportOpen&&!error}<div
    role="status"
    class="flex items-start gap-3 border-b border-border bg-muted/40 px-4 py-2 text-xs"><p class="flex-1">{notice}</p><button
@@ -814,19 +933,21 @@
    class="flex items-start gap-3 border-b border-destructive/40 bg-destructive/10 px-4 py-2 text-destructive"><p
      class="flex-1">{error}</p>{#if needsApproval}<button class="font-medium underline" disabled={busy} onclick={approvePassedAndRender}>Approve all passed clips</button>{/if}<button class="underline" onclick={()=>{error='';needsApproval=false;}}>Dismiss</button></div>{/if}
 
- <div class="workspace min-h-0 flex-1">
+ <div class="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)_320px] max-lg:contents">
   <!-- Left: media you can add. Drag onto the timeline or press +. -->
-  <aside class="panel left flex flex-col {mobileTab==='media'?'':'max-lg:hidden'}" aria-label="Media">
+  <aside class="flex min-h-0 flex-col bg-card lg:border-r lg:border-border max-lg:order-4 {mobileTab==='media'?'':'max-lg:hidden'}" aria-label="Media">
    <div role="tablist" aria-label="Media type" class="flex border-b border-border">
-    {#each [{id:'media',label:'Media',icon:ImageIcon},{id:'audio',label:'Audio',icon:Music},{id:'text',label:'Text',icon:Type}] as tab}<button
+    {#each [{id:'media',label:'Media',icon:ImageIcon},{id:'audio',label:'Audio',icon:Music},{id:'text',label:'Text',icon:Type}] as tab}
+     {@const Icon = tab.icon}
+     <button
       role="tab"
       aria-selected={leftTab===tab.id}
       class="flex min-h-11 flex-1 items-center justify-center gap-1.5 border-b-2 text-xs font-medium {leftTab===tab.id?'border-primary text-foreground':'border-transparent text-muted-foreground hover:text-foreground'}"
-      onclick={()=>leftTab=tab.id}><svelte:component this={tab.icon} class="size-3.5"/>{tab.label}</button>{/each}
+      onclick={()=>leftTab=tab.id}><Icon class="size-3.5"/>{tab.label}</button>{/each}
    </div>
    <div class="min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
     {#if leftTab==='media'}
-     <p class="text-xs text-muted-foreground">Drag onto the Video track, or press + to add at the end.</p>
+     <p class="text-xs text-muted-foreground">Drag onto the Video track, drop on a clip to replace it, or press + to add at the end.</p>
      {#if !sourcesLoaded}<p class="text-muted-foreground">Loading media…</p>{:else if !visualSources.length}<p
        class="rounded-md border border-dashed border-border p-4 text-center text-muted-foreground">No images or clips yet. Render a scene in Story first.</p>{/if}
      <div class="grid grid-cols-2 gap-2" role="list" aria-label="Images and clips">
@@ -838,28 +959,39 @@
          draggable="true"
          ondragstart={e=>dragAsset(e,asset)}
          title={asset.name}>
-        {#if asset.media_kind==='image'}<img
-          src={mediaUrl(asset.url)??''}
+        <img
+          src={thumbUrl(asset.thumbnail_url || asset.url, 320) ?? mediaUrl(asset.url) ?? ''}
           alt=""
+          loading="lazy"
           class="aspect-video w-full object-cover"
-          draggable="false"/>{:else}<video
-          src={mediaUrl(asset.url)??''}
-          class="aspect-video w-full object-cover"
-          preload="metadata"
-          muted
-          playsinline><track kind="captions"/></video>{/if}
+          draggable="false"/>
+        {#if asset.media_kind==='video'}<span
+          class="pointer-events-none absolute left-1 top-1 inline-flex items-center gap-0.5 rounded bg-black/70 px-1 py-0.5 text-[10px] text-white"><Film
+            class="size-2.5"/>Video</span>{/if}
         <p class="truncate px-2 py-1 text-xs">{asset.name}</p>
-        <button
-          disabled={busy}
-          class="absolute right-1 top-1 inline-flex size-7 disabled:opacity-40 items-center justify-center rounded-md bg-background/90 shadow opacity-90 hover:opacity-100"
-          aria-label={`Add ${asset.name} to the end of the video`}
-          onclick={async()=>{await add('clips',asset.id);fitLength()}}><Plus class="size-4"/></button>
+        <div class="absolute right-1 top-1 flex gap-1">
+          {#if selTrack==='clips' && selIndex>=0 && draft.clips[selIndex]?.asset_id !== asset.id}
+            <button
+              disabled={busy}
+              class="inline-flex size-7 disabled:opacity-40 items-center justify-center rounded-md bg-background/90 shadow opacity-90 hover:opacity-100"
+              aria-label={`Replace selected clip with ${asset.name}`}
+              title="Replace selected clip"
+              onclick={() => void replaceClipMedia(selIndex, asset.id)}><ArrowLeftRight class="size-3.5"/></button>
+          {/if}
+          <button
+            disabled={busy}
+            class="inline-flex size-7 disabled:opacity-40 items-center justify-center rounded-md bg-background/90 shadow opacity-90 hover:opacity-100"
+            aria-label={`Add ${asset.name} to the end of the video`}
+            onclick={async()=>{await add('clips',asset.id);fitLength()}}><Plus class="size-4"/></button>
+        </div>
        </div>
       {/each}
      </div>
     {:else if leftTab==='audio'}
      <VoiceoverPanel
+       bind:this={voiceoverPanel}
        clips={draft.clips}
+       selectedClipId={selTrack === 'clips' ? activeClip : ''}
        disabled={busy}
        hasVoice={draft.audio.some(a=>String(a.asset_id).startsWith('voiceover_'))}
        {playhead}
@@ -894,7 +1026,7 @@
       <Button class="w-full" variant="outline" onclick={addCaptionAt}><Plus class="size-4"/>Add caption at playhead</Button>
      </div>
      <label class="grid gap-1 text-xs font-medium">Caption size<select
-       class="field"
+       class="w-full min-w-0 min-h-9 rounded-md border border-border bg-background px-2 py-1.5 text-sm font-normal text-foreground tabular-nums"
        bind:value={draft.caption_style}
        onchange={invalidate}><option value="default">Standard</option><option
          value="compact">Small</option><option value="large">Large</option></select></label>
@@ -920,7 +1052,7 @@
   </aside>
 
   <!-- Center: preview and transport. -->
-  <section class="preview flex min-h-0 flex-col bg-muted/20" aria-label="Preview">
+  <section class="max-lg:order-1 flex min-h-0 flex-col bg-muted/20" aria-label="Preview">
    <div class="min-h-[220px] flex-1 p-3 max-lg:h-[42vh] max-lg:flex-none"><CompositionPreview
      {draft}
      {assets}
@@ -941,237 +1073,57 @@
   </section>
 
   <!-- Right: properties of the selected item, or the assistant. -->
-  <aside class="panel right flex flex-col {mobileTab==='media'?'max-lg:hidden':''}" aria-label="Properties and assistant">
+  <aside class="flex min-h-0 flex-col bg-card lg:border-l lg:border-border max-lg:order-4 {mobileTab==='media'?'max-lg:hidden':''}" aria-label="Properties and assistant">
    <div role="tablist" aria-label="Side panel" class="flex border-b border-border">
-    {#each [{id:'inspect',label:'Properties',icon:SlidersHorizontal},{id:'assistant',label:'Assistant',icon:Bot}] as tab}<button
+    {#each [{id:'inspect',label:'Properties',icon:SlidersHorizontal},{id:'assistant',label:'Assistant',icon:Bot}] as tab}
+     {@const Icon = tab.icon}
+     <button
       role="tab"
       aria-selected={rightTab===tab.id}
       class="flex min-h-11 flex-1 items-center justify-center gap-1.5 border-b-2 text-xs font-medium {rightTab===tab.id?'border-primary text-foreground':'border-transparent text-muted-foreground hover:text-foreground'}"
-      onclick={()=>{rightTab=tab.id;mobileTab=tab.id}}><svelte:component this={tab.icon} class="size-3.5"/>{tab.label}</button>{/each}
+      onclick={()=>{rightTab=tab.id;mobileTab=tab.id}}><Icon class="size-3.5"/>{tab.label}</button>{/each}
    </div>
    {#if rightTab==='assistant'}
     <div class="min-h-0 flex-1 overflow-hidden max-lg:h-[70vh]"><ChatPanel
-      embedded
       editing={{draft,selected:activeClip,apply:next=>{draft=next;invalidate()}}}/></div>
    {:else}
-   <div class="min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
-    {#if selTrack==='clips'&&selIndex>=0}
-     <div><p class="text-xs text-muted-foreground">Video clip</p><h3
-       class="truncate font-medium"
-       title={assetName(draft.clips[selIndex].asset_id)}>{assetName(draft.clips[selIndex].asset_id)}</h3></div>
-     <div class="grid grid-cols-3 gap-2">
-      <label class="lbl">Starts<input
-        class="field"
-        type="number"
-        min="0"
-        step="0.1"
-        bind:value={draft.clips[selIndex].start}
-        oninput={()=>{fitLength();invalidate()}}/></label>
-      <label class="lbl">Length<input
-        class="field"
-        type="number"
-        min="0.1"
-        step="0.1"
-        bind:value={draft.clips[selIndex].duration}
-        oninput={()=>{fitLength();invalidate()}}/></label>
-      <label class="lbl">Skip<input
-        class="field"
-        type="number"
-        min="0"
-        step="0.1"
-        title="Seconds skipped at the start of the source"
-        bind:value={draft.clips[selIndex].trim}
-        oninput={invalidate}/></label>
-     </div>
-     <div class="flex flex-wrap gap-1"><Button size="sm" variant="outline" onclick={splitSelected}><Scissors class="size-3.5"/>Split</Button><Button
-       size="sm"
-       variant="outline"
-       onclick={duplicateSelected}><Copy class="size-3.5"/>Duplicate</Button><Button
-       size="sm"
-       variant="outline"
-       disabled={selIndex===0}
-       onclick={()=>move(selIndex,-1)}>Layer down</Button><Button
-       size="sm"
-       variant="outline"
-       disabled={selIndex===draft.clips.length-1}
-       onclick={()=>move(selIndex,1)}>Layer up</Button><Button
-       size="sm"
-       variant="ghost"
-       class="text-destructive"
-       onclick={deleteSelected}><Trash2 class="size-3.5"/>Delete</Button></div>
-     <fieldset class="space-y-2"><legend class="text-xs font-medium">Framing</legend>
-      <label class="lbl">Fit<select
-        class="field"
-        value={draft.clips[selIndex].adjustments?.fit??'contain'}
-        onchange={e=>adjust(selIndex,'fit',e.currentTarget.value)}><option
-          value="contain">Show whole image</option><option value="cover">Fill frame (crop)</option></select></label>
-      {#each [
-          { key: 'scale', label: 'Zoom', min: 1, max: 4, step: 0.05 },
-          { key: 'x', label: 'Left ↔ right', min: 0, max: 100, step: 1 },
-          { key: 'y', label: 'Up ↕ down', min: 0, max: 100, step: 1 }
-        ] as o}<label
-        class="lbl">{o.label}<input
-        type="range"
-        min={o.min}
-        max={o.max}
-        step={o.step}
-        value={draft.clips[selIndex].adjustments?.[o.key as keyof ClipAdjustments]??defaults()[o.key as keyof ClipAdjustments]}
-        oninput={e=>adjust(selIndex,o.key,e.currentTarget.value)}/></label>{/each}
-     </fieldset>
-     <fieldset class="space-y-2"><legend class="text-xs font-medium">Color</legend>
-      {#each [
-          { key: 'brightness', label: 'Brightness', min: 0, max: 2, step: 0.05 },
-          { key: 'contrast', label: 'Contrast', min: 0, max: 2, step: 0.05 },
-          { key: 'saturation', label: 'Saturation', min: 0, max: 2, step: 0.05 },
-          { key: 'opacity', label: 'Opacity', min: 0, max: 1, step: 0.05 }
-        ] as o}<label
-        class="lbl">{o.label}<input
-        type="range"
-        min={o.min}
-        max={o.max}
-        step={o.step}
-        value={draft.clips[selIndex].adjustments?.[o.key as keyof ClipAdjustments]??defaults()[o.key as keyof ClipAdjustments]}
-        oninput={e=>adjust(selIndex,o.key,e.currentTarget.value)}/></label>{/each}
-      <div class="flex flex-wrap items-center gap-3"><label class="flex items-center gap-2 text-xs"><input
-        type="checkbox"
-        bind:checked={draft.clips[selIndex].muted}
-        onchange={invalidate}/>Mute clip sound</label><Button
-        size="sm"
-        variant="ghost"
-        onclick={()=>{draft.clips[selIndex].adjustments=defaults();invalidate()}}>Reset look</Button></div>
-     </fieldset>
-     <p class="text-xs text-muted-foreground">Changes only affect this edit; your Library media stays the same.</p>
-    {:else if selTrack==='audio'&&selIndex>=0}
-     <div><p class="text-xs text-muted-foreground">Audio</p><h3 class="truncate font-medium">{assetName(draft.audio[selIndex].asset_id)}</h3></div>
-     <label class="lbl">Volume · {Math.round((draft.audio[selIndex].volume??1)*100)}%<input
-       type="range"
-       min="0"
-       max="100"
-       step="1"
-       value={(draft.audio[selIndex].volume??1)*100}
-       oninput={e => {
-         draft.audio[selIndex].volume = Number(e.currentTarget.value) / 100;
-         invalidate();
-       }}/></label>
-     <Button size="sm" variant="outline" onclick={()=>{draft.audio[selIndex].volume=0.15;invalidate()}}>Quiet background level (15%)</Button>
-     <div class="grid grid-cols-2 gap-2"><label class="lbl">Fade in (s)<input
-       class="field"
-       type="number"
-       min="0"
-       step="0.1"
-       bind:value={draft.audio[selIndex].fade_in}
-       oninput={invalidate}/></label><label class="lbl">Fade out (s)<input
-       class="field"
-       type="number"
-       min="0"
-       step="0.1"
-       bind:value={draft.audio[selIndex].fade_out}
-       oninput={invalidate}/></label></div>
-     <div class="grid grid-cols-3 gap-2"><label class="lbl">Starts<input
-       class="field"
-       type="number"
-       min="0"
-       step="0.1"
-       bind:value={draft.audio[selIndex].start}
-       oninput={()=>{fitLength();invalidate()}}/></label><label class="lbl">Length<input
-       class="field"
-       type="number"
-       min="0.1"
-       step="0.1"
-       bind:value={draft.audio[selIndex].duration}
-       oninput={()=>{fitLength();invalidate()}}/></label><label class="lbl">Skip<input
-       class="field"
-       type="number"
-       min="0"
-       step="0.1"
-       bind:value={draft.audio[selIndex].trim}
-       oninput={invalidate}/></label></div>
-     <div class="flex gap-1"><Button size="sm" variant="outline" onclick={splitSelected}><Scissors class="size-3.5"/>Split</Button><Button
-       size="sm"
-       variant="ghost"
-       class="text-destructive"
-       onclick={deleteSelected}><Trash2 class="size-3.5"/>Delete</Button></div>
-    {:else if selTrack==='captions'&&selIndex>=0}
-     <p class="text-xs text-muted-foreground">Caption</p>
-     <label class="lbl">Text<textarea class="field" rows="3" bind:value={draft.captions[selIndex].text} oninput={invalidate}></textarea></label>
-     {#if draft.captions[selIndex].scripted}<div class="rounded-md border border-amber-500/50 p-2 text-xs"><p>This is what was heard in the clip. The script says: “{draft.captions[selIndex].scripted}”</p><Button
-       size="sm"
-       variant="ghost"
-       class="mt-1 h-7 px-2 text-xs"
-       onclick={()=>{const c=draft.captions[selIndex];draft.captions[selIndex]={...c,text:c.scripted??c.text,scripted:undefined};invalidate()}}>Use the script's words</Button></div>
-     {:else if draft.captions[selIndex].timing}<p class="text-xs text-muted-foreground">{draft.captions[selIndex].timing==='heard'?'Timed to when it is heard in the clip.':draft.captions[selIndex].timing==='voice'?'Timed to its voice line.':'Estimated from the shot.'}</p>{/if}
-     <div class="grid grid-cols-2 gap-2"><label class="lbl">Starts (s)<input
-       class="field"
-       type="number"
-       min="0"
-       step="0.05"
-       bind:value={draft.captions[selIndex].start}
-       oninput={()=>{fitLength();invalidate()}}/></label><label class="lbl">Ends (s)<input
-       class="field"
-       type="number"
-       min="0.05"
-       step="0.05"
-       bind:value={draft.captions[selIndex].end}
-       oninput={()=>{fitLength();invalidate()}}/></label></div>
-     <Button size="sm" variant="ghost" class="text-destructive" onclick={deleteSelected}><Trash2 class="size-3.5"/>Delete caption</Button>
-    {:else}
-     <div><p class="text-xs text-muted-foreground">Nothing selected</p><h3 class="font-medium">Video settings</h3></div>
-     <label class="lbl">Format<select
-       class="field"
-       value={`${draft.width}x${draft.height}`}
-       onchange={e=>dimensions(e.currentTarget.value)}><option
-         value="1080x1920">Vertical 9:16 · 1080 × 1920</option><option
-         value="1920x1080">Landscape 16:9 · 1920 × 1080</option><option
-         value="1080x1080">Square 1:1 · 1080 × 1080</option><option
-         value="640x360">Small landscape · 640 × 360</option>{#if !['640x360','1920x1080','1080x1920','1080x1080'].includes(`${draft.width}x${draft.height}`)}<option
-         value={`${draft.width}x${draft.height}`}>Custom · {draft.width} × {draft.height}</option>{/if}</select></label>
-     <div class="grid grid-cols-2 gap-2"><label class="lbl">Frame rate<select
-       class="field"
-       bind:value={draft.fps}
-       onchange={invalidate}><option value={24}>24 fps</option><option value={30}>30 fps</option><option
-         value={60}>60 fps</option></select></label><label class="lbl">Length (s)<input
-       class="field"
-       type="number"
-       min="0.1"
-       max="600"
-       step="0.1"
-       bind:value={draft.duration}
-       oninput={invalidate}/></label></div>
-     <Button size="sm" variant="outline" onclick={()=>{fitLength();invalidate()}}>Fit length to content</Button>
-     <div class="space-y-2 rounded-md bg-muted/40 p-3 text-xs text-muted-foreground"><p
-       class="font-medium text-foreground">How to edit</p><ul
-       class="list-disc space-y-1 pl-4"><li>Drag media from the left onto the timeline.</li><li>Click a clip to change it here; drag it to move, drag its edges to trim.</li><li>Move the red playhead, then <kbd>S</kbd> to split.</li><li><kbd>Space</kbd> play · <kbd>Del</kbd> delete · <kbd>Ctrl/⌘ Z</kbd> undo</li><li>Ask the Assistant: “shorten the opening” or “add quiet music”.</li></ul></div>
-     <details
-       class="text-xs"
-       ontoggle={e => {
-         if (e.currentTarget.open && !advancedDirty) advanced = JSON.stringify(draft, null, 2);
-       }}><summary class="cursor-pointer py-2 text-muted-foreground">Advanced: edit data</summary><textarea
-       class="field json"
-       rows="10"
-       bind:value={advanced}
-       oninput={()=>{advancedDirty=true;invalidate()}}
-       spellcheck="false"
-       aria-label="Composition JSON"></textarea><Button
-       size="sm"
-       variant="outline"
-       disabled={!advancedDirty}
-       onclick={applyAdvanced}>Apply</Button></details>
-    {/if}
-   </div>
+    <ClipInspector
+      bind:draft
+      {selTrack}
+      {selIndex}
+      bind:advanced
+      bind:advancedDirty
+      {visualSources}
+      {busy}
+      {assetName}
+      {fitLength}
+      {invalidate}
+      {adjust}
+      {splitSelected}
+      {duplicateSelected}
+      {move}
+      {deleteSelected}
+      onReplaceMedia={(i, id) => void replaceClipMedia(i, id)}
+      onUploadReplace={(i, file) => void uploadAndReplaceClip(i, file)}
+      onReplaceClipVoice={id => void replaceClipVoice(id)}
+      onDeselect={() => (activeClip = '')}
+      {dimensions}
+      {applyAdvanced}
+    />
    {/if}
   </aside>
  </div>
 
  <!-- Mobile: choose which side panel shows under the preview. -->
  <nav
-   class="mnav flex border-t border-border lg:hidden"
+   class="max-lg:order-3 flex border-t border-border lg:hidden"
    aria-label="Editor panels">{#each [{id:'media',label:'Media'},{id:'inspect',label:'Properties'},{id:'assistant',label:'Assistant'}] as tab}<button
    class="min-h-11 flex-1 text-xs {mobileTab===tab.id?'bg-accent font-semibold':''}"
    aria-pressed={mobileTab===tab.id}
    onclick={()=>{mobileTab=tab.id;if(tab.id!=='media')rightTab=tab.id}}>{tab.label}</button>{/each}</nav>
 
  <!-- Bottom: timeline toolbar and tracks. -->
- <div class="timeline flex flex-col border-t border-border bg-card">
+ <div class="max-lg:order-2 flex flex-col border-t border-border bg-card">
   <div class="flex flex-wrap items-center gap-1 border-b border-border px-2 py-1">
    <Button
      variant="ghost"
@@ -1206,145 +1158,33 @@
     bind:time={playhead}
     bind:zoom
     onselect={select}
+    ondeselect={() => (activeClip = '')}
     onmove={onTimelineMove}
     ontrim={onTimelineTrim}
-    ondrop={onTimelineDrop}/></div>
+    ondrop={onTimelineDrop}
+    onreplace={replaceClipById}/></div>
  </div>
 </div>
 
-<!-- Export: save, check and render with the local HyperFrames renderer. -->
-{#if exportOpen}
- <div class="fixed inset-0 z-40 bg-black/40" aria-hidden="true" onclick={()=>exportOpen=false}></div>
- <div
-   class="fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-border bg-background shadow-xl"
-   role="dialog"
-   aria-modal="true"
-   aria-labelledby="export-title">
-  <div class="flex items-center justify-between border-b border-border px-4 py-3"><h2 id="export-title" class="text-base font-semibold">Export video</h2><Button
-    variant="ghost"
-    size="sm"
-    onclick={()=>exportOpen=false}>Close</Button></div>
-  <div class="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
-   <p class="text-muted-foreground">{draft.width} × {draft.height} · {draft.fps} fps · {fmt(draft.duration)} · {draft.clips.length} clip{draft.clips.length===1?'':'s'}, {draft.audio.length} audio, {draft.captions.length} caption{draft.captions.length===1?'':'s'}</p>
-   <ol class="space-y-3">
-    <li class="space-y-1"><p class="font-medium">1. Save this edit</p><Button
-      variant={revision&&!dirty?'outline':'default'}
-      disabled={busy||advancedDirty}
-      onclick={save}>{revision&&!dirty?'Saved ✓':'Save edit'}</Button></li>
-    <li class="space-y-1"><p class="font-medium">2. Make the video file</p><Button
-      disabled={busy||!draft.clips.length||!runtime?.ready}
-      onclick={async () => {
-        const saved = dirty || !revision ? await save() : revision;
-        if (saved) await run('render');
-      }}><Download class="size-4"/>{busy?'Rendering…':'Render video'}</Button><p
-        class="text-xs text-muted-foreground">Free. Rendering runs on this server and adds the finished video to Videos → Edited videos and your Library.</p></li>
-   </ol>
-   <details class="text-xs"><summary
-     class="cursor-pointer text-muted-foreground">Check before rendering (optional)</summary><div
-     class="mt-2 flex flex-wrap gap-2">{#each [
-         { id: 'snapshot', name: 'Preview frames' },
-         { id: 'check', name: 'Test playback' },
-         { id: 'lint', name: 'Check structure' }
-       ] as op}<Button
-       size="sm"
-       variant="outline"
-       disabled={busy||!revision||dirty||!runtime?.ready}
-       onclick={()=>run(op.id)}>{op.name}</Button>{/each}</div><p class="mt-1 text-muted-foreground">Save first. These don't change your edit.</p></details>
-   <p role="status" class="text-sm">{notice}</p>
-   {#if runtime && !runtime.ready}<div class="rounded-md border border-amber-500/50 p-3 text-xs"><p
-     class="font-medium">Exporter needs setup</p><p class="text-muted-foreground">{runtime.message}</p></div>{/if}
-   {#if rendered}<div class="space-y-2"><h3 class="font-medium">Your video</h3><video
-     controls
-     src={rendered}
-     class="mx-auto max-h-[55vh] max-w-full rounded-md bg-black"><track kind="captions"/></video><a
-     class="inline-flex items-center gap-2 underline underline-offset-4"
-     href={rendered}
-     download>Download video</a></div>{/if}
-   {#if snapshots.length}<div class="space-y-2"><h3 class="font-medium">Preview frames</h3><div class="grid grid-cols-3 gap-2">{#each snapshots as snapshot}<img
-     src={snapshot}
-     alt="Frame from your edit"
-     class="rounded"/>{/each}</div></div>{/if}
-   {#if log}<details><summary
-     class="cursor-pointer text-xs text-muted-foreground">Technical details</summary><pre class="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">{log}</pre></details>{/if}
-  </div>
- </div>
-{/if}
-<style>
-  .workspace {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  @media (min-width: 1024px) {
-    .workspace {
-      grid-template-columns: 280px minmax(0, 1fr) 320px;
-    }
-  }
-  .panel {
-    min-height: 0;
-    background: var(--card);
-  }
-  @media (min-width: 1024px) {
-    .left {
-      border-right: 1px solid var(--border);
-    }
-    .right {
-      border-left: 1px solid var(--border);
-    }
-  }
-  /* Phones: preview, timeline, panel switcher, then the chosen panel. */
-  @media (max-width: 1023px) {
-    .workspace {
-      display: contents;
-    }
-    .preview {
-      order: 1;
-    }
-    .timeline {
-      order: 2;
-    }
-    .mnav {
-      order: 3;
-    }
-    .panel {
-      order: 4;
-    }
-  }
-  .lbl {
-    display: grid;
-    gap: 4px;
-    font-size: 12px;
-    font-weight: 500;
-  }
-  .field {
-    width: 100%;
-    min-width: 0;
-    min-height: 36px;
-    padding: 6px 8px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--background);
-    color: var(--foreground);
-    font: inherit;
-    font-variant-numeric: tabular-nums;
-  }
-  .json {
-    font: 12px monospace;
-    margin: 8px 0;
-  }
-  input[type='range'] {
-    width: 100%;
-    accent-color: var(--primary);
-  }
-  kbd {
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 0 4px;
-    font-size: 11px;
-  }
-  .saved summary::-webkit-details-marker {
-    display: none;
-  }
-  .saved:not([open]) > div {
-    display: none;
-  }
-</style>
+<ExportSheet
+  bind:open={exportOpen}
+  {draft}
+  {busy}
+  {dirty}
+  {advancedDirty}
+  {revision}
+  {runtime}
+  {notice}
+  {error}
+  {needsApproval}
+  approving={busy}
+  {recheckingRuntime}
+  {rendered}
+  {snapshots}
+  {log}
+  {fmt}
+  onsave={save}
+  onrun={run}
+  onapprove={approvePassedAndRender}
+  onrecheckRuntime={recheckRuntime}
+/>

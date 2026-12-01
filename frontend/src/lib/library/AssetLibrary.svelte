@@ -1,16 +1,15 @@
 <script lang="ts">
   import { errorMessage } from '$lib/errors';
   import StyleReference from '$lib/brief/StyleReference.svelte';
-  let { embedded = false, oncounts }: { embedded?: boolean; oncounts?: (characters: number, media: number) => void } =
+  let { embedded = false, oncounts }: { embedded?: boolean; oncounts?: (counts: { characters?: number; media?: number; locations?: number }) => void } =
     $props();
-  import { nodeTools } from '$lib/canvas/tools.mjs';
+  import { nodeTools } from '$lib/canvas/tools';
   import LibraryPreview from './LibraryPreview.svelte';
-  import SelfCheck from '$lib/selfcheck/SelfCheck.svelte';
-  import { needsAttention, readSelfCheck, selfCheckBadge, selfCheckKindFor } from '$lib/selfcheck/selfcheck.mjs';
-  import AssetDescription from '$lib/assets/AssetDescription.svelte';
-  import AssetDescriptionEditor from '$lib/assets/AssetDescriptionEditor.svelte';
-  import { parseDescription } from '$lib/assets/description.mjs';
-  import { mediaKind, typeLabel, assetReadiness, latestAssetVersions } from './catalog.mjs';
+  import AssetDetailDialog from './AssetDetailDialog.svelte';
+  import AssetUploadDialog from './AssetUploadDialog.svelte';
+  import { needsAttention, readSelfCheck, selfCheckBadge } from '$lib/selfcheck/selfcheck';
+  import { parseDescription } from '$lib/assets/description';
+  import { mediaKind, typeLabel, assetReadiness, latestAssetVersions } from './catalog';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import { Ellipsis, LayoutGrid, List } from '@lucide/svelte';
   import type { Asset, AssetUsage, Character, Scene, StyleGuide } from '$lib/api-types';
@@ -32,13 +31,18 @@
   }
   let identityTraits: { name: string; value: string }[] = $state([]);
   let identityBusy = $state(false);
+  const editableTypes = ['location', 'prop', 'character_reference', 'other'];
+  const normalizeEditableType = (t: string | null | undefined) => (t === 'background' ? 'location' : t || 'other');
   let assetNameDraft = $state(''),
-    assetDescriptionDraft = $state('');
+    assetDescriptionDraft = $state(''),
+    assetTypeDraft = $state('other');
   function assetDetailsDirty() {
     return (
       !!detail &&
       (assetNameDraft !== detail.name ||
         assetDescriptionDraft !== (detail.description ?? '') ||
+        (editableTypes.includes(normalizeEditableType(detail.type)) &&
+          assetTypeDraft !== normalizeEditableType(detail.type)) ||
         JSON.stringify(identityTraits) !==
           JSON.stringify(
             Object.entries(detail.metadata_json?.locked_traits ?? {}).map(([name, value]) => ({
@@ -49,6 +53,8 @@
     );
   }
   let reviewBusy = $state(false);
+  let replaceBusy = $state(false);
+  let tweakBusy = $state(false);
   let reviewScene = $state('');
   let regenerateTarget = $state<Asset | null>(null),
     regenerating = $state('');
@@ -134,8 +140,51 @@
     }
   }
 
+  async function replaceImage(asset: Asset, file: File) {
+    if (replaceBusy || tweakBusy) return;
+    const problem = uploadProblem([file]);
+    if (problem) {
+      toast.error(problem);
+      return;
+    }
+    replaceBusy = true;
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const updated = await upload<Asset>(`/assets/${encodeURIComponent(asset.id)}/replace-file`, form);
+      assets = assets.map(a => (a.id === updated.id ? updated : a));
+      if (detail?.id === updated.id) detail = updated;
+      toast.success('Image replaced everywhere this asset is used.');
+      await refresh();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      replaceBusy = false;
+    }
+  }
+
+  async function tweakImage(asset: Asset, instruction: string): Promise<boolean> {
+    if (replaceBusy || tweakBusy || !instruction.trim()) return false;
+    tweakBusy = true;
+    try {
+      const updated = await post<Asset>(`/assets/${encodeURIComponent(asset.id)}/tweak`, {
+        instruction: instruction.trim()
+      });
+      assets = assets.map(a => (a.id === updated.id ? updated : a));
+      if (detail?.id === updated.id) detail = updated;
+      toast.success('Image tweaked in place.');
+      await refresh();
+      return true;
+    } catch (e) {
+      toast.error(errorMessage(e));
+      return false;
+    } finally {
+      tweakBusy = false;
+    }
+  }
+
   function closeDetail() {
-    if (identityBusy || reviewBusy) return;
+    if (identityBusy || reviewBusy || replaceBusy || tweakBusy) return;
     if (detail && assetDetailsDirty() && !window.confirm('Discard unsaved identity changes?')) return;
     detail = null;
   }
@@ -146,6 +195,7 @@
     detail = asset;
     assetNameDraft = asset.name;
     assetDescriptionDraft = asset.description ?? '';
+    assetTypeDraft = normalizeEditableType(asset.type);
     void loadUsage(asset.id);
     identityTraits = Object.entries(asset.metadata_json?.locked_traits ?? {}).map(([name, value]) => ({
       name,
@@ -162,16 +212,20 @@
         if (traits[row.name.trim()]) throw new Error('Trait names must be unique');
         traits[row.name.trim()] = row.value.trim();
       }
+      const includeType =
+        editableTypes.includes(normalizeEditableType(detail.type)) && editableTypes.includes(assetTypeDraft);
       const updated = await patch<Asset>(`/assets/${detail.id}`, {
         expected_updated_at: detail.updated_at,
         name: assetNameDraft,
         description: assetDescriptionDraft,
+        ...(includeType ? { type: assetTypeDraft } : {}),
         locked_traits: traits
       });
       assets = assets.map(a => (a.id === updated.id ? updated : a));
       detail = updated;
       assetNameDraft = updated.name;
       assetDescriptionDraft = updated.description ?? '';
+      assetTypeDraft = normalizeEditableType(updated.type);
       identityTraits = Object.entries(updated.metadata_json?.locked_traits ?? {}).map(([name, value]) => ({
         name,
         value: String(value)
@@ -185,11 +239,11 @@
   }
 
   import { protectDraft } from '$lib/protect-draft';
-  import { UPLOAD_LIMIT_HINT, uploadProblem } from '$lib/upload-limits';
+  import { uploadProblem } from '$lib/upload-limits';
   import { onMount, onDestroy } from 'svelte';
   import { replaceState } from '$app/navigation';
   import { page } from '$app/state';
-  import { get, post, put, patch, del, upload, mediaUrl, isImage, isVideo } from '$lib/api';
+  import { get, post, put, patch, del, upload, mediaUrl, isImage, isVideo, isAudio } from '$lib/api';
   import { runBackgroundOp } from '$lib/ops';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
@@ -200,9 +254,7 @@
   import { Label } from '$lib/components/ui/label';
   import { Textarea } from '$lib/components/ui/textarea';
   import { toast } from 'svelte-sonner';
-  import { Upload, Palette, Wand2, Pin, Trash2, X, Sparkles, Maximize2 } from '@lucide/svelte';
-
-  const isAudio = (path?: string | null) => !!path && /\.(mp3|m4a|aac|wav|ogg|flac|opus)$/i.test(path);
+  import { Upload, Wand2, Trash2, Sparkles } from '@lucide/svelte';
 
   let assets: Asset[] = $state([]);
   let characters: Character[] = $state([]);
@@ -215,8 +267,8 @@
   // and the type filter never drift from the AssetType enum. Falls back to the
   // known set if the endpoint is unavailable.
   let canonicalTypes: string[] = $state([
+    'location',
     'prop',
-    'background',
     'character_reference',
     'storyboard',
     'video',
@@ -311,15 +363,19 @@
     }
   }
 
-  async function confirmDeleteAsset() {
+  async function confirmDeleteAsset(force = false) {
     const a = deleteTarget;
     if (!a) return;
     busy = true;
     try {
-      const r = await del<{ detached_from: number }>(`/assets/${a.id}`);
+      const r = await del<{ detached_from?: number }>(`/assets/${encodeURIComponent(a.id)}${force ? '?force=1' : ''}`);
       deleteTarget = null;
       if (detail?.id === a.id) detail = null;
-      toast.success(`Asset deleted (detached from ${r.detached_from} place${r.detached_from === 1 ? '' : 's'}).`);
+      toast.success(
+        r.detached_from
+          ? `Asset deleted (detached from ${r.detached_from} place${r.detached_from === 1 ? '' : 's'}).`
+          : 'Asset deleted.'
+      );
       await Promise.all([refresh(), loadStyle()]);
     } catch (e) {
       toast.error(errorMessage(e));
@@ -390,7 +446,11 @@
       assets = nextAssets;
       characters = nextCharacters;
       libraryScenes = nextScenes;
-      oncounts?.(characters.length, assets.length);
+      oncounts?.({
+        characters: characters.length,
+        media: assets.length,
+        locations: assets.filter(a => a.type === 'location' || a.type === 'background').length
+      });
     } catch (e) {
       if (sequence === loadSequence) throw e;
     }
@@ -423,12 +483,16 @@
     busy = true;
     createError = '';
     try {
-      const form = new FormData();
-      for (const f of Array.from(files)) form.append('file', f);
-      if (assetType) form.append('asset_type', assetType);
-      if (characterId) form.append('character_id', characterId);
-      const r = await upload<Asset | Asset[]>('/assets/upload', form);
-      const n = Array.isArray(r) ? r.length : 1;
+      const fileList = Array.from(files);
+      let uploadedCount = 0;
+      for (const f of fileList) {
+        const form = new FormData();
+        form.append('file', f);
+        if (assetType) form.append('type', assetType);
+        if (characterId) form.append('character_id', characterId);
+        await upload<Asset | Asset[]>('/assets/upload', form);
+        uploadedCount++;
+      }
       files = null;
       assetType = '';
       characterId = '';
@@ -439,7 +503,7 @@
       readinessFilter = '';
       latestOnly = false;
       sortBy = 'newest';
-      toast.success(`Uploaded ${n} file${n === 1 ? '' : 's'}.`);
+      toast.success(`Uploaded ${uploadedCount} file${uploadedCount === 1 ? '' : 's'}.`);
       await refresh();
     } catch (e) {
       createError = errorMessage(e);
@@ -451,7 +515,10 @@
 
   // Map any stored type onto the canonical vocabulary for coherent filtering —
   // legacy/unknown values collapse to "other" (mirrors the backend canonicaliser).
-  const canonical = (t: string | null | undefined) => (t && canonicalTypes.includes(t) ? t : 'other');
+  const canonical = (t: string | null | undefined) => {
+    const mapped = t === 'background' ? 'location' : t;
+    return mapped && canonicalTypes.includes(mapped) ? mapped : 'other';
+  };
 
   // Distinct types actually present (canonicalised), for the filter chips.
   const presentTypes = $derived(
@@ -501,60 +568,20 @@
           : loaded
             ? `${assets.length} ${assets.length === 1 ? 'file' : 'files'}`
             : 'Loading collection…'}</p></div>
-    <Dialog.Root open={createOpen} onOpenChange={changeCreateOpen}>
-      <Dialog.Trigger>{#snippet child({props})}<Button {...props}
-        disabled={!loaded||busy}>{embedded?'Upload media':'Add assets'}</Button>{/snippet}</Dialog.Trigger>
-      <Dialog.Content
-        class="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
-        showCloseButton={false}
-        overlayClass="bg-black/55 supports-backdrop-filter:backdrop-blur-none"
-        onEscapeKeydown={e=>{e.preventDefault();changeCreateOpen(false);}}
-        onInteractOutside={e=>{e.preventDefault();changeCreateOpen(false);}}>
-<Dialog.Header><Dialog.Title>{embedded?'Upload media':'Add assets'}</Dialog.Title><Dialog.Description
-  class="sr-only">Upload files and optionally link them to a character.</Dialog.Description></Dialog.Header>
-  <form class="space-y-4" onsubmit={doUpload}>
-    {#if createError}<p role="alert" class="text-sm text-destructive">{createError}</p>{/if}
-    <div class="grid gap-4">
-      <div class="flex-1 min-w-[160px]">
-        <label class="block text-xs text-muted-foreground mb-1" for="file">Files</label>
-        <p id="upload-limit" class="mb-2 text-xs text-muted-foreground">Images, video, audio and other reference files. {UPLOAD_LIMIT_HINT}</p>
-        <input id="file" aria-describedby="upload-limit" type="file" multiple bind:files disabled={busy}
-          class="block w-full text-sm rounded-md border border-input bg-background px-2 py-1.5" />
-      </div>
-      <div class="flex-1 min-w-[160px]">
-        <label class="block text-xs text-muted-foreground mb-1" for="type">Asset type</label>
-        <select id="type" bind:value={assetType} disabled={busy}
-          class="w-full rounded-md border border-input bg-background px-2 py-1.5 text-sm">
-          <option value="">Detect automatically</option>
-          {#each canonicalTypes as t}<option value={t}>{t}</option>{/each}
-        </select>
-      </div>
-      <div class="flex-1 min-w-[160px]">
-        <label class="block text-xs text-muted-foreground mb-1" for="char">Character (optional)</label>
-        <select id="char" bind:value={characterId} disabled={busy}
-          class="w-full rounded-md border border-input bg-background px-2 py-1.5 text-sm">
-          <option value="">No character</option>
-          {#each characters as c}<option value={c.id}>{c.name}</option>{/each}
-        </select>
-      </div>
-      <div class="flex justify-end gap-2">
-        <Button type="button" variant="outline" disabled={busy} onclick={()=>changeCreateOpen(false)}>Cancel</Button>
-        <Button type="submit" disabled={busy || !files?.length} size="sm">
-          {busy?'Uploading…':embedded?'Upload files':'Add assets'}
-        </Button>
-      </div>
-    </div>
-  </form>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          class="absolute right-2 top-2"
-          aria-label="Close"
-          disabled={busy}
-          onclick={()=>changeCreateOpen(false)}><X class="size-4" /></Button>
-      </Dialog.Content>
-    </Dialog.Root>
+    <AssetUploadDialog
+      open={createOpen}
+      {embedded}
+      {loaded}
+      {busy}
+      {createError}
+      bind:files
+      bind:assetType
+      bind:characterId
+      {canonicalTypes}
+      {characters}
+      onopenChange={changeCreateOpen}
+      onsubmit={doUpload}
+    />
   </div>
 
 
@@ -761,169 +788,40 @@
 </div>
 
 <!-- Asset detail / lightbox -->
-<Dialog.Root open={detail !== null} onOpenChange={(open) => {if(!open)closeDetail()}}>
-  <Dialog.Content class="max-h-[90vh] overflow-y-auto max-w-4xl sm:max-w-4xl">
-    <Dialog.Header>
-      <Dialog.Title class="truncate">{detail?.name || detail?.id}</Dialog.Title>
-      <Dialog.Description>{canonical(detail?.type).replaceAll('_',' ')}</Dialog.Description>
-      <div
-        class="flex gap-1 pt-2"
-        role="group"
-        aria-label="Asset view"><Button
-        size="sm"
-        variant={!detailedView?'secondary':'ghost'}
-        aria-pressed={!detailedView}
-        onclick={()=>detailedView=false}>Simple</Button><Button
-        size="sm"
-        variant={detailedView?'secondary':'ghost'}
-        aria-pressed={detailedView}
-        onclick={()=>detailedView=true}>Details{assetDetailsDirty()?' · Unsaved':''}</Button></div>
-    </Dialog.Header>
-    {#if detail}{@const current = detail}
-      <div class="grid items-start gap-6 md:grid-cols-[minmax(0,1fr)_280px]">
-        <div class="flex items-center justify-center bg-muted rounded-md h-[45dvh] md:h-[60dvh] overflow-hidden">
-          {#if mediaKind(detail)==='video'}
-            <!-- svelte-ignore a11y_media_has_caption -->
-            <video controls preload="metadata" src={mediaUrl(detail.file_path)}
-              class="h-full w-full rounded-md bg-black object-contain"></video>
-          {:else if mediaKind(detail)==='audio'}
-            {#if mediaUrl(detail.file_path)}
-              <audio controls preload="metadata" src={mediaUrl(detail.file_path)} class="w-full"></audio>
-            {:else}
-              <p class="p-8 text-sm text-muted-foreground">This audio file has no playable local URL.</p>
-            {/if}
-          {:else if mediaUrl(detail.file_path) && mediaKind(detail)==='image'}
-            <img class="h-full w-full rounded-md object-contain"
-              src={mediaUrl(detail.file_path)} alt={detail.name || detail.id} />
-          {:else}
-            <div class="p-8 text-sm text-muted-foreground">This file type cannot be previewed here.</div>
-          {/if}
-        </div>
-        <div class="space-y-3 text-xs">
- {#if !detailedView}<AssetDescription description={detail.description??''}/>{/if}
- {#if detail.metadata_json?.consistency_review==='rejected'}<p class="text-sm">Excluded from generation.</p>{/if}
- {#if selfCheckKindFor(detail.type)}{#key detail.id}<SelfCheck kind={selfCheckKindFor(detail.type)} id={detail.id} record={detail.metadata_json}/>{/key}{/if}
- {#if detailedView&&detail.metadata_json?.consistency_review}<Button
-   variant="outline"
-   size="sm"
-   disabled={reviewBusy||identityBusy||assetDetailsDirty()}
-   onclick={()=>reviewReference(current.metadata_json?.consistency_review==='rejected')}>{current.metadata_json?.consistency_review==='rejected'?'Allow reuse':'Exclude from generation'}</Button>{/if}
- {#if detailedView}
- {#if ['prop','location'].includes(detail.type)}<section aria-label="Asset versions"><h3
-   class="font-semibold">Versions</h3><p
-   class="mt-2 text-xs text-muted-foreground">Generate a candidate with the same identity locks. Scenes keep their selected version until you explicitly replace it.</p><ul
-   class="mt-2 space-y-1">{#each assets.filter(a=>versionGroup(a)===versionGroup(current)) as version}<li><button
-   type="button"
-   class="min-h-11 text-left underline underline-offset-4"
-   disabled={version.id===detail.id}
-   onclick={()=>openDetail(version)}>{version.name} · {version.id===detail.id?'Viewing':version.metadata_json?.consistency_review==='rejected'?'Excluded':'Ready'}</button></li>{/each}</ul><Button
-     variant="outline"
-     size="sm"
-     disabled={!!regenerating||identityBusy||reviewBusy}
-     onclick={()=>requestRegeneration(current)}>{regenerating===detail.id?'Generating version…':'Generate new version'}</Button></section>{/if}
- {/if}
- <details><summary class="cursor-pointer py-2 font-semibold">Used in this project</summary><section
-   aria-label="Asset usage">{#if usageError[detail.id]}<p class="mt-2 text-muted-foreground">{usageError[detail.id]}</p><Button
-   variant="outline"
-   size="sm"
-   onclick={()=>loadUsage(current.id)}>Reload usage</Button>{:else if !usage[detail.id]}<p
-     class="mt-2 text-muted-foreground"
-     role="status">Checking usage…</p>{:else if usage[detail.id].uses.length}<ul
-     class="mt-2 space-y-2">{#each usage[detail.id].uses as use}<li>{#if use.kind==='scene'}<a
-   class="inline-flex min-h-11 items-center underline underline-offset-4"
-   href={`/?view=story&scene_id=${encodeURIComponent(use.id)}`}>{use.name} · Scene studio</a>{:else if use.kind==='character'}<a
-   class="inline-flex min-h-11 items-center underline underline-offset-4"
-   href={`/characters/${encodeURIComponent(use.id)}`}>{use.name} · Character</a>{:else}<span>{use.name} · {use.kind}</span>{/if}</li>{/each}</ul><p
-     class="mt-2 text-xs text-muted-foreground">This shared asset cannot be deleted while it is in use. Remove a scene binding in its studio; existing renders retain their original references.</p>{:else}<p
-     class="mt-2 text-muted-foreground">No active bindings. This asset is available for reuse.</p>{/if}</section>
- </details>
- {#if detailedView}
- <section aria-label="Asset identity locks"><h3 class="font-semibold">Asset details &amp; identity</h3><div
-   class="mt-3 space-y-3"><label class="block text-sm">Asset name<input
-   class="mt-1 w-full rounded-md border border-input bg-background px-3 py-2"
-   disabled={identityBusy||reviewBusy}
-   bind:value={assetNameDraft}/></label><AssetDescriptionEditor
-   bind:value={assetDescriptionDraft}
-   disabled={identityBusy||reviewBusy}/></div><p
-     class="text-muted-foreground">Keep specific traits across scenes, for example kind: car and color: red. Select this reference in each scene studio. Changed appearances may need a new storyboard image.</p>
- {#each identityTraits as row,i}<div class="mt-2 flex gap-2"><input
-   aria-label={`Trait ${i+1} name`}
-   class="min-w-0 w-1/3 rounded border p-2"
-   disabled={identityBusy||reviewBusy}
-   bind:value={row.name}
-   placeholder="color"/><input
-   aria-label={`Trait ${i+1} value`}
-   class="min-w-0 flex-1 rounded border p-2"
-   disabled={identityBusy||reviewBusy}
-   bind:value={row.value}
-   placeholder="red"/><button
-   aria-label={`Remove trait ${i+1}`}
-   disabled={identityBusy||reviewBusy}
-   onclick={()=>identityTraits=identityTraits.filter((_,n)=>n!==i)}>Remove</button></div>{/each}
- <Button
-   size="sm"
-   variant="outline"
-   disabled={identityBusy||identityTraits.length>=32}
-   onclick={()=>identityTraits=[...identityTraits,{name:'',value:''}]}>Add trait</Button><Button
-   size="sm"
-   disabled={identityBusy||reviewBusy||!assetDetailsDirty()}
-   onclick={saveIdentity}>{identityBusy?'Saving…':'Save asset details'}</Button></section>
-
-          {#each nodeTools('asset',detail.id,detail).filter(tool=>tool.href.startsWith('/?view=edit')) as tool}<Button
-            variant="outline" href={tool.href}>{tool.label}</Button>{/each}
-          {#if detail.character_id}
-            <div>
-              <div class="text-muted-foreground mb-0.5">Character</div>
-              <div>{characters.find((c) => c.id === current.character_id)?.name ?? current.character_id}</div>
-            </div>
-          {/if}
-          {#if detail.tags_json?.length}
-            <div>
-              <div class="text-muted-foreground mb-1">Tags</div>
-              <div class="flex flex-wrap gap-1">
-                {#each detail.tags_json as tag}<Badge variant="outline">{tag}</Badge>{/each}
-              </div>
-            </div>
-          {/if}
-          <details><summary class="cursor-pointer py-2 font-semibold">Technical information</summary><p
-            class="mb-2 break-all text-muted-foreground">{detail.id}</p>
-          <div>
-            <div class="text-muted-foreground mb-0.5">File</div>
-            <div class="break-all">{detail.file_path ?? '—'}</div>
-          </div>
-          {#if detail.created_at}
-            <div>
-              <div class="text-muted-foreground mb-0.5">Created</div>
-              <div>{detail.created_at}</div>
-            </div>
-          {/if}
-          {#if detail.metadata_json && Object.keys(detail.metadata_json).length}
-            <div>
-              <div class="text-muted-foreground mb-0.5">Metadata</div>
-              <pre class="whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-[11px]">{JSON.stringify(detail.metadata_json, null, 2)}</pre>
-            </div>
-          {/if}
-          </details>
-          <div class="flex flex-wrap gap-1 pt-1">
-            <Button variant="outline" size="sm" onclick={() => openDescribe(current)}>
-              <Sparkles class="size-3 mr-1" />Describe with AI
-            </Button>
-            {#if isImage(detail.file_path)}
-              <Button variant="outline" size="sm" disabled={!!styleBusy} onclick={() => deriveStyleFrom(current)}>
-                <Pin class="size-3 mr-1" />Derive visual style
-              </Button>
-            {/if}
-            <Button variant="ghost" size="sm" class="text-destructive hover:text-destructive"
-              onclick={() => prepareDelete(current)}>
-              <Trash2 class="size-3 mr-1" />Delete
-            </Button>
-          </div>
-          {/if}
-        </div>
-      </div>
-    {/if}
-  </Dialog.Content>
-</Dialog.Root>
+<AssetDetailDialog
+  {detail}
+  bind:detailedView
+  {assets}
+  {characters}
+  {usage}
+  {usageError}
+  bind:assetTypeDraft
+  bind:assetNameDraft
+  bind:assetDescriptionDraft
+  bind:identityTraits
+  {identityBusy}
+  {reviewBusy}
+  {regenerating}
+  {replaceBusy}
+  {tweakBusy}
+  {styleBusy}
+  {editableTypes}
+  {canonical}
+  {normalizeEditableType}
+  {assetDetailsDirty}
+  {versionGroup}
+  onclose={closeDetail}
+  onopenDetail={openDetail}
+  onreviewReference={reviewReference}
+  onrequestRegeneration={requestRegeneration}
+  onreplaceImage={replaceImage}
+  ontweakImage={tweakImage}
+  onloadUsage={loadUsage}
+  onsaveIdentity={saveIdentity}
+  onopenDescribe={openDescribe}
+  onderiveStyleFrom={deriveStyleFrom}
+  onprepareDelete={prepareDelete}
+/>
 
 <!-- Describe with AI -->
 <Dialog.Root open={describeTarget !== null} onOpenChange={(open) => !open && (describeTarget = null)}>
@@ -961,21 +859,34 @@
     <Dialog.Header>
       <Dialog.Title>Delete asset?</Dialog.Title>
       <Dialog.Description>
-        Delete "{deleteTarget?.name || deleteTarget?.id}" from the project Library? Assets used by characters, scenes, shots, renders or AI sessions must be unlinked first.
+        {#if deleteTarget && usage[deleteTarget.id] && !usage[deleteTarget.id].can_delete}
+          "{deleteTarget.name || deleteTarget.id}" is still attached in {usage[deleteTarget.id].uses.length} place{usage[deleteTarget.id].uses.length === 1 ? '' : 's'} ({usage[deleteTarget.id].uses.slice(0, 3).map(u => u.name).join(', ')}{usage[deleteTarget.id].uses.length > 3 ? ', …' : ''}). You can detach it from active scenes/characters/shots and delete it now; existing rendered videos keep their saved files.
+        {:else}
+          Delete "{deleteTarget?.name || deleteTarget?.id}" from the project Library? Existing rendered videos keep their saved files.
+        {/if}
       </Dialog.Description>
     </Dialog.Header>
     <Dialog.Footer>
       <Button variant="outline" size="sm" onclick={() => (deleteTarget = null)}>Cancel</Button>
       {#if deleteTarget&&usageError[deleteTarget.id]}<p role="alert"
-        class="text-sm">{usageError[deleteTarget.id]}</p>{:else if deleteTarget&&usage[deleteTarget.id]?.uses.length}<p
-        role="status" class="text-sm">Used in {usage[deleteTarget.id].uses.length} places. Open its details to review the bindings.</p>{/if}
-      <Button
-        variant="destructive"
-        size="sm"
-        disabled={busy||!deleteTarget||!usage[deleteTarget.id]?.can_delete||!!usageError[deleteTarget.id]}
-        onclick={confirmDeleteAsset}>
-        <Trash2 class="size-3 mr-1" />{busy ? 'Deleting…' : 'Delete'}
-      </Button>
+        class="text-sm text-destructive">{usageError[deleteTarget.id]}</p>{/if}
+      {#if deleteTarget && usage[deleteTarget.id] && !usage[deleteTarget.id].can_delete}
+        <Button
+          variant="destructive"
+          size="sm"
+          disabled={busy || !!usageError[deleteTarget.id]}
+          onclick={() => confirmDeleteAsset(true)}>
+          <Trash2 class="size-3 mr-1" />{busy ? 'Detaching & deleting…' : 'Detach & delete'}
+        </Button>
+      {:else}
+        <Button
+          variant="destructive"
+          size="sm"
+          disabled={busy||!deleteTarget||!usage[deleteTarget.id]?.can_delete||!!usageError[deleteTarget.id]}
+          onclick={() => confirmDeleteAsset(false)}>
+          <Trash2 class="size-3 mr-1" />{busy ? 'Deleting…' : 'Delete'}
+        </Button>
+      {/if}
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

@@ -359,3 +359,165 @@ func TestClipSelfCheckStoresOnTheOutput(t *testing.T) {
 		t.Fatal(args)
 	}
 }
+
+func TestParseSelfCheckCalibratesMinorFixes(t *testing.T) {
+	// Low-only fix is promoted to pass with advisory issues kept and retry cleared.
+	lowOnly := parseSelfCheck([]byte(`{"verdict":"fix","score":60,"issues":[{"code":"scene_mismatch","severity":"low","detail":"Hand is slightly higher than described."}],"suggestion":"Usable as-is.","retry":{"worth_it":true,"change":"Lower hand slightly"}}`), selfCheckScenePicture)
+	if lowOnly.Verdict != verdictPass || lowOnly.Retry.WorthIt || lowOnly.Retry.Change != "" || len(lowOnly.Issues) != 1 {
+		t.Fatalf("expected low-only fix to calibrate to pass: %+v", lowOnly)
+	}
+
+	// Medium/low non-structural issues at score >= 72 also calibrate to pass.
+	mildMed := parseSelfCheck([]byte(`{"verdict":"fix","score":76,"issues":[{"code":"character_inconsistent","severity":"medium","detail":"Missing ball mentioned in bio."},{"code":"scene_mismatch","severity":"low","detail":"Tree is slightly larger."}],"suggestion":"Small deviation.","retry":{"worth_it":true,"change":"Add ball"}}`), selfCheckScenePicture)
+	if mildMed.Verdict != verdictPass || mildMed.Retry.WorthIt || len(mildMed.Issues) != 2 {
+		t.Fatalf("expected score >= 72 non-structural fix to calibrate to pass: %+v", mildMed)
+	}
+
+	// Hard structural/safety codes stay "fix" even at score >= 72 on medium severity.
+	for _, code := range []string{"collage", "wrong_aspect", "real_person_risk"} {
+		raw := fmt.Sprintf(`{"verdict":"fix","score":76,"issues":[{"code":%q,"severity":"medium","detail":"Structural problem."}],"suggestion":"Redo.","retry":{"worth_it":true,"change":"Fix it"}}`, code)
+		if r := parseSelfCheck([]byte(raw), selfCheckScenePicture); r.Verdict != verdictFix || !r.Retry.WorthIt {
+			t.Fatalf("code %s should remain fix even at score 76: %+v", code, r)
+		}
+	}
+
+	// Medium issues with score < 72 remain "fix".
+	lowScoreMed := parseSelfCheck([]byte(`{"verdict":"fix","score":68,"issues":[{"code":"character_inconsistent","severity":"medium","detail":"Wrong outfit."}],"suggestion":"Redo.","retry":{"worth_it":true,"change":"Match sheet outfit"}}`), selfCheckClip)
+	if lowScoreMed.Verdict != verdictFix || !lowScoreMed.Retry.WorthIt {
+		t.Fatalf("score < 72 medium fix should remain fix: %+v", lowScoreMed)
+	}
+
+	// High-severity issues remain "fix" regardless of score.
+	highSev := parseSelfCheck([]byte(`{"verdict":"fix","score":78,"issues":[{"code":"missing_character","severity":"high","detail":"Lead is gone."}],"suggestion":"Redo.","retry":{"worth_it":true,"change":"Include lead"}}`), selfCheckClip)
+	if highSev.Verdict != verdictFix || !highSev.Retry.WorthIt {
+		t.Fatalf("high-severity fix should remain fix: %+v", highSev)
+	}
+
+	// Explicit "fail" verdict never downgrades to "pass".
+	explicitFail := parseSelfCheck([]byte(`{"verdict":"fail","score":80,"issues":[{"code":"artifact","severity":"low","detail":"Corrupt output."}],"suggestion":"Redo.","retry":{"worth_it":false,"change":""}}`), selfCheckClip)
+	if explicitFail.Verdict != verdictFail {
+		t.Fatalf("fail verdict must remain fail: %+v", explicitFail)
+	}
+}
+
+func TestUploadedAssetSkippedByAutopilotAndPromptedAsSinglePhoto(t *testing.T) {
+	if !isUploadedAsset(json.RawMessage(`{"uploaded":true}`)) || !isUploadedAsset(json.RawMessage(`{}`)) || !isUploadedAsset(json.RawMessage(`{"self_check":{"kind":"character_sheet"}}`)) {
+		t.Fatal("expected uploaded and empty/note-only metadata to be classified as uploaded")
+	}
+	if isUploadedAsset(json.RawMessage(`{"consistency_review":"ready"}`)) || isUploadedAsset(json.RawMessage(`{"provider":"fal"}`)) {
+		t.Fatal("expected generated assets with consistency_review or provider not to be classified as uploaded")
+	}
+
+	s, project := selfCheckServer(t)
+	genChar, genAsset := sheetFixture(t, s, project)
+
+	makeUploadChar := func(name string, meta string) (*models.Character, *models.Asset) {
+		c := &models.Character{ProjectID: &project, Name: name, Appearance: "Casual clothes", Description: "Friend", Personality: "Warm", VisualRulesJSON: json.RawMessage(`{}`), VoiceRulesJSON: json.RawMessage(`{}`), ReferenceAssetIDsJSON: json.RawMessage(`[]`)}
+		if err := s.database.CreateCharacter(c); err != nil {
+			t.Fatal(err)
+		}
+		a := &models.Asset{ProjectID: &project, CharacterID: &c.ID, Type: "character_reference", Name: name + ".jpg", FilePath: writePicture(t, s, "up-"+c.ID, 64, 64, 100), TagsJSON: json.RawMessage(`[]`), MetadataJSON: json.RawMessage(meta)}
+		if err := s.database.CreateAsset(a); err != nil {
+			t.Fatal(err)
+		}
+		c.ReferenceAssetIDsJSON, _ = json.Marshal([]string{a.ID})
+		_ = s.database.UpdateCharacter(c)
+		return c, a
+	}
+	upChar, upAsset := makeUploadChar("UploadedNew", `{"uploaded":true}`)
+	legacyChar, _ := makeUploadChar("UploadedLegacy", `{}`)
+
+	cast, _ := json.Marshal([]string{genChar.ID, upChar.ID, legacyChar.ID})
+	scene := &models.Scene{ProjectID: &project, Title: "Park", Summary: "Walk in the park", Duration: 4, AspectRatio: "9:16", CharacterIDsJSON: cast, SceneJSON: json.RawMessage(`{}`)}
+	if err := s.database.CreateScene(scene); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &autopilotRunner{s: s, op: &models.Op{ID: "op"}, project: project, scenes: []models.Scene{*scene}}
+	targets := runner.autopilotPictureTargets(context.Background())
+	if len(targets) != 1 || targets[0].ID != genAsset.ID {
+		t.Fatalf("expected only generated sheet %s in autopilot targets, got %+v", genAsset.ID, targets)
+	}
+
+	// Manual self-check target for an uploaded photo uses the single-photo rubric (no 2-view requirement)
+	// while still containing the "character reference sheet" phrase.
+	upTarget, err := s.characterSheetTarget(project, upAsset.ID)
+	if err != nil || !upTarget.Uploaded {
+		t.Fatalf("expected uploaded character target, got target=%+v err=%v", upTarget, err)
+	}
+	prompt := selfCheckPrompt(upTarget, 1)
+	if !strings.Contains(prompt, "character reference sheet") || !strings.Contains(prompt, "do NOT require two separate panels/views") {
+		t.Fatalf("unexpected uploaded photo self-check prompt: %s", prompt)
+	}
+}
+
+func TestStoryboardShotNotesOnlyIncludesOpeningShot(t *testing.T) {
+	s, project := selfCheckServer(t)
+	scene := &models.Scene{ProjectID: &project, Title: "Run", Summary: "Kids run after kitten", Duration: 8, AspectRatio: "9:16", SceneJSON: json.RawMessage(`{}`)}
+	if err := s.database.CreateScene(scene); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.database.CreateShot(&models.Shot{SceneID: scene.ID, ShotOrder: 1, Duration: 4, Prompt: "Tiantian looks right toward the grass"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.database.CreateShot(&models.Shot{SceneID: scene.ID, ShotOrder: 2, Duration: 4, Prompt: "A giant oak tree appears ahead"}); err != nil {
+		t.Fatal(err)
+	}
+
+	sbNotes, err := s.storyboardShotNotes(scene.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sbNotes, "Tiantian looks right") || strings.Contains(sbNotes, "A giant oak tree appears ahead") || !strings.Contains(sbNotes, "Opening shot to depict as ONE single full-frame image") {
+		t.Fatalf("unexpected storyboardShotNotes: %s", sbNotes)
+	}
+
+	clipNotes, err := s.clipShotNotes(scene.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(clipNotes, "Tiantian looks right") || !strings.Contains(clipNotes, "A giant oak tree appears ahead") || strings.Contains(clipNotes, "ONE single full-frame image") {
+		t.Fatalf("unexpected clipShotNotes: %s", clipNotes)
+	}
+}
+
+func TestSelfCheckModeStrictAndOff(t *testing.T) {
+	s, project := selfCheckServer(t)
+	c, _ := sheetFixture(t, s, project)
+	scene, _ := clipFixture(t, s, project, c)
+	defer fakeFrames(t, s)()
+
+	// Invalid mode rejected with 400.
+	if w := call(t, s, "PUT", "/settings/app", `{"self_check_mode":"extreme"}`); w.Code != 400 {
+		t.Fatalf("expected 400 for invalid self_check_mode, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Strict preserves medium-severity fix even at score 76; balanced promotes it to pass.
+	if w := call(t, s, "PUT", "/settings/app", `{"self_check_mode":"strict"}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"strict"`) {
+		t.Fatalf("setting strict failed: %d %s", w.Code, w.Body.String())
+	}
+	sample := []byte(`{"verdict":"fix","score":76,"issues":[{"code":"character_inconsistent","severity":"medium","detail":"Minor coat variance."}],"suggestion":"Redo.","retry":{"worth_it":true,"change":"Match sheet"}}`)
+	if got := parseSelfCheckWithMode(sample, selfCheckScenePicture, "strict"); got.Verdict != verdictFix || !got.Retry.WorthIt {
+		t.Fatalf("strict mode should keep verdictFix: %+v", got)
+	}
+	if got := parseSelfCheckWithMode(sample, selfCheckScenePicture, "balanced"); got.Verdict != verdictPass || got.Retry.WorthIt {
+		t.Fatalf("balanced mode should calibrate score-76 medium fix to pass: %+v", got)
+	}
+
+	// Off skips automatic picture and clip visual self-checks in Full auto.
+	if w := call(t, s, "PUT", "/settings/app", `{"self_check_mode":"off"}`); w.Code != 200 || s.selfCheckMode() != "off" {
+		t.Fatalf("setting off failed: %d %s", w.Code, w.Body.String())
+	}
+	calls, _ := selfCheckCLI(t, s, map[string][]string{"character_sheet": {passAnswer}, "clip": {passAnswer}})
+	runner := &autopilotRunner{s: s, op: &models.Op{ID: "op"}, project: project, body: autopilotRequest{SceneIDs: []string{scene.ID}, VideosOnly: true, FullAuto: true}, scenes: []models.Scene{*scene}}
+	ctx := checkContext(t, s, project)
+	if _, err := runner.checkPictures(ctx); err != nil {
+		t.Fatalf("checkPictures under off failed: %v", err)
+	}
+	if flagged := runner.checkClips(ctx); len(flagged) != 0 {
+		t.Fatalf("checkClips under off returned flags: %+v", flagged)
+	}
+	if calls("character_sheet") != 0 || calls("clip") != 0 {
+		t.Fatalf("expected 0 reviewer calls under self_check_mode=off, got sheet=%d clip=%d", calls("character_sheet"), calls("clip"))
+	}
+}

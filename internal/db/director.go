@@ -1,12 +1,16 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/google/uuid"
 	"time"
 	"videoflow-go/internal/models"
 )
+
+var ErrDirectorSessionRunning = errors.New("cannot delete a conversation while the assistant is working")
 
 type DirectorSession struct {
 	ID        string `json:"id"`
@@ -32,26 +36,10 @@ type DirectorTurn struct {
 	CreatedAt   string          `json:"created_at"`
 }
 
-func (d *DB) ensureDirectorWorkflow() error {
-	_, err := d.conn.Exec(`CREATE TABLE IF NOT EXISTS director_sessions(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,engine TEXT NOT NULL,native_id TEXT NOT NULL DEFAULT '',title TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'ready',selected INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL);
- CREATE UNIQUE INDEX IF NOT EXISTS director_selected ON director_sessions(project_id) WHERE selected=1;
- CREATE TABLE IF NOT EXISTS director_turns(id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES director_sessions(id) ON DELETE CASCADE,request_id TEXT NOT NULL,kind TEXT NOT NULL,status TEXT NOT NULL,request_json TEXT NOT NULL,result_json TEXT NOT NULL DEFAULT 'null',error TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,UNIQUE(session_id,request_id));
- CREATE TABLE IF NOT EXISTS director_contexts(session_id TEXT PRIMARY KEY REFERENCES director_sessions(id) ON DELETE CASCADE,selection TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS director_proposals(id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES director_sessions(id) ON DELETE CASCADE,project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,revision TEXT NOT NULL,selection TEXT NOT NULL);
- UPDATE director_sessions SET status='ready' WHERE status IN ('running','review_required');
+func (d *DB) recoverDirectorWorkflow() error {
+	_, err := d.conn.Exec(`UPDATE director_sessions SET status='ready' WHERE status IN ('running','review_required');
  UPDATE director_turns SET status='interrupted',error='The app restarted during this request. The AI session cannot change the project by itself, so nothing was changed. Ask again.' WHERE status='running';`)
-	if err != nil {
-		return err
-	}
-	for _, column := range []string{"model", "effort"} {
-		var n int
-		if d.conn.QueryRow(`SELECT count(*) FROM pragma_table_info('director_sessions') WHERE name=?`, column).Scan(&n) == nil && n == 0 {
-			if _, err = d.conn.Exec(`ALTER TABLE director_sessions ADD COLUMN ` + column + ` TEXT NOT NULL DEFAULT ''`); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return err
 }
 
 // SetDirectorSessionModel saves which model and reasoning level a conversation uses.
@@ -66,8 +54,8 @@ func (d *DB) SetDirectorSessionModel(id, project, model, effort string) error {
 	return nil
 }
 func (d *DB) CreateDirectorSession(project, engine, title string) (*DirectorSession, error) {
-	if engine != "codex" && engine != "claude" {
-		return nil, fmt.Errorf("select codex or claude")
+	if engine != "codex" && engine != "claude" && engine != "agy" {
+		return nil, fmt.Errorf("select codex, claude or agy")
 	}
 	if title == "" {
 		title = "New production session"
@@ -95,11 +83,11 @@ func (d *DB) CreateDirectorSession(project, engine, title string) (*DirectorSess
 }
 func (d *DB) GetDirectorSession(id, project string) (*DirectorSession, error) {
 	s := &DirectorSession{}
-	err := d.conn.QueryRow(`SELECT id,project_id,engine,native_id,title,status,selected,created_at,model,effort FROM director_sessions WHERE id=? AND project_id=?`, id, project).Scan(&s.ID, &s.ProjectID, &s.Engine, &s.NativeID, &s.Title, &s.Status, &s.Selected, &s.CreatedAt, &s.Model, &s.Effort)
+	err := d.reader().QueryRow(`SELECT id,project_id,engine,native_id,title,status,selected,created_at,model,effort FROM director_sessions WHERE id=? AND project_id=?`, id, project).Scan(&s.ID, &s.ProjectID, &s.Engine, &s.NativeID, &s.Title, &s.Status, &s.Selected, &s.CreatedAt, &s.Model, &s.Effort)
 	return s, err
 }
 func (d *DB) ListDirectorSessions(project string) ([]DirectorSession, error) {
-	rows, err := d.conn.Query(`SELECT id,project_id,engine,native_id,title,status,selected,created_at,model,effort FROM director_sessions WHERE project_id=? ORDER BY created_at DESC`, project)
+	rows, err := d.reader().Query(`SELECT id,project_id,engine,native_id,title,status,selected,created_at,model,effort FROM director_sessions WHERE project_id=? ORDER BY created_at DESC`, project)
 	if err != nil {
 		return nil, err
 	}
@@ -132,6 +120,53 @@ func (d *DB) SelectDirectorSession(id, project string) error {
 	}
 	if _, err = tx.Exec(`UPDATE director_sessions SET selected=1 WHERE id=? AND project_id=?`, id, project); err != nil {
 		return err
+	}
+	return tx.Commit()
+}
+
+func (d *DB) RenameDirectorSession(project, id, title string) (*DirectorSession, error) {
+	if title == "" {
+		return nil, fmt.Errorf("conversation title is required")
+	}
+	if len(title) > 120 {
+		return nil, fmt.Errorf("session title exceeds 120 characters")
+	}
+	res, err := d.conn.Exec(`UPDATE director_sessions SET title=? WHERE id=? AND project_id=?`, title, id, project)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil, sql.ErrNoRows
+	}
+	return d.GetDirectorSession(id, project)
+}
+
+func (d *DB) DeleteDirectorSession(project, id string) error {
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var status string
+	var selected int
+	if err = tx.QueryRow(`SELECT status, selected FROM director_sessions WHERE id=? AND project_id=?`, id, project).Scan(&status, &selected); err != nil {
+		return err
+	}
+	if status == "running" {
+		return ErrDirectorSessionRunning
+	}
+	if _, err = tx.Exec(`DELETE FROM director_sessions WHERE id=? AND project_id=?`, id, project); err != nil {
+		return err
+	}
+	if selected == 1 {
+		var nextID string
+		if err = tx.QueryRow(`SELECT id FROM director_sessions WHERE project_id=? ORDER BY created_at DESC LIMIT 1`, project).Scan(&nextID); err == nil && nextID != "" {
+			if _, err = tx.Exec(`UPDATE director_sessions SET selected=1 WHERE id=? AND project_id=?`, nextID, project); err != nil {
+				return err
+			}
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -206,7 +241,7 @@ func (d *DB) ListDirectorTurns(session, project string) ([]DirectorTurn, error) 
 	if _, err := d.GetDirectorSession(session, project); err != nil {
 		return nil, err
 	}
-	rows, err := d.conn.Query(`SELECT id,session_id,kind,status,request_json,result_json,error,created_at FROM director_turns WHERE session_id=? ORDER BY created_at ASC LIMIT 200`, session)
+	rows, err := d.reader().Query(`SELECT id,session_id,kind,status,request_json,result_json,error,created_at FROM director_turns WHERE session_id=? ORDER BY created_at ASC LIMIT 200`, session)
 	if err != nil {
 		return nil, err
 	}

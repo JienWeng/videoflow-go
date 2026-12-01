@@ -11,8 +11,9 @@
   let {
     characterId,
     disabled = false,
-    onchanged
-  }: { characterId: string; disabled?: boolean; onchanged: () => void } = $props();
+    onchanged,
+    onsavefirst
+  }: { characterId: string; disabled?: boolean; onchanged: () => void; onsavefirst?: () => Promise<boolean> } = $props();
   let character = $state<Character | null>(null),
     assets: Asset[] = $state([]),
     loading = $state(true),
@@ -59,8 +60,8 @@
     notice = '';
     void refresh(id);
   });
-  async function regenerate() {
-    if (disabled || loading || generatingFor) return;
+  async function regenerate(bypassDisabled = false) {
+    if ((!bypassDisabled && disabled) || loading || generatingFor) return;
     const id = characterId;
     generatingFor = id;
     notice = '';
@@ -118,16 +119,32 @@
   tabindex="-1"
   aria-label="Character reference images"
   class="space-y-3 border-t border-border pt-4 focus-visible:outline-2 focus-visible:outline-ring">
-  <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-semibold">Reference images</h3><Button
-    variant="outline"
-    size="sm"
-    disabled={disabled||loading||!!generatingFor}
-    onclick={regenerate}><RefreshCw
-      class="size-3.5 {generatingFor===characterId?'motion-safe:animate-spin':''}"/>{generatingFor === characterId
-          ? 'Generating…'
-          : active.length
-            ? 'Regenerate reference image'
-            : 'Generate reference image'}</Button></div>
+  <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-semibold">Reference images</h3>
+    <div class="flex flex-wrap items-center gap-2">
+      {#if disabled && onsavefirst}
+        <Button
+          variant="default"
+          size="sm"
+          disabled={loading || !!generatingFor}
+          onclick={async () => {
+            if (await onsavefirst()) await regenerate(true);
+          }}
+        >
+          Save &amp; generate
+        </Button>
+      {/if}
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={disabled||loading||!!generatingFor}
+        onclick={() => regenerate()}><RefreshCw
+          class="size-3.5 {generatingFor===characterId?'motion-safe:animate-spin':''}"/>{generatingFor === characterId
+              ? 'Generating…'
+              : active.length
+                ? 'Regenerate reference image'
+                : 'Generate reference image'}</Button>
+    </div>
+  </div>
   <p class="text-xs leading-relaxed text-muted-foreground">Uses saved character details and existing references. Saves a new version; image provider charges may apply.</p>
   {#if disabled}<p class="text-xs text-muted-foreground">Save or discard character changes before generating.</p>{/if}
   {#if loading}<p role="status"

@@ -105,85 +105,107 @@ func (s *Server) freezeDirectorVideo(ctx context.Context, job *models.RenderJob)
 		job.RequestJSON = voiceJSON(payload)
 		return s.applyDirectorVoicePolicy(bound, job)
 	}
-	unreviewed := false
-	hasSceneBoards := false
-	sceneRevision := ""
-	if sceneID != "" {
-		sceneRevision, err = s.currentSceneInputRevision(sceneID)
-		if err != nil {
-			return err
-		}
-	}
-	if sceneID != "" {
-		scene, _ := s.database.GetScene(sceneID)
-		ids := models.IDList(scene.AssetIDsJSON)
-		for i := len(ids) - 1; i >= 0; i-- {
-			id := ids[i]
-			asset, e := s.database.GetAsset(id)
-			if e != nil || asset.Type != "storyboard" {
-				continue
-			}
-			hasSceneBoards = true
-			var inputs struct {
-				Revision string `json:"scene_input_revision"`
-			}
-			_ = json.Unmarshal(asset.MetadataJSON, &inputs) // unreadable metadata has no input revision
-			if inputs.Revision != "" && inputs.Revision != sceneRevision {
-				continue
-			}
-			if !models.ReferenceApproved(asset.MetadataJSON) {
-				unreviewed = true
-				continue
-			}
-			var metadata struct {
-				Revision string `json:"director_context_revision"`
-			}
-			_ = json.Unmarshal(asset.MetadataJSON, &metadata) // unreadable metadata has no context revision
-			if metadata.Revision == snapshot.Revision || (metadata.Revision == "" && len(visual) == 0) {
-				keyframe = asset
-				break
-			}
-		}
-		if keyframe == nil && unreviewed {
-			return fmt.Errorf("matching keyframes are excluded; generate a replacement before Render")
-		}
-	}
-	if sceneID != "" && hasSceneBoards && keyframe == nil {
-		return fmt.Errorf("scene inputs or references changed; regenerate a matching storyboard before rendering")
-	}
-	if sceneID == "" && keyframe == nil && len(visual) == 1 {
-		keyframe = &visual[0]
-	}
-	if len(visual) > 0 && keyframe == nil {
-		return fmt.Errorf("selected identities require a combined keyframe; generate it before video rendering")
-	}
-	if keyframe != nil {
+	if chainID, _ := payload["chain_from_output"].(string); chainID != "" {
 		if payload["frame_images"] != nil || payload["input_references"] != nil {
-			return fmt.Errorf("manual frame overrides conflict with selected identity references; review the selection first")
+			return fmt.Errorf("manual frame overrides conflict with chained continuation frame; review the selection first")
 		}
-		client, _, err := s.routes().Media(job.Provider, job.Model, job.ProviderEndpoint)
+		out, err := s.database.GetRenderOutput(chainID)
 		if err != nil {
+			return fmt.Errorf("previous scene output for smooth continuation is unavailable: %w", err)
+		}
+		if srcJob, e := s.database.GetRenderJob(out.RenderJobID); e != nil || srcJob.ProjectID == nil || job.ProjectID == nil || *srcJob.ProjectID != *job.ProjectID {
+			return fmt.Errorf("previous scene output does not belong to this project")
+		}
+		if err := s.ensureFirstFrameSupported(ctx, job); err != nil {
 			return err
 		}
-		model, err := client.Model(ctx, job.Model, "video")
+		dataURL, err := s.clipTailFrame(ctx, out.VideoPath, 0)
 		if err != nil {
+			return fmt.Errorf("could not extract last frame for smooth scene joint: %w", err)
+		}
+		payload["frame_images"] = []map[string]any{{"type": "image_url", "image_url": map[string]string{"url": dataURL}, "frame_type": "first_frame"}}
+		payload["chained_from_output"] = out.ID
+		payload["director_context"] = snapshot
+		if sceneID != "" {
+			if sceneRevision, err := s.currentSceneInputRevision(sceneID); err == nil {
+				payload["scene_input_revision"] = sceneRevision
+			}
+		}
+		job.RequestJSON = voiceJSON(payload)
+	} else {
+		unreviewed := false
+		hasSceneBoards := false
+		sceneRevision := ""
+		if sceneID != "" {
+			sceneRevision, err = s.currentSceneInputRevision(sceneID)
+			if err != nil {
+				return err
+			}
+		}
+		if sceneID != "" {
+			scene, _ := s.database.GetScene(sceneID)
+			ids := models.IDList(scene.AssetIDsJSON)
+			for i := len(ids) - 1; i >= 0; i-- {
+				id := ids[i]
+				asset, e := s.database.GetAsset(id)
+				if e != nil || asset.Type != "storyboard" {
+					continue
+				}
+				hasSceneBoards = true
+				var inputs struct {
+					Revision string `json:"scene_input_revision"`
+				}
+				_ = json.Unmarshal(asset.MetadataJSON, &inputs) // unreadable metadata has no input revision
+				if inputs.Revision != "" && inputs.Revision != sceneRevision {
+					continue
+				}
+				if !models.ReferenceApproved(asset.MetadataJSON) {
+					unreviewed = true
+					continue
+				}
+				var metadata struct {
+					Revision string `json:"director_context_revision"`
+				}
+				_ = json.Unmarshal(asset.MetadataJSON, &metadata) // unreadable metadata has no context revision
+				if metadata.Revision == snapshot.Revision || (metadata.Revision == "" && len(visual) == 0) {
+					keyframe = asset
+					break
+				}
+			}
+			if keyframe == nil && unreviewed {
+				return fmt.Errorf("matching keyframes are excluded; generate a replacement before Render")
+			}
+		}
+		if sceneID != "" && hasSceneBoards && keyframe == nil {
+			return fmt.Errorf("scene inputs or references changed; regenerate a matching storyboard before rendering")
+		}
+		if sceneID == "" && keyframe == nil && len(visual) == 1 {
+			keyframe = &visual[0]
+		}
+		if len(visual) > 0 && keyframe == nil {
+			return fmt.Errorf("selected identities require a combined keyframe; generate it before video rendering")
+		}
+		if keyframe != nil {
+			if payload["frame_images"] != nil || payload["input_references"] != nil {
+				return fmt.Errorf("manual frame overrides conflict with selected identity references; review the selection first")
+			}
+			if err := s.ensureFirstFrameSupported(ctx, job); err != nil {
+				return err
+			}
+			image, err := s.imageURL(keyframe)
+			if err != nil {
+				return err
+			}
+			payload["frame_images"] = []map[string]any{{"type": "image_url", "image_url": map[string]string{"url": image}, "frame_type": "first_frame"}}
+			payload["director_keyframe"] = keyframe.ID
+			if sceneRevision != "" {
+				payload["scene_input_revision"] = sceneRevision
+			}
+		}
+	}
+	if endID, _ := payload["end_frame_asset_id"].(string); endID != "" {
+		if err := s.attachDirectorEndFrame(ctx, job, payload, endID); err != nil {
 			return err
-		}
-		supports := false
-		for _, frame := range model.FrameImages {
-			supports = supports || frame == "first_frame"
-		}
-		if !supports {
-			return fmt.Errorf("selected video model cannot accept the reviewed identity keyframe")
-		}
-		image, err := s.imageURL(keyframe)
-		if err != nil {
-			return err
-		}
-		payload["frame_images"] = []map[string]any{{"type": "image_url", "image_url": map[string]string{"url": image}, "frame_type": "first_frame"}}
-		payload["director_keyframe"] = keyframe.ID
-		if sceneRevision != "" {
-			payload["scene_input_revision"] = sceneRevision
 		}
 	}
 	if stringPrompt(payload["prompt"]) == "" {
@@ -236,6 +258,59 @@ func (s *Server) freezeReferencePictures(ctx context.Context, job *models.Render
 	return nil
 }
 
+func (s *Server) ensureFrameTypeSupported(ctx context.Context, job *models.RenderJob, frameType, errMessage string) error {
+	client, _, err := s.routes().Media(job.Provider, job.Model, job.ProviderEndpoint)
+	if err != nil {
+		return err
+	}
+	model, err := client.Model(ctx, job.Model, "video")
+	if err != nil {
+		return err
+	}
+	for _, frame := range model.FrameImages {
+		if frame == frameType {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s", errMessage)
+}
+
+func (s *Server) ensureFirstFrameSupported(ctx context.Context, job *models.RenderJob) error {
+	return s.ensureFrameTypeSupported(ctx, job, "first_frame", "selected video model cannot accept the reviewed identity keyframe")
+}
+
+func (s *Server) ensureLastFrameSupported(ctx context.Context, job *models.RenderJob) error {
+	return s.ensureFrameTypeSupported(ctx, job, "last_frame", "selected video model does not support ending-frame transitions")
+}
+
+func (s *Server) attachDirectorEndFrame(ctx context.Context, job *models.RenderJob, payload map[string]any, endID string) error {
+	frames, _ := payload["frame_images"].([]map[string]any)
+	if len(frames) == 0 {
+		return fmt.Errorf("an ending frame requires an opening scene image or chained previous scene")
+	}
+	if err := s.ensureLastFrameSupported(ctx, job); err != nil {
+		return err
+	}
+	asset, err := s.database.GetAsset(endID)
+	if err != nil || asset.ProjectID == nil || job.ProjectID == nil || *asset.ProjectID != *job.ProjectID || !imageAsset(asset.FilePath) {
+		return fmt.Errorf("selected ending image is unavailable")
+	}
+	if !models.ReferenceApproved(asset.MetadataJSON) {
+		return fmt.Errorf("excluded ending image cannot be used for rendering")
+	}
+	endURL, err := s.imageURL(asset)
+	if err != nil {
+		return fmt.Errorf("selected ending image file is unavailable")
+	}
+	frames = append(frames, map[string]any{"type": "image_url", "image_url": map[string]string{"url": endURL}, "frame_type": "last_frame"})
+	payload["frame_images"] = frames
+	payload["director_end_frame"] = asset.ID
+	if label, _ := payload["end_frame_label"].(string); strings.TrimSpace(label) == "" {
+		payload["end_frame_label"] = asset.Name
+	}
+	return nil
+}
+
 func (s *Server) prepareDirectorVideoJob(ctx context.Context, job *models.RenderJob) error {
 	if err := s.prepareVideoJob(job); err != nil {
 		return err
@@ -283,6 +358,7 @@ func (s *Server) validateFrozenVideo(ctx context.Context, job *models.RenderJob)
 		SceneInput string           `json:"scene_input_revision"`
 		Context    *directorContext `json:"director_context"`
 		Keyframe   string           `json:"director_keyframe"`
+		EndFrame   string           `json:"director_end_frame"`
 	}
 	if json.Unmarshal(job.RequestJSON, &payload) != nil {
 		return fmt.Errorf("invalid frozen render request")
@@ -322,6 +398,12 @@ func (s *Server) validateFrozenVideo(ctx context.Context, job *models.RenderJob)
 		asset, err := s.database.GetAsset(payload.Keyframe)
 		if err != nil || asset.ProjectID == nil || *asset.ProjectID != *job.ProjectID || !models.ReferenceApproved(asset.MetadataJSON) {
 			return fmt.Errorf("render keyframe is unavailable or no longer approved")
+		}
+	}
+	if payload.EndFrame != "" {
+		asset, err := s.database.GetAsset(payload.EndFrame)
+		if err != nil || asset.ProjectID == nil || *asset.ProjectID != *job.ProjectID || !models.ReferenceApproved(asset.MetadataJSON) {
+			return fmt.Errorf("ending frame image is unavailable or no longer approved")
 		}
 	}
 	return nil

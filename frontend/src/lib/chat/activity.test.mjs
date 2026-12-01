@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeActivity, ACTIVITY_LIMITS } from './activity.mjs';
+import { normalizeActivity, ACTIVITY_LIMITS } from './activity.ts';
 
 test('rejects malformed events and never labels unknown states successful', () => {
   assert.deepEqual(normalizeActivity({kind: 'tool', title: 'x'}), []);

@@ -49,7 +49,7 @@ func (s *Server) chatReviewAvailability(ctx context.Context) (string, string) {
 		return "", err.Error()
 	}
 	if session.Status == models.StatusRunning {
-		return session.Engine, "The selected local session is busy. Wait for its active turn or cancel it in Local sessions."
+		return session.Engine, "The selected local session is busy. Wait for its active turn or cancel it in Studio chat."
 	}
 	if _, err = s.directorRunner.Available(session.Engine); err != nil {
 		return session.Engine, err.Error()
@@ -110,10 +110,7 @@ func (s *Server) handleChatReview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 409)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Minute)
-	s.directorCancels.Store(session.ID, cancel)
-	var cleanupOnce sync.Once
-	cleanup := func() { cleanupOnce.Do(func() { cancel(); s.directorCancels.Delete(session.ID) }) }
+	ctx, cleanup := s.withDirectorTurnTimeout(r.Context(), session.ID, 8*time.Minute)
 	defer cleanup()
 	result := specialistReview{Subagents: make([]specialistResult, len(specialistRoles))}
 	contextJSON, _ := json.Marshal(map[string]any{"project": snapshot, "selected_item": selected, "saved_story": story})
@@ -215,7 +212,7 @@ func (s *Server) handleChatReview(w http.ResponseWriter, r *http.Request) {
 	cleanup()
 	raw, _ := json.Marshal(result)
 	if err = s.database.FinishDirectorTurn(turn.ID, status, raw, message); err != nil {
-		http.Error(w, "Could not record specialist review; review Local sessions before continuing", 503)
+		http.Error(w, "Could not record specialist review; check Studio chat session history before continuing", 503)
 		return
 	}
 	s.broker.Publish(map[string]any{"type": "director_turn_done", "session_id": session.ID, "turn_id": turn.ID, "status": status})

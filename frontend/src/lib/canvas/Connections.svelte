@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Button } from '$lib/components/ui/button';
-  import { connectionRoute, editableConnection, relationshipLabels } from './connections.mjs';
+  import { connectionRoute, editableConnection, relationshipLabels } from './connections';
   import { KIND_LABELS } from './transform';
   import type { Node, Edge } from '@xyflow/svelte';
   let {

@@ -58,9 +58,9 @@
     }
   }
   onMount(load);
-  async function save(e: Event) {
-    e.preventDefault();
-    if (busy || !form.name.trim()) return;
+  async function save(e?: Event): Promise<boolean> {
+    e?.preventDefault();
+    if (busy || !form.name.trim()) return false;
     busy = 'save';
     error = '';
     try {
@@ -81,14 +81,16 @@
         })
       );
       toast.success('Character saved.');
+      return true;
     } catch (e) {
       error = errorMessage(e);
+      return false;
     } finally {
       busy = '';
     }
   }
-  async function generateBible() {
-    if (busy || dirty) return;
+  async function generateBible(bypassDirty = false) {
+    if (busy || (!bypassDirty && dirty)) return;
     const notes = bibleNotes.trim() || character?.description || '';
     busy = 'bible';
     error = '';
@@ -134,7 +136,7 @@
 </script>
 
 <svelte:head><title>{character?.name??'Character'} · VideoFlow</title></svelte:head>
-<main class="mx-auto w-full max-w-7xl px-4 py-6 sm:px-8 sm:py-8">
+<div class="mx-auto w-full max-w-7xl px-4 py-6 sm:px-8 sm:py-8">
   <a
     href={returnScene ? `/?view=story&scene_id=${encodeURIComponent(returnScene)}&focus=look` : "/library?tab=characters"}
     class="mb-6 inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"><ArrowLeft
@@ -159,13 +161,24 @@
           class="cursor-pointer text-sm">Develop character with AI</summary><label class="mt-3 grid gap-2 text-sm">Direction for the character<Textarea
           rows={3}
           bind:value={bibleNotes}
-          placeholder="Keep the same appearance; make their personality more curious…"/></label><Button
-          class="mt-3"
-          variant="outline"
-          size="sm"
-          disabled={!!busy||dirty}
-          onclick={generateBible}>{busy==='bible'?'Developing…':'Generate character details'}</Button><p
-            class="mt-2 text-xs text-muted-foreground">Uses the selected AI session. Save your current edits first.</p></details>
+          placeholder="Keep the same appearance; make their personality more curious…"/></label>
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            {#if dirty}
+              <Button
+                size="sm"
+                disabled={!!busy || !form.name.trim()}
+                onclick={async () => {
+                  if (await save()) await generateBible(true);
+                }}
+              >{busy === 'save' ? 'Saving…' : busy === 'bible' ? 'Developing…' : 'Save & develop'}</Button>
+            {/if}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!!busy||dirty}
+              onclick={() => generateBible()}>{busy==='bible'?'Developing…':'Generate character details'}</Button>
+          </div>
+          <p class="mt-2 text-xs text-muted-foreground">Uses the selected AI session.{dirty ? ' Save your edits or use Save & develop above.' : ''}</p></details>
         <form onsubmit={save} class="space-y-5">
           <fieldset disabled={!!busy} class="space-y-5">
             <div class="space-y-2"><Label for="character-name">Name</Label><Input id="character-name" required bind:value={form.name}/></div>
@@ -206,7 +219,7 @@
         </form>
       </section>
       <div class="min-w-0 space-y-8">
-        {#key referencesVersion}<CharacterReferences {characterId} disabled={dirty||!!busy} onchanged={()=>{}}/>{/key}
+        {#key referencesVersion}<CharacterReferences {characterId} disabled={dirty||!!busy} onsavefirst={() => save()} onchanged={()=>{}}/>{/key}
         <section
           id="reference-photos"
           aria-labelledby="reference-upload-heading"
@@ -214,7 +227,7 @@
           id="reference-upload-heading"
           class="text-lg font-semibold">Add reference photos</h2><p
             class="text-sm leading-relaxed text-muted-foreground">Upload existing photos or character sheets to guide future images.</p><label
-            class="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-input px-4 text-sm hover:bg-accent focus-within:outline-2 focus-within:outline-ring"><Upload
+            class="inline-flex min-h-11 items-center gap-2 rounded-md border border-input px-4 text-sm focus-within:outline-2 focus-within:outline-ring {dirty || !!busy ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-accent'}"><Upload
             class="size-4"/>{busy==='upload'?'Uploading…':'Upload reference photos'}<input
           type="file"
           class="sr-only"
@@ -229,4 +242,4 @@
       </div>
     </div>
   {/if}
-</main>
+</div>

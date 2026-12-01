@@ -400,20 +400,6 @@ func alignHeard(lines []string, words []providers.SpokenWord) (matches []heardMa
 	return matches, extra
 }
 
-// heardSpans finds when each line is spoken, from its first heard word to its last;
-// a line that was not heard (or only guessed) is {-1, -1}.
-func heardSpans(lines []string, words []providers.SpokenWord) [][2]float64 {
-	matches, _ := alignHeard(lines, words)
-	spans := make([][2]float64, len(lines))
-	for i, m := range matches {
-		spans[i] = [2]float64{-1, -1}
-		if m.heard() && !m.Guessed {
-			spans[i] = [2]float64{words[m.First].Start, words[m.Last].End}
-		}
-	}
-	return spans
-}
-
 // simplifiedOf folds common traditional Chinese characters to their simplified form.
 // Both sides of a comparison are folded, so a character that is the same in both
 // systems needs no entry and a shared simplified form is harmless.

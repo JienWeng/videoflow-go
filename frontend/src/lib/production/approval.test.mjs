@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clipApproved } from './approval.mjs';
+import { clipApproved } from './approval.ts';
 
 test('a clip is approved only by an approval note', () => {
   assert.equal(clipApproved({ approval: { status: 'approved', by: 'user' } }), true);

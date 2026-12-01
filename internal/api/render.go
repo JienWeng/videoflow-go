@@ -1,11 +1,14 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 
+	"videoflow-go/internal/db"
 	"videoflow-go/internal/models"
 	"videoflow-go/internal/providers"
 
@@ -18,7 +21,7 @@ func (s *Server) handleRenderFromShot(w http.ResponseWriter, r *http.Request) {
 		ShotID     string `json:"shot_id"`
 		NewVersion bool   `json:"new_version"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(w, r, &body, 0); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -46,6 +49,13 @@ func (s *Server) handleRenderFromShot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer unlock()
+
+	if !s.sceneUsesReferences(r.Context(), scene) {
+		if refs, refErr := s.sceneReferenceState(r.Context(), scene); refErr == nil && refs["storyboard_ready"] != true {
+			http.Error(w, "Generate and review this scene's opening image before rendering a shot so you can tweak framing before spending video credits.", http.StatusConflict)
+			return
+		}
+	}
 
 	stage := "submitted"
 	progress := "Queued from shot"
@@ -87,6 +97,27 @@ func (s *Server) handleRenderFromShot(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func summarizeRenderRequest(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage(`{}`)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+		return json.RawMessage(`{}`)
+	}
+	slim := map[string]any{}
+	for _, key := range []string{"generate_audio", "audio_mode", "render_unit", "render_plan_id", "video_input", "duration", "resolution", "aspect_ratio"} {
+		if v, ok := doc[key]; ok {
+			slim[key] = v
+		}
+	}
+	out, err := json.Marshal(slim)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return out
+}
+
 func (s *Server) handleListRenderJobs(w http.ResponseWriter, r *http.Request) {
 	projectID, err := s.activeProjectID(r.Context())
 	if err != nil {
@@ -98,11 +129,59 @@ func (s *Server) handleListRenderJobs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	summary := r.URL.Query().Get("summary") == "1"
+	includeOutputs := r.URL.Query().Get("include") == "outputs"
 	views := make([]models.RenderJob, len(jobs))
 	for i, job := range jobs {
-		views[i] = renderJobView(job)
+		if summary {
+			job.RequestJSON = summarizeRenderRequest(job.RequestJSON)
+			job.ResponseJSON = json.RawMessage(`{}`)
+			views[i] = job
+		} else {
+			views[i] = renderJobView(job)
+		}
 	}
-	writeJSON(w, http.StatusOK, views)
+	if !includeOutputs {
+		writeJSON(w, http.StatusOK, views)
+		return
+	}
+	jobIDs := make([]string, len(views))
+	for i, v := range views {
+		jobIDs[i] = v.ID
+	}
+	byJob, err := s.database.ListOutputsByJobIDs(jobIDs)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	type renderJobWithOutputs struct {
+		models.RenderJob
+		Outputs []models.RenderOutput `json:"outputs"`
+	}
+	enriched := make([]renderJobWithOutputs, len(views))
+	for i, v := range views {
+		outs := byJob[v.ID]
+		if outs == nil {
+			outs = []models.RenderOutput{}
+		}
+		enriched[i] = renderJobWithOutputs{RenderJob: v, Outputs: outs}
+	}
+	writeJSON(w, http.StatusOK, enriched)
+}
+
+func (s *Server) handleSelectRenderOutput(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
+	updated, err := s.database.SelectRenderOutput(chi.URLParam(r, "id"), projectID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	s.broker.Publish(map[string]any{"type": "job_updated", "job_id": updated.RenderJobID, "output_id": updated.ID, "project_id": projectID})
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleGetRenderJob(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +202,11 @@ func (s *Server) handleGetRenderJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleResubmitJob(w http.ResponseWriter, r *http.Request) {
-	job, err := s.database.GetRenderJob(chi.URLParam(r, "id"))
+	s.resubmitRenderJob(w, r, chi.URLParam(r, "id"))
+}
+
+func (s *Server) resubmitRenderJob(w http.ResponseWriter, r *http.Request, jobID string) {
+	job, err := s.database.GetRenderJob(jobID)
 	if err != nil {
 		http.Error(w, "job not found", 404)
 		return
@@ -174,9 +257,7 @@ func (s *Server) handleRetryOutput(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "output not found", 404)
 		return
 	}
-	route := chi.RouteContext(r.Context())
-	route.URLParams.Add("id", output.RenderJobID)
-	s.handleResubmitJob(w, r)
+	s.resubmitRenderJob(w, r, output.RenderJobID)
 }
 
 func (s *Server) handleDownloadOutput(w http.ResponseWriter, r *http.Request) {
@@ -206,4 +287,58 @@ func (s *Server) handleDownloadOutput(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="output-%s.mp4"`, outputID))
 	http.ServeFile(w, r, full)
+}
+
+func (s *Server) removeStoragePaths(paths []string) {
+	for _, rel := range paths {
+		if full, err := s.storagePath(rel); err == nil {
+			_ = os.Remove(full)
+		}
+	}
+}
+
+func (s *Server) handleDeleteOutput(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
+	paths, err := s.database.DeleteRenderOutput(projectID, chi.URLParam(r, "id"))
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrRenderJobActive):
+			http.Error(w, err.Error(), http.StatusConflict)
+		case errors.Is(err, sql.ErrNoRows):
+			http.Error(w, "output not found", http.StatusNotFound)
+		default:
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+	s.removeStoragePaths(paths)
+	s.broker.Publish(map[string]any{"type": "job_updated", "project_id": projectID})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleDeleteRenderJob(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
+	paths, err := s.database.DeleteRenderJob(projectID, chi.URLParam(r, "id"))
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrRenderJobActive):
+			http.Error(w, err.Error(), http.StatusConflict)
+		case errors.Is(err, sql.ErrNoRows):
+			http.Error(w, "render job not found", http.StatusNotFound)
+		default:
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+	s.removeStoragePaths(paths)
+	s.broker.Publish(map[string]any{"type": "job_updated", "project_id": projectID})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }

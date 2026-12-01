@@ -14,7 +14,7 @@ import (
 //
 // Ducking is done with the bed cut into consecutive pieces of the same file at their own
 // times in it, so the music never jumps: a piece at the bed level, a piece at the duck
-// level while someone speaks, and so on. Where two pieces meet they overlap for Ramp
+// level while someone speaks, and so on. Where two pieces meet they overlap for ramp
 // seconds, the first fading out while the second fades in, so the level slides instead
 // of stepping.
 
@@ -24,23 +24,23 @@ const (
 	// sound guide puts music under a voice at about 0.14; 0.35 to 0.14 is about 8 dB.
 	BedLevel  = 0.35
 	DuckLevel = 0.14
-	// DuckAttack is how long before speech the music is already down, DuckRelease how
-	// long after it the music stays down, and Ramp how long the slide between the two
+	// duckAttack is how long before speech the music is already down, duckRelease how
+	// long after it the music stays down, and ramp how long the slide between the two
 	// levels takes.
-	DuckAttack  = 0.25
-	DuckRelease = 0.4
-	Ramp        = 0.3
-	// DuckGap is the shortest pause between two lines that lets the music come back up;
+	duckAttack  = 0.25
+	duckRelease = 0.4
+	ramp        = 0.3
+	// duckGap is the shortest pause between two lines that lets the music come back up;
 	// a shorter one keeps it down, so it does not pump between lines.
-	DuckGap = 1.2
-	// FilmFadeIn and FilmFadeOut are the bed's fades at the start and end of the film.
-	FilmFadeIn  = 0.75
-	FilmFadeOut = 1.0
-	// CutFade is the fade on each side of a cut between two clips' own sound: their
+	duckGap = 1.2
+	// filmFadeIn and filmFadeOut are the bed's fades at the start and end of the film.
+	filmFadeIn  = 0.75
+	filmFadeOut = 1.0
+	// cutFade is the fade on each side of a cut between two clips' own sound: their
 	// ambience dips for 0.1 s instead of clicking or stopping dead. The bed runs on.
-	CutFade = 0.1
-	// ShortestBed is the shortest music file that may be looped under a film.
-	ShortestBed = 4.0
+	cutFade = 0.1
+	// shortestBed is the shortest music file that may be looped under a film.
+	shortestBed = 4.0
 )
 
 // BedPrefix starts the ids of the bed's pieces, so the bed can be found and replaced.
@@ -91,8 +91,8 @@ func Score(m Manifest, bed *Bed, speech []Span) (Manifest, Soundtrack, error) {
 	if !ValidID(bed.AssetID) {
 		return m, report, fmt.Errorf("the music track has an invalid media id")
 	}
-	if bed.Seconds < ShortestBed {
-		return m, report, fmt.Errorf("the music track is %.1f s long; it needs at least %.0f s to run under the film", bed.Seconds, ShortestBed)
+	if bed.Seconds < shortestBed {
+		return m, report, fmt.Errorf("the music track is %.1f s long; it needs at least %.0f s to run under the film", bed.Seconds, shortestBed)
 	}
 	levels := duckLevels(m.Duration, speech)
 	pieces := bedPieces(m.Duration, bed.Seconds, levels)
@@ -120,11 +120,11 @@ func fadeCuts(clips []Clip) int {
 			continue
 		}
 		faded := false
-		if a.FadeOut == 0 && a.FadeIn+CutFade <= a.Duration/2 {
-			a.FadeOut, faded = CutFade, true
+		if a.FadeOut == 0 && a.FadeIn+cutFade <= a.Duration/2 {
+			a.FadeOut, faded = cutFade, true
 		}
-		if b.FadeIn == 0 && b.FadeOut+CutFade <= b.Duration/2 {
-			b.FadeIn, faded = CutFade, true
+		if b.FadeIn == 0 && b.FadeOut+cutFade <= b.Duration/2 {
+			b.FadeIn, faded = cutFade, true
 		}
 		if faded {
 			n++
@@ -153,12 +153,12 @@ type level struct {
 }
 
 // duckLevels cuts the film into stretches at the bed level and the duck level: down from
-// DuckAttack before each spoken stretch to DuckRelease after it, with pauses shorter than
-// DuckGap kept down.
+// duckAttack before each spoken stretch to duckRelease after it, with pauses shorter than
+// duckGap kept down.
 func duckLevels(duration float64, speech []Span) []level {
 	spans := []Span{}
 	for _, s := range speech {
-		start, end := math.Max(0, s.Start-DuckAttack), math.Min(duration, s.End+DuckRelease)
+		start, end := math.Max(0, s.Start-duckAttack), math.Min(duration, s.End+duckRelease)
 		if end > start {
 			spans = append(spans, Span{start, end})
 		}
@@ -166,17 +166,17 @@ func duckLevels(duration float64, speech []Span) []level {
 	sort.Slice(spans, func(i, j int) bool { return spans[i].Start < spans[j].Start })
 	merged := []Span{}
 	for _, s := range spans {
-		if n := len(merged); n > 0 && s.Start-merged[n-1].End < DuckGap {
+		if n := len(merged); n > 0 && s.Start-merged[n-1].End < duckGap {
 			merged[n-1].End = math.Max(merged[n-1].End, s.End)
 			continue
 		}
 		merged = append(merged, s)
 	}
 	// A loud stretch at either end shorter than a pause is kept down too.
-	if len(merged) > 0 && merged[0].Start < DuckGap {
+	if len(merged) > 0 && merged[0].Start < duckGap {
 		merged[0].Start = 0
 	}
-	if n := len(merged); n > 0 && duration-merged[n-1].End < DuckGap {
+	if n := len(merged); n > 0 && duration-merged[n-1].End < duckGap {
 		merged[n-1].End = duration
 	}
 	out, at := []level{}, 0.0
@@ -199,28 +199,28 @@ type piece struct {
 }
 
 // bedPieces lays the music over the levels: each level stretch is a piece, overlapping
-// the next by Ramp so one fades out as the other fades in, and the file's time follows
+// the next by ramp so one fades out as the other fades in, and the file's time follows
 // the film's (looping when the file is shorter), so the music runs on unbroken.
 func bedPieces(duration, length float64, levels []level) []piece {
 	logical := []piece{}
 	for i, l := range levels {
 		p := piece{start: l.start, end: l.end, level: l.volume}
 		if i > 0 {
-			p.start -= Ramp / 2
-			p.fadeIn = Ramp
+			p.start -= ramp / 2
+			p.fadeIn = ramp
 		}
 		if i < len(levels)-1 {
-			p.end += Ramp / 2
-			p.fadeOut = Ramp
+			p.end += ramp / 2
+			p.fadeOut = ramp
 		}
 		logical = append(logical, p)
 	}
 	if n := len(logical); n > 0 {
-		logical[0].fadeIn = math.Min(FilmFadeIn, (logical[0].end-logical[0].start)/2)
+		logical[0].fadeIn = math.Min(filmFadeIn, (logical[0].end-logical[0].start)/2)
 		last := &logical[n-1]
-		last.fadeOut = math.Min(FilmFadeOut, (last.end-last.start)/2)
+		last.fadeOut = math.Min(filmFadeOut, (last.end-last.start)/2)
 		if n == 1 {
-			last.fadeIn = math.Min(FilmFadeIn, (last.end-last.start)/2)
+			last.fadeIn = math.Min(filmFadeIn, (last.end-last.start)/2)
 		}
 	}
 	// A piece that crosses the end of the file is split there: the file starts over.

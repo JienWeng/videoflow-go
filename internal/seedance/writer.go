@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -109,6 +110,14 @@ func Brief(c Clip) (system, facts string) {
 		}
 		delete(doc, "first_frame")
 		doc["reference_pictures"] = pictures
+	} else if c.ChainedFrom != "" {
+		doc["first_frame"] = fmt.Sprintf("the exact final frame of the previous scene (%s) is sent as the first frame; continue seamlessly from it in continuous motion with no jump cut or pose reset", c.ChainedFrom)
+	}
+	if c.EndFrame != "" {
+		doc["last_frame"] = fmt.Sprintf("the provided closing frame (%s) is sent as the last frame; land smoothly and continuously on its exact framing, lighting, and positions", c.EndFrame)
+	}
+	if c.VisualCorrection != "" {
+		doc["visual_fix_from_review"] = strings.TrimSpace(c.VisualCorrection)
 	}
 	if len(c.Voices) > 0 {
 		voices := []map[string]any{}
@@ -159,18 +168,23 @@ func Brief(c Clip) (system, facts string) {
 	return system, string(raw)
 }
 
-// imageTag finds a mention of the n-th picture, written as the guides allow: "@Image 2",
-// "@image2", "Image 2".
-func imageTag(n int) *regexp.Regexp {
-	return regexp.MustCompile(fmt.Sprintf(`(?i)@?\bimage ?%d\b`, n))
-}
+var (
+	// imageTagsRe finds mentions of numbered pictures ("@Image 2", "@image2", "Image 2").
+	imageTagsRe = regexp.MustCompile(`(?i)@?\bimage ?([0-9]+)\b`)
+	// audioTagsRe finds mentions of numbered voice recordings ("@Audio 1").
+	audioTagsRe = regexp.MustCompile(`(?i)@audio ?([0-9]+)\b`)
+	internalID  = regexp.MustCompile(`\b(char|asset|scene|shot|project|job|script|output)_[0-9a-f]{6,}\b`)
+)
 
-// audioTag finds a mention of the n-th voice recording: "@Audio 1".
-func audioTag(n int) *regexp.Regexp {
-	return regexp.MustCompile(fmt.Sprintf(`(?i)@audio ?%d\b`, n))
+func hasTag(re *regexp.Regexp, prompt string, n int) bool {
+	want := strconv.Itoa(n)
+	for _, m := range re.FindAllStringSubmatch(prompt, -1) {
+		if m[1] == want {
+			return true
+		}
+	}
+	return false
 }
-
-var internalID = regexp.MustCompile(`\b(char|asset|scene|shot|project|job|script|output)_[0-9a-f]{6,}\b`)
 
 // Check says whether a written prompt may be sent for this clip. It guards the facts
 // the writer must not change; how well the prompt is directed is the writer's job.
@@ -195,26 +209,26 @@ func Check(c Clip, prompt string) error {
 		return fmt.Errorf("prompt has more shots than the scene")
 	}
 	for i := range c.References {
-		if !imageTag(i + 1).MatchString(prompt) {
+		if !hasTag(imageTagsRe, prompt, i+1) {
 			return fmt.Errorf("reference picture %s is never named", Tag(i))
 		}
 	}
-	if imageTag(len(c.References) + 1).MatchString(prompt) {
+	if hasTag(imageTagsRe, prompt, len(c.References)+1) {
 		return fmt.Errorf("prompt names a picture past the %d that are sent", len(c.References))
 	}
 	for i := range c.Voices {
-		if !audioTag(i + 1).MatchString(prompt) {
+		if !hasTag(audioTagsRe, prompt, i+1) {
 			return fmt.Errorf("voice recording %s is never named", VoiceTag(i))
 		}
 	}
 	sent := len(c.Voices)
 	if c.VoiceTrack {
 		sent = 1
-		if !audioTag(1).MatchString(prompt) {
+		if !hasTag(audioTagsRe, prompt, 1) {
 			return fmt.Errorf("the dialogue track @Audio 1 is never named")
 		}
 	}
-	if audioTag(sent + 1).MatchString(prompt) {
+	if hasTag(audioTagsRe, prompt, sent+1) {
 		return fmt.Errorf("prompt names a voice recording past the %d that are sent", sent)
 	}
 	for _, l := range c.Lines {

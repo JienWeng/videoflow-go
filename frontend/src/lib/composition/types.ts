@@ -86,6 +86,7 @@ export type CompositionSource = {
   type: string;
   media_kind: string;
   url: string;
+  thumbnail_url?: string;
   duration?: number;
   width?: number;
   height?: number;
@@ -107,7 +108,6 @@ export type CompositionRuntime = {
   version: string;
   source_commit: string;
   message: string;
-  opencut?: string;
 };
 
 /** One saved edit in GET /compositions. */
@@ -202,6 +202,8 @@ export type VoiceSound = {
   native: string[];
   mute: string[];
   lowerMusic: boolean;
+  /** When set, only voiceover lines overlapping these clips are replaced instead of all voiceovers. */
+  replacedClipIds?: string[];
 };
 
 /** POST /compositions/voiceover/status */
@@ -224,6 +226,7 @@ export type VoiceoverResult = {
   mode?: 'keep' | 'replace';
   native_clip_ids?: string[];
   mute_clip_ids?: string[];
+  replaced_clip_ids?: string[];
   kept_native?: number;
   too_long?: { text: string; speaker: string; start: number; duration: number; slot: number; tempo_needed: number; fits_with_speed_up: boolean }[];
   sped_up?: number;

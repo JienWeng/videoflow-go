@@ -118,7 +118,8 @@ func TestStructuredJSONErrorsAndRetries(t *testing.T) {
 
 func TestCredentialRedaction(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(400); w.Write([]byte("echo test-key")) })
-	_, err := c.ChatCompletion(context.Background(), "m", "s", "u")
+	var out map[string]any
+	err := c.StructuredJSON(context.Background(), "m", "s", "u", &out)
 	if err == nil || strings.Contains(err.Error(), "test-key") {
 		t.Fatalf("unsafe error %v", err)
 	}

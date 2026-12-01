@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
+	"strings"
 
 	"videoflow-go/internal/models"
 
@@ -46,7 +48,7 @@ func (s *Server) handleCreateScene(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var scene models.Scene
-	if err := json.NewDecoder(r.Body).Decode(&scene); err != nil {
+	if err := decodeJSON(w, r, &scene, 0); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -82,7 +84,7 @@ func (s *Server) handleUpdateScene(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(scene); err != nil {
+	if err := decodeJSON(w, r, scene, 0); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -109,172 +111,12 @@ func (s *Server) handleUpdateScene(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteScene(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	shots, _ := s.database.ListShots(id)
 	if err := s.database.DeleteScene(id); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"deleted": id, "shots_deleted": 0})
-}
-
-func (s *Server) handleListShots(w http.ResponseWriter, r *http.Request) {
-	sceneID := chi.URLParam(r, "id")
-	shots, err := s.database.ListShots(sceneID)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if shots == nil {
-		shots = []models.Shot{}
-	}
-	writeJSON(w, http.StatusOK, shots)
-}
-
-func (s *Server) handleCreateShot(w http.ResponseWriter, r *http.Request) {
-	sceneID := chi.URLParam(r, "id")
-	var shot models.Shot
-	if err := json.NewDecoder(r.Body).Decode(&shot); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
-		return
-	}
-	shot.SceneID = sceneID
-	if shot.Duration <= 0 {
-		shot.Duration = 5
-	}
-	if err := s.database.CreateShot(&shot); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, http.StatusCreated, shot)
-}
-
-func (s *Server) handleUpdateShot(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	shot, err := s.database.GetShot(id)
-	if err != nil {
-		http.Error(w, "shot not found", http.StatusNotFound)
-		return
-	}
-
-	// Snapshot revision before update
-	oldSnap, _ := json.Marshal(shot)
-	if _, err := s.database.CreateRevision("shot", id, oldSnap); err != nil {
-		http.Error(w, "cannot save shot revision", 500)
-		return
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(shot); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
-		return
-	}
-	shot.ID = id
-	if err := s.database.UpdateShot(shot); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, http.StatusOK, shot)
-}
-
-func (s *Server) handleDeleteShot(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	if err := s.database.DeleteShot(id); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-}
-
-// Both entry points use the same validated, atomic scene-generation operation.
-func (s *Server) handleExpandScene(w http.ResponseWriter, r *http.Request) {
-	s.handleGenerateShots(w, r)
-}
-func (s *Server) handleGenerateShots(w http.ResponseWriter, r *http.Request) {
-	sceneID := chi.URLParam(r, "id")
-	scene, err := s.database.GetScene(sceneID)
-	if err != nil {
-		http.Error(w, "scene not found", 404)
-		return
-	}
-	var body struct {
-		CharacterIDs *[]string `json:"character_ids"`
-	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if err = json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, "invalid request body", 400)
-			return
-		}
-	}
-	if body.CharacterIDs != nil {
-		scene.CharacterIDsJSON, _ = json.Marshal(*body.CharacterIDs)
-		brief := sceneBrief(scene)
-		brief.CharacterIDs = *body.CharacterIDs
-		if scene.ProjectID != nil {
-			if brief.Idea == "" {
-				brief.Idea = scene.Summary
-			}
-			if err = s.prepareSavedBrief(*scene.ProjectID, &brief); err != nil {
-				http.Error(w, err.Error(), 400)
-				return
-			}
-		}
-		var snapshot map[string]any
-		if err = json.Unmarshal(scene.SceneJSON, &snapshot); err != nil && len(scene.SceneJSON) > 0 {
-			http.Error(w, "scene metadata is invalid", http.StatusConflict)
-			return
-		}
-		if snapshot == nil {
-			snapshot = map[string]any{}
-		}
-		snapshot["generation_brief"] = brief
-		scene.SceneJSON, _ = json.Marshal(snapshot)
-	}
-	if len(scene.CharacterIDsJSON) == 0 {
-		scene.CharacterIDsJSON = []byte("[]")
-	}
-	notes, err := s.characterNotes(scene.ProjectID, scene.CharacterIDsJSON)
-	if err != nil {
-		http.Error(w, err.Error(), 400)
-		return
-	}
-	s.operation(w, r, &models.Op{Kind: "shots", SceneID: &sceneID, ProjectID: scene.ProjectID}, func(ctx context.Context) (any, error) {
-		brief := sceneBrief(scene)
-		brief.Style = s.sceneVisualStyle(scene)
-		drafts, err := s.agents.GenerateShots(brief.context(ctx), scene.Title, scene.Summary+"\n"+brief.prompt()+notes, scene.Duration, s.shotLines(scene)...)
-		if err != nil {
-			return nil, err
-		}
-		shots := []models.Shot{}
-		for _, draft := range drafts {
-			camera, movement := draft.Camera, draft.Movement
-			shots = append(shots, models.Shot{SceneID: scene.ID, ShotOrder: draft.Order, Duration: draft.Duration, Prompt: draft.Prompt, Camera: &camera, Movement: &movement})
-		}
-		placeDraftLines(scene, shots, drafts)
-		if err = s.database.ReplaceSceneShots(scene, shots); err != nil {
-			return nil, err
-		}
-		return map[string]any{"scene_id": scene.ID, "shots": shots}, nil
-	})
-}
-
-func (s *Server) handleReorderShots(w http.ResponseWriter, r *http.Request) {
-	sceneID := chi.URLParam(r, "id")
-	var body struct {
-		OrderedIDs []string `json:"ordered_ids"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
-		return
-	}
-
-	if err := s.database.ReorderShots(sceneID, body.OrderedIDs); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	shots, _ := s.database.ListShots(sceneID)
-	if shots == nil {
-		shots = []models.Shot{}
-	}
-	writeJSON(w, http.StatusOK, shots)
+	writeJSON(w, http.StatusOK, map[string]interface{}{"deleted": id, "shots_deleted": len(shots)})
 }
 
 func (s *Server) handleRefineScene(w http.ResponseWriter, r *http.Request) {
@@ -288,7 +130,7 @@ func (s *Server) handleRefineScene(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Instruction string `json:"instruction"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = decodeOptionalJSON(w, r, &body, 0)
 
 	if body.Instruction == "" {
 		http.Error(w, "instruction is required", 400)
@@ -303,7 +145,7 @@ func (s *Server) handleRefineScene(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if result.Title == "" || result.Summary == "" {
-		http.Error(w, "OpenRouter returned incomplete refined scene", 502)
+		http.Error(w, "AI session returned incomplete refined scene", 502)
 		return
 	}
 	scene.Title = result.Title
@@ -319,124 +161,115 @@ func (s *Server) handleRefineScene(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleRefineShot(w http.ResponseWriter, r *http.Request) {
-	shotID := chi.URLParam(r, "id")
-	shot, err := s.database.GetShot(shotID)
+type renderSceneOptions struct {
+	ConfirmedStoryboardCalls *int   `json:"confirmed_storyboard_calls"`
+	ConfirmedCalls           *int   `json:"confirmed_calls"`
+	ConfirmedSeconds         *int   `json:"confirmed_seconds"`
+	ConfirmedPlanID          string `json:"confirmed_plan_id"`
+	NewVersion               bool   `json:"new_version"`
+	VisualCorrection         string `json:"visual_correction,omitempty"`
+}
+
+type visualCorrectionKey struct{}
+
+func (s *Server) prepareSceneRenderWork(ctx context.Context, sceneID string, options renderSceneOptions) (string, func(context.Context) (any, error), int, error) {
+	scene, err := s.database.GetScene(sceneID)
 	if err != nil {
-		http.Error(w, "shot not found", http.StatusNotFound)
-		return
+		return "", nil, http.StatusNotFound, fmt.Errorf("scene not found")
 	}
+	projectID, err := s.activeProjectID(ctx)
+	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
+		return "", nil, 400, fmt.Errorf("scene not in active project")
+	}
+	// Plan validation happens synchronously before creating a background operation.
+	plan, e := s.sceneProductionPlan(ctx, scene)
+	if e != nil {
+		return "", nil, 422, e
+	}
+	alignChainedPlan(&plan, options.ConfirmedPlanID)
+	if options.ConfirmedPlanID != "" && options.ConfirmedPlanID != plan.ID {
+		return "", nil, 409, fmt.Errorf("render plan changed; reload before generating")
+	}
+	if (len(plan.Units) > 1 || options.NewVersion) && (options.ConfirmedCalls == nil || options.ConfirmedSeconds == nil) {
+		return "", nil, 409, fmt.Errorf("recheck and confirm the displayed paid-call count before generating")
+	}
+	spend := productionSpend(plan, options.NewVersion)
+	if (options.ConfirmedCalls != nil && spend.Calls > *options.ConfirmedCalls) || (options.ConfirmedSeconds != nil && spend.Seconds > *options.ConfirmedSeconds) || (options.ConfirmedStoryboardCalls != nil && spend.Storyboards > *options.ConfirmedStoryboardCalls) {
+		return "", nil, 409, fmt.Errorf("paid-call count increased; recheck the render plan before generating")
+	}
+	if len(plan.Units) > 1 && options.ConfirmedPlanID == "" {
+		return "", nil, 409, fmt.Errorf("multiple paid clips require the displayed render plan confirmation")
+	}
+	if plan.Blocked != "" {
+		return "", nil, 409, fmt.Errorf("%s", plan.Blocked)
+	}
+	if spend.Calls > 0 && !plan.ReferencesReady {
+		return "", nil, 409, fmt.Errorf("resolve missing or excluded references before rendering")
+	}
+	if spend.Calls > 0 && !plan.StoryboardReady && plan.VideoInput == inputFirstFrame && plan.ChainFromOutput == "" {
+		msg := plan.StoryboardMessage
+		if msg == "" {
+			msg = "Generate and review this scene's opening image before rendering video so you can check or tweak it before paying for video."
+		}
+		return "", nil, 409, fmt.Errorf("%s", msg)
+	}
+	approved := spend
+	if options.ConfirmedCalls != nil {
+		approved.Calls = *options.ConfirmedCalls
+	}
+	if options.ConfirmedSeconds != nil {
+		approved.Seconds = *options.ConfirmedSeconds
+	}
+	if options.ConfirmedStoryboardCalls != nil {
+		approved.Storyboards = *options.ConfirmedStoryboardCalls
+	}
+	work := func(workCtx context.Context) (any, error) {
+		workCtx = context.WithValue(workCtx, confirmedRenderSpendKey{}, approved)
+		if fix := strings.TrimSpace(options.VisualCorrection); fix != "" {
+			workCtx = context.WithValue(workCtx, visualCorrectionKey{}, fix)
+		}
+		return s.prepareAndRenderScene(context.WithValue(workCtx, confirmedRenderPlanKey{}, plan.ID), projectID, sceneID, options.NewVersion)
+	}
+	return projectID, work, 0, nil
+}
 
-	var body struct {
-		Instruction string `json:"instruction"`
+// startRenderScene validates and starts a scene render synchronously, returning job IDs.
+func (s *Server) startRenderScene(ctx context.Context, sceneID string, options renderSceneOptions) ([]string, error) {
+	_, work, _, err := s.prepareSceneRenderWork(ctx, sceneID, options)
+	if err != nil {
+		return nil, err
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-
-	if body.Instruction == "" {
-		http.Error(w, "instruction is required", 400)
-		return
+	res, err := work(ctx)
+	if err != nil {
+		return nil, err
 	}
-	var result struct {
-		Prompt string `json:"prompt"`
+	raw, _ := json.Marshal(res)
+	var started struct {
+		JobID  string   `json:"job_id"`
+		JobIDs []string `json:"job_ids"`
 	}
-	if err = s.agentJSON(r.Context(), "refine_agent", "Refine the video shot prompt according to the instruction. Return prompt.", shot.Prompt+"\nInstruction: "+body.Instruction, nil, &result); err != nil {
-		http.Error(w, err.Error(), 502)
-		return
+	if err := json.Unmarshal(raw, &started); err != nil {
+		return nil, fmt.Errorf("couldn't read the started video jobs: %w", err)
 	}
-	if result.Prompt == "" {
-		http.Error(w, "OpenRouter returned an empty shot prompt", 502)
-		return
+	if len(started.JobIDs) == 0 && started.JobID != "" {
+		started.JobIDs = []string{started.JobID}
 	}
-	shot.Prompt = result.Prompt
-	if err = s.database.UpdateShot(shot); err != nil {
-		http.Error(w, err.Error(), 500)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"shot": shot,
-		"note": "Refined shot prompt based on instruction",
-	})
+	return started.JobIDs, nil
 }
 
 func (s *Server) handleRenderScene(w http.ResponseWriter, r *http.Request) {
 	sceneID := chi.URLParam(r, "id")
-	scene, err := s.database.GetScene(sceneID)
-	if err != nil {
-		http.Error(w, "scene not found", http.StatusNotFound)
-		return
-	}
-
-	projectID, err := s.activeProjectID(r.Context())
-	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
-		http.Error(w, "scene not in active project", 400)
-		return
-	}
-	var options struct {
-		ConfirmedStoryboardCalls *int   `json:"confirmed_storyboard_calls"`
-		ConfirmedCalls           *int   `json:"confirmed_calls"`
-		ConfirmedSeconds         *int   `json:"confirmed_seconds"`
-		ConfirmedPlanID          string `json:"confirmed_plan_id"`
-		NewVersion               bool   `json:"new_version"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&options); err != nil && err != io.EOF {
+	var options renderSceneOptions
+	if err := decodeOptionalJSON(w, r, &options, 4096); err != nil {
 		http.Error(w, "invalid render options", 400)
 		return
 	}
-	// Plan validation happens synchronously before creating a background operation.
-	plan, e := s.sceneProductionPlan(r.Context(), scene)
-	if e != nil {
-		http.Error(w, e.Error(), 422)
-		return
-	}
-	if options.ConfirmedPlanID != "" && options.ConfirmedPlanID != plan.ID {
-		http.Error(w, "render plan changed; reload before generating", 409)
-		return
-	}
-	if (len(plan.Units) > 1 || options.NewVersion) && (options.ConfirmedCalls == nil || options.ConfirmedSeconds == nil) {
-		http.Error(w, "recheck and confirm the displayed paid-call count before generating", 409)
-		return
-	}
-	spend := productionSpend(plan, options.NewVersion)
-	if (options.ConfirmedCalls != nil && spend.Calls > *options.ConfirmedCalls) || (options.ConfirmedSeconds != nil && spend.Seconds > *options.ConfirmedSeconds) || (options.ConfirmedStoryboardCalls != nil && spend.Storyboards > *options.ConfirmedStoryboardCalls) {
-		http.Error(w, "paid-call count increased; recheck the render plan before generating", 409)
-		return
-	}
-	if len(plan.Units) > 1 && options.ConfirmedPlanID == "" {
-		http.Error(w, "multiple paid clips require the displayed render plan confirmation", 409)
-		return
-	}
-	if plan.Blocked != "" {
-		http.Error(w, plan.Blocked, 409)
-		return
-	}
-
-	s.operation(w, r, &models.Op{Kind: "scene_render", SceneID: &sceneID, ProjectID: &projectID}, func(ctx context.Context) (any, error) {
-		approved := spend
-		if options.ConfirmedCalls != nil {
-			approved.Calls = *options.ConfirmedCalls
-		}
-		if options.ConfirmedSeconds != nil {
-			approved.Seconds = *options.ConfirmedSeconds
-		}
-		if options.ConfirmedStoryboardCalls != nil {
-			approved.Storyboards = *options.ConfirmedStoryboardCalls
-		}
-		ctx = context.WithValue(ctx, confirmedRenderSpendKey{}, approved)
-		return s.prepareAndRenderScene(context.WithValue(ctx, confirmedRenderPlanKey{}, plan.ID), projectID, sceneID, options.NewVersion)
-	})
-}
-
-func (s *Server) handleStoryboard(w http.ResponseWriter, r *http.Request) {
-	sceneID := chi.URLParam(r, "id")
-	scene, err := s.database.GetScene(sceneID)
+	projectID, work, code, err := s.prepareSceneRenderWork(r.Context(), sceneID, options)
 	if err != nil {
-		http.Error(w, "scene not found", 404)
+		http.Error(w, err.Error(), code)
 		return
 	}
-	s.operation(w, r, &models.Op{Kind: "storyboard", SceneID: &sceneID, ProjectID: scene.ProjectID}, func(ctx context.Context) (any, error) {
-		return s.generateMatchingStoryboard(ctx, scene)
-	})
+	s.operation(w, r, &models.Op{Kind: "scene_render", SceneID: &sceneID, ProjectID: &projectID}, work)
 }
 
 func (s *Server) handlePlanSceneAssets(w http.ResponseWriter, r *http.Request) {
@@ -454,7 +287,7 @@ func (s *Server) handlePlanSceneAssets(w http.ResponseWriter, r *http.Request) {
 		Instruction string `json:"instruction"`
 		MaxAssets   int    `json:"max_assets"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = decodeOptionalJSON(w, r, &body, 0)
 	plan, err := s.planAssets(r.Context(), scene, body.Instruction, body.MaxAssets)
 	if err != nil {
 		http.Error(w, err.Error(), 502)
@@ -462,6 +295,7 @@ func (s *Server) handlePlanSceneAssets(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, plan)
 }
+
 func (s *Server) handleGenerateSceneAssets(w http.ResponseWriter, r *http.Request) {
 	sceneID := chi.URLParam(r, "id")
 	scene, err := s.database.GetScene(sceneID)
@@ -479,7 +313,7 @@ func (s *Server) handleGenerateSceneAssets(w http.ResponseWriter, r *http.Reques
 		MaxAssets   int            `json:"max_assets"`
 		Items       []plannedAsset `json:"items"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = decodeOptionalJSON(w, r, &body, 0)
 	s.operation(w, r, &models.Op{Kind: "assets", SceneID: &sceneID, ProjectID: scene.ProjectID}, func(ctx context.Context) (any, error) {
 		plan := &assetPlan{Assets: body.Items}
 		var err error
@@ -568,28 +402,6 @@ func (s *Server) handleCastMemberDelete(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, scene)
 }
 
-func (s *Server) handleShotAssetAttach(w http.ResponseWriter, r *http.Request) {
-	shotID := chi.URLParam(r, "id")
-	assetID := chi.URLParam(r, "asset_id")
-	if err := s.database.AttachShotAsset(shotID, assetID); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	shot, _ := s.database.GetShot(shotID)
-	writeJSON(w, http.StatusOK, shot)
-}
-
-func (s *Server) handleShotAssetDetach(w http.ResponseWriter, r *http.Request) {
-	shotID := chi.URLParam(r, "id")
-	assetID := chi.URLParam(r, "asset_id")
-	if err := s.database.DetachShotAsset(shotID, assetID); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	shot, _ := s.database.GetShot(shotID)
-	writeJSON(w, http.StatusOK, shot)
-}
-
 func (s *Server) handleConversationalize(w http.ResponseWriter, r *http.Request) {
 	projectID, err := s.activeProjectID(r.Context())
 	if err != nil {
@@ -602,7 +414,7 @@ func (s *Server) handleConversationalize(w http.ResponseWriter, r *http.Request)
 		IncludeShots bool     `json:"include_shots"`
 		Preview      bool     `json:"preview"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = decodeOptionalJSON(w, r, &body, 0)
 	s.operation(w, r, &models.Op{Kind: "conversation", ProjectID: &projectID}, func(ctx context.Context) (any, error) {
 		ids := body.SceneIDs
 		if len(ids) == 0 {
@@ -631,7 +443,7 @@ func (s *Server) handleConversationalize(w http.ResponseWriter, r *http.Request)
 				return nil, err
 			}
 			if result.Summary == "" {
-				return nil, fmt.Errorf("OpenRouter returned no conversational scene")
+				return nil, fmt.Errorf("AI session returned no conversational scene")
 			}
 			scene.Summary = result.Summary
 			if !body.Preview {
@@ -658,64 +470,11 @@ func (s *Server) handleConversationalize(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func (s *Server) handleSceneRevisions(w http.ResponseWriter, r *http.Request) {
-	sceneID := chi.URLParam(r, "id")
-	revs, _ := s.database.ListRevisions("scene", sceneID)
-	if revs == nil {
-		revs = []models.Revision{}
-	}
-	writeJSON(w, http.StatusOK, revs)
-}
-
-func (s *Server) handleShotRevisions(w http.ResponseWriter, r *http.Request) {
-	shotID := chi.URLParam(r, "id")
-	revs, _ := s.database.ListRevisions("shot", shotID)
-	if revs == nil {
-		revs = []models.Revision{}
-	}
-	writeJSON(w, http.StatusOK, revs)
-}
-
-func (s *Server) handleRevertRevision(w http.ResponseWriter, r *http.Request) {
-	revID := chi.URLParam(r, "id")
-	rev, err := s.database.GetRevision(revID)
-	if err != nil {
-		http.Error(w, "revision not found", http.StatusNotFound)
-		return
-	}
-
-	if rev.EntityType == "scene" {
-		var sc models.Scene
-		if err := json.Unmarshal(rev.SnapshotJSON, &sc); err == nil {
-			current, err := s.database.GetScene(sc.ID)
-			if err != nil {
-				http.Error(w, "scene not found", 404)
-				return
-			}
-			sc.UpdatedAt = current.UpdatedAt
-			if err := s.database.UpdateScene(&sc); err != nil {
-				http.Error(w, "cannot restore scene", 500)
-				return
-			}
-		}
-	} else if rev.EntityType == "shot" {
-		var sh models.Shot
-		if err := json.Unmarshal(rev.SnapshotJSON, &sh); err == nil {
-			if err := s.database.UpdateShot(&sh); err != nil {
-				http.Error(w, "cannot restore shot", 500)
-				return
-			}
-		}
-	}
-
-	writeJSON(w, http.StatusOK, map[string]string{"status": "reverted", "revision_id": revID})
-}
-
 func (s *Server) handleDevelopIdea(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Idea string `json:"idea"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Idea == "" {
+	if err := decodeJSON(w, r, &body, 0); err != nil || body.Idea == "" {
 		http.Error(w, "idea is required", http.StatusBadRequest)
 		return
 	}
@@ -743,4 +502,53 @@ func (s *Server) handleListScripts(w http.ResponseWriter, r *http.Request) {
 		scripts = []models.Script{}
 	}
 	writeJSON(w, http.StatusOK, scripts)
+}
+
+func (s *Server) handleUpdateScript(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
+	var body struct {
+		Title string `json:"title"`
+	}
+	if err := decodeJSON(w, r, &body, 4096); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	title := strings.TrimSpace(body.Title)
+	if title == "" || len(title) > 200 {
+		http.Error(w, "title must be 1 to 200 characters", http.StatusBadRequest)
+		return
+	}
+	updated, err := s.database.UpdateScriptTitle(projectID, chi.URLParam(r, "id"), title)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "story not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteScript(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
+	deleteScenes := r.URL.Query().Get("keep_scenes") != "1" && r.URL.Query().Get("keep_scenes") != "true"
+	deletedScenes, err := s.database.DeleteScript(projectID, chi.URLParam(r, "id"), deleteScenes)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "story not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "deleted", "deleted_scenes": deletedScenes})
 }
