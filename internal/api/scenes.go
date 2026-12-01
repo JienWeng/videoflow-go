@@ -119,6 +119,39 @@ func (s *Server) handleDeleteScene(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{"deleted": id, "shots_deleted": len(shots)})
 }
 
+func (s *Server) handleReorderScenes(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
+	var body struct {
+		OrderedIDs []string `json:"ordered_ids"`
+	}
+	if err := decodeJSON(w, r, &body, 0); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if len(body.OrderedIDs) < 2 {
+		http.Error(w, "ordered_ids must include at least 2 scenes", http.StatusBadRequest)
+		return
+	}
+	if err := s.database.ReorderScenes(projectID, body.OrderedIDs); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.broker.Publish(map[string]any{"type": "scenes_reordered", "project_id": projectID})
+	scenes, err := s.database.ListScenes(projectID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if scenes == nil {
+		scenes = []models.Scene{}
+	}
+	writeJSON(w, http.StatusOK, scenes)
+}
+
 func (s *Server) handleRefineScene(w http.ResponseWriter, r *http.Request) {
 	sceneID := chi.URLParam(r, "id")
 	scene, err := s.database.GetScene(sceneID)

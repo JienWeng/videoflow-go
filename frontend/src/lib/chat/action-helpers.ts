@@ -46,9 +46,22 @@ export const EDITOR_PANELS: Record<string, { label: string; help: string; panel:
 };
 
 export const ACTION_LABELS: Record<string, string> = {
+  create_character: 'Add character',
   update_character: 'Save changes',
+  delete_character: 'Delete character',
+  manage_scene_cast: 'Update scene cast',
+  manage_asset_link: 'Update asset link',
   generate_script: 'Create story & references',
   insert_scenes: 'Add scenes',
+  create_shot: 'Add shot',
+  delete_shot: 'Delete shot',
+  reorder_shots: 'Reorder shots',
+  reorder_scenes: 'Reorder scenes',
+  tweak_asset: 'Tweak image',
+  update_asset: 'Save asset details',
+  delete_asset: 'Delete asset',
+  delete_episode: 'Delete episode',
+  delete_output: 'Delete take',
   generate_image: 'Generate image',
   generate_character_reference: 'Generate character reference',
   generate_character_references: 'Make pictures for all characters',
@@ -74,10 +87,33 @@ export const ACTION_LABELS: Record<string, string> = {
   ai_edit: 'AI edit'
 };
 
+export const DESTRUCTIVE_ACTIONS = new Set([
+  'delete_scene',
+  'delete_character',
+  'delete_shot',
+  'delete_asset',
+  'delete_episode',
+  'delete_output'
+]);
+
 // Free steps the assistant carries out itself in Auto (Review images) mode.
-export const AUTO_FREE = new Set(['insert_scenes', 'refine_scene', 'refine_shot', 'generate_shots', 'plan_assets', 'set_scene_background']);
+export const AUTO_FREE = new Set([
+  'insert_scenes',
+  'create_character',
+  'manage_scene_cast',
+  'manage_asset_link',
+  'create_shot',
+  'reorder_shots',
+  'reorder_scenes',
+  'update_asset',
+  'refine_scene',
+  'refine_shot',
+  'generate_shots',
+  'plan_assets',
+  'set_scene_background'
+]);
 // Opening picture prep steps run automatically in Auto (Review images) mode, pausing before video.
-export const AUTO_PREP = new Set(['generate_character_references', 'generate_character_reference', 'storyboard']);
+export const AUTO_PREP = new Set(['generate_character_references', 'generate_character_reference', 'storyboard', 'tweak_asset']);
 // Free steps the user asked for in words: they start by themselves in every mode.
 export const AUTO_ASKED = new Set(['approve_clips']);
 // Paid steps that start by themselves only in Full auto.
@@ -89,6 +125,7 @@ export const AUTO_FULL = new Set([
   'generate_character_reference',
   'generate_scenes',
   'storyboard',
+  'tweak_asset',
   'audit_storyboard',
   'generate_assets',
   'render_scene',
@@ -103,6 +140,9 @@ export const AUTO_FULL = new Set([
 export const SCENE_SELECT_ACTIONS = [
   'generate_scenes',
   'generate_shots',
+  'create_shot',
+  'delete_shot',
+  'reorder_shots',
   'audit_storyboard',
   'storyboard',
   'render_scene',
@@ -116,7 +156,7 @@ export const SCENE_SELECT_ACTIONS = [
   'make_voice_tracks'
 ] as const;
 
-export const needsShot = (action: string) => action === 'render_shot' || action === 'refine_shot';
+export const needsShot = (action: string) => action === 'render_shot' || action === 'refine_shot' || action === 'delete_shot';
 
 export function videoOptionLabel(o: ChatOptions['outputs'][number]): string {
   const file = o.video?.split('/').pop();

@@ -91,8 +91,63 @@ func (d *DB) UpdateCharacter(c *models.Character) error {
 }
 
 func (d *DB) DeleteCharacter(id string) error {
-	_, err := d.conn.Exec("DELETE FROM characters WHERE id = ?", id)
-	return err
+	return d.withTx(func(tx *sql.Tx) error {
+		var projectID sql.NullString
+		if err := tx.QueryRow("SELECT project_id FROM characters WHERE id = ?", id).Scan(&projectID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM characters WHERE id = ?", id); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if projectID.Valid && projectID.String != "" {
+			rows, err := tx.Query("SELECT id, character_ids_json FROM scenes WHERE project_id = ?", projectID.String)
+			if err != nil {
+				return err
+			}
+			type sceneCast struct {
+				id   string
+				raw  string
+				next []string
+			}
+			var updates []sceneCast
+			for rows.Next() {
+				var scID, raw string
+				if err := rows.Scan(&scID, &raw); err != nil {
+					rows.Close()
+					return err
+				}
+				ids := models.IDList([]byte(raw))
+				filtered := make([]string, 0, len(ids))
+				removed := false
+				for _, cid := range ids {
+					if cid == id {
+						removed = true
+						continue
+					}
+					filtered = append(filtered, cid)
+				}
+				if removed {
+					updates = append(updates, sceneCast{id: scID, next: filtered})
+				}
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
+			for _, u := range updates {
+				b, _ := json.Marshal(u.next)
+				if _, err := tx.Exec("UPDATE scenes SET character_ids_json = ?, updated_at = ? WHERE id = ?", string(b), now, u.id); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.Exec("UPDATE assets SET character_id = NULL, updated_at = ? WHERE character_id = ?", now, id); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 // --- Assets ---

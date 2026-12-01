@@ -143,7 +143,11 @@ func normalizeChatDecision(raw *agents.ChatDecision, action string) chatDecision
 
 // destructiveChatAction says whether an action deletes saved work.
 func destructiveChatAction(action string) bool {
-	return action == "delete_scene"
+	switch action {
+	case "delete_scene", "delete_character", "delete_shot", "delete_asset", "delete_episode", "delete_output":
+		return true
+	}
+	return false
 }
 
 // fullAutoAskAllowed says whether Full auto may stop for this question: the plan

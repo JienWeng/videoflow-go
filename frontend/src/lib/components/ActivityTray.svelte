@@ -44,6 +44,9 @@
         href: item.scene_id ? `/scenes?scene_id=${encodeURIComponent(item.scene_id)}` : '/scenes'
       };
     }
+    if (item.kind === 'asset_tweak') {
+      return { label: 'Open Assets', href: '/library?tab=media' };
+    }
     if (item.kind === 'style_ingest') {
       return { label: 'Open style setup', href: '/settings#style' };
     }
@@ -74,6 +77,7 @@
   const LABELS: Record<string, string> = {
     storyboard: 'Storyboard',
     assets: 'Assets',
+    asset_tweak: 'Tweak image',
     shots: 'Shots',
     insert_scenes: 'Add scenes',
     caption: 'Caption',
@@ -85,6 +89,7 @@
   const KIND_ICONS: Record<string, typeof History> = {
     storyboard: Images,
     assets: ImagePlus,
+    asset_tweak: Images,
     shots: LayoutGrid,
     insert_scenes: LayoutGrid,
     caption: Captions,

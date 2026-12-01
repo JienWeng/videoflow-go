@@ -385,8 +385,9 @@ func (s *Server) chatIntent(ctx context.Context, turn *chatTurn, res *agents.Cha
 	action = s.resolveChatVideoActions(ctx, turn, res, action, intent)
 	action = s.resolveChatServiceActions(turn, res, action, intent)
 	action = s.resolveChatCharacterSheets(turn, res, action, intent)
-	chatIntentTargets(turn, res, action, intent)
+	s.chatIntentTargets(turn, res, action, intent)
 	action = resolveChatInsertScenes(turn, res, action, intent)
+	action = s.resolveChatCRUDActions(turn, res, action, intent)
 	action = resolveChatSpeechRepair(turn, res, action, intent)
 	action = s.resolveChatAIEdit(turn, res, action, intent)
 	action = chatGuardSelection(turn, res, action, selectionApplies, intent)
@@ -555,6 +556,9 @@ func (s *Server) applyChatCreativeBrief(turn *chatTurn, res *agents.ChatIntentRe
 func chatCharacterChanges(res *agents.ChatIntentResponse) map[string]string {
 	changes := map[string]string{}
 	if c := res.CharacterChanges; c != nil {
+		if name := strings.TrimSpace(c.Name); name != "" && len(name) <= 120 {
+			changes["name"] = name
+		}
 		for key, value := range map[string]string{"appearance": c.Appearance, "description": c.Description, "personality": c.Personality} {
 			if v := strings.TrimSpace(value); v != "" && len(v) <= 4000 {
 				changes[key] = v
@@ -824,7 +828,7 @@ func (s *Server) resolveChatCharacterSheets(turn *chatTurn, res *agents.ChatInte
 
 // chatIntentTargets fills the asset type, scene count and the scene, character and
 // finished video the planner named, matching IDs first and scene titles as a fallback.
-func chatIntentTargets(turn *chatTurn, res *agents.ChatIntentResponse, action string, intent map[string]interface{}) {
+func (s *Server) chatIntentTargets(turn *chatTurn, res *agents.ChatIntentResponse, action string, intent map[string]interface{}) {
 	scenes, chars, progress := turn.scenes, turn.chars, turn.progress
 	switch res.AssetType {
 	case "prop", "location", "background", "other":
@@ -851,8 +855,20 @@ func chatIntentTargets(turn *chatTurn, res *agents.ChatIntentResponse, action st
 		}
 	}
 	for _, character := range chars {
-		if character.ID == res.CharacterID || (res.CharacterID == "" && len(chars) == 1) {
+		if character.ID == res.CharacterID || (res.CharacterID == "" && len(chars) == 1) || (res.CharacterID != "" && strings.EqualFold(strings.TrimSpace(res.CharacterID), strings.TrimSpace(character.Name))) {
 			intent["character_id"] = character.ID
+			break
+		}
+	}
+	if shotID := strings.TrimSpace(res.ShotID); shotID != "" {
+		if shot, err := s.database.GetShot(shotID); err == nil {
+			for _, sc := range scenes {
+				if sc.ID == shot.SceneID {
+					intent["shot_id"] = shot.ID
+					intent["scene_id"] = sc.ID
+					break
+				}
+			}
 		}
 	}
 	for _, output := range turn.outputs {
@@ -869,14 +885,38 @@ func chatGuardSelection(turn *chatTurn, res *agents.ChatIntentResponse, action s
 		return action
 	}
 	// Outside the selection only a clearly named target or a project-level step may run.
-	named := action == "generate_script" || action == "insert_scenes" || action == "generate_image" || action == "style_ingest" || action == "generate_storyboards" || (action == "set_scene_background" && (strings.TrimSpace(res.AssetID) != "" || len(res.SceneIDs) > 0))
+	named := action == "generate_script" || action == "insert_scenes" || action == "create_character" || action == "delete_episode" || action == "reorder_scenes" || action == "generate_image" || action == "style_ingest" || action == "generate_storyboards" || (action == "set_scene_background" && (strings.TrimSpace(res.AssetID) != "" || len(res.SceneIDs) > 0))
 	for _, scene := range turn.scenes {
 		if sceneScopedAction(action) && res.SceneID != "" && (scene.ID == res.SceneID || strings.EqualFold(strings.TrimSpace(res.SceneID), strings.TrimSpace(scene.Title))) {
 			named = true
 		}
 	}
+	if action == "manage_scene_cast" {
+		if ids, _ := intent["scene_ids"].([]string); len(ids) > 0 && len(res.SceneIDs) > 0 {
+			named = true
+		}
+	}
 	for _, character := range turn.chars {
-		if (action == "generate_character_reference" || action == "update_character") && res.CharacterID == character.ID {
+		if (action == "generate_character_reference" || action == "update_character" || action == "delete_character") &&
+			res.CharacterID != "" &&
+			(res.CharacterID == character.ID || strings.EqualFold(strings.TrimSpace(res.CharacterID), strings.TrimSpace(character.Name))) {
+			named = true
+		}
+	}
+	if action == "tweak_asset" || action == "update_asset" || action == "delete_asset" || action == "manage_asset_link" {
+		if strings.TrimSpace(res.AssetID) != "" {
+			if aid, _ := intent["asset_id"].(string); aid != "" {
+				named = true
+			}
+		}
+	}
+	if action == "refine_shot" || action == "render_shot" || action == "delete_shot" {
+		if sid, _ := intent["shot_id"].(string); sid != "" && strings.TrimSpace(res.ShotID) != "" {
+			named = true
+		}
+	}
+	if action == "retry_render" || action == "delete_output" || action == speechRepairAction {
+		if oid, _ := intent["output_id"].(string); oid != "" && strings.TrimSpace(res.OutputID) != "" {
 			named = true
 		}
 	}
@@ -903,21 +943,43 @@ func (s *Server) pinChatSelection(turn *chatTurn, res *agents.ChatIntentResponse
 	}
 	switch selected.Kind {
 	case "character":
-		if _, named := intent["character_id"]; !named || res.CharacterID == "" || action == "generate_character_reference" || action == "update_character" {
+		if _, named := intent["character_id"]; !named || res.CharacterID == "" || action == "generate_character_reference" || action == "update_character" || action == "delete_character" {
 			intent["character_id"] = selected.ID
 		}
+		if action == "manage_scene_cast" && len(res.CharacterIDs) == 0 && strings.TrimSpace(res.CharacterID) == "" {
+			intent["character_id"] = selected.ID
+			intent["character_ids"] = []string{selected.ID}
+			if c := matchChatCharacter(turn, selected.ID); c != nil {
+				intent["characters"] = []map[string]string{{"id": c.ID, "name": c.Name}}
+			}
+		}
 	case "scene":
-		if action == "generate_scenes" || action == "refine_scene" || action == "render_scene" || action == "audit_storyboard" || action == "storyboard" || action == "generate_shots" || action == "delete_scene" || action == makeVoiceTracksAction || (action == "set_scene_background" && len(res.SceneIDs) == 0) {
+		if action == "generate_scenes" || action == "refine_scene" || action == "render_scene" || action == "audit_storyboard" || action == "storyboard" || action == "generate_shots" || action == "delete_scene" || action == "create_shot" || action == "reorder_shots" || (action == "manage_scene_cast" && len(res.SceneIDs) == 0) || (action == "manage_asset_link" && strings.TrimSpace(res.ShotID) == "") || (action == "delete_shot" && strings.TrimSpace(res.ShotID) == "") || action == makeVoiceTracksAction || (action == "set_scene_background" && len(res.SceneIDs) == 0) {
 			intent["scene_id"] = selected.ID
 		}
 	case "shot":
-		if action == "refine_shot" || action == "render_shot" {
-			shot, _ := s.database.GetShot(selected.ID)
-			intent["shot_id"] = shot.ID
-			intent["scene_id"] = shot.SceneID
+		if action == "refine_shot" || action == "render_shot" || action == "delete_shot" || (action == "manage_asset_link" && strings.TrimSpace(res.ShotID) == "") {
+			if shot, err := s.database.GetShot(selected.ID); err == nil {
+				intent["shot_id"] = shot.ID
+				intent["scene_id"] = shot.SceneID
+			}
+		} else if action == "reorder_shots" {
+			if shot, err := s.database.GetShot(selected.ID); err == nil {
+				intent["scene_id"] = shot.SceneID
+			}
+		}
+	case "asset":
+		if (action == "tweak_asset" || action == "update_asset" || action == "delete_asset" || action == "manage_asset_link" || action == "set_scene_background") && strings.TrimSpace(res.AssetID) == "" {
+			intent["asset_id"] = selected.ID
+			if a := s.matchChatAsset(turn, selected.ID); a != nil {
+				intent["asset_name"] = a.Name
+				if imageAsset(a.FilePath) {
+					intent["asset_url"] = "/" + a.FilePath
+				}
+			}
 		}
 	case "output":
-		if action == "retry_render" {
+		if action == "retry_render" || action == "delete_output" {
 			intent["output_id"] = selected.ID
 		}
 	}
@@ -928,10 +990,28 @@ func (s *Server) pinChatSelection(turn *chatTurn, res *agents.ChatIntentResponse
 // proposal.
 func (s *Server) chatResponse(turn *chatTurn, intent map[string]interface{}, binding directorBinding, snapshot *directorContext) (map[string]interface{}, *chatTurnError) {
 	projectID := turn.projectID
+	rawAssets := s.turnAssets(turn)
+	assetOptions := make([]map[string]any, 0, len(rawAssets))
+	for _, a := range rawAssets {
+		assetOptions = append(assetOptions, map[string]any{
+			"id":          a.ID,
+			"name":        a.Name,
+			"type":        a.Type,
+			"description": a.Description,
+			"file_path":   a.FilePath,
+			"is_image":    imageAsset(a.FilePath),
+		})
+	}
+	episodes := turn.episodes
+	if episodes == nil {
+		episodes = []seriesEpisode{}
+	}
 	options := map[string]interface{}{
 		"scenes":     turn.sceneOptions,
 		"characters": turn.charOptions,
 		"outputs":    turn.outputs,
+		"assets":     assetOptions,
+		"episodes":   episodes,
 	}
 
 	state, err := s.projectState(projectID)
@@ -970,7 +1050,7 @@ func canonicalChatAction(action string) string {
 	switch action {
 	case "create_script", "add_scene":
 		return "generate_script"
-	case "open_editor", "finish_video", "render_scenes", "check_video", "stop_waiting", "switch_video_service", "clear_failed_videos", "set_music", standInAction, setSoundModeAction, makeVoiceTracksAction, approveClipsAction, "update_character", "generate_image", "generate_character_reference", "generate_character_references", "generate_script", "insert_scenes", "generate_scenes", "generate_shots", "audit_storyboard", "storyboard", "render_scene", "render_shot", "retry_render", "generate_assets", "refine_scene", "refine_shot", "delete_scene", "style_ingest", "plan_assets", "fit_script", "set_scene_background", "generate_storyboards", speechRepairAction, aiEditAction:
+	case "open_editor", "finish_video", "render_scenes", "check_video", "stop_waiting", "switch_video_service", "clear_failed_videos", "set_music", standInAction, setSoundModeAction, makeVoiceTracksAction, approveClipsAction, "update_character", "create_character", "delete_character", "manage_scene_cast", "manage_asset_link", "create_shot", "delete_shot", "reorder_shots", "reorder_scenes", "tweak_asset", "update_asset", "delete_asset", "delete_episode", "delete_output", "generate_image", "generate_character_reference", "generate_character_references", "generate_script", "insert_scenes", "generate_scenes", "generate_shots", "audit_storyboard", "storyboard", "render_scene", "render_shot", "retry_render", "generate_assets", "refine_scene", "refine_shot", "delete_scene", "style_ingest", "plan_assets", "fit_script", "set_scene_background", "generate_storyboards", speechRepairAction, aiEditAction:
 		return action
 	default:
 		return "unknown"
@@ -979,7 +1059,7 @@ func canonicalChatAction(action string) string {
 
 func sceneScopedAction(action string) bool {
 	switch action {
-	case "generate_scenes", "storyboard", "audit_storyboard", "render_scene", "generate_shots", "refine_scene", "generate_assets", "plan_assets", "fit_script", "set_scene_background", makeVoiceTracksAction:
+	case "generate_scenes", "storyboard", "audit_storyboard", "render_scene", "generate_shots", "refine_scene", "delete_scene", "create_shot", "delete_shot", "reorder_shots", "manage_scene_cast", "manage_asset_link", "generate_assets", "plan_assets", "fit_script", "set_scene_background", makeVoiceTracksAction:
 		return true
 	}
 	return false
@@ -1060,10 +1140,10 @@ const retiredClipReply = "I can't make a one-off clip straight from a picture an
 
 func chatMode(auto, full bool) string {
 	if full {
-		return "full auto: the user wants the finished video end-to-end with as few clicks as possible. For a new story they confirm the plan once; the app then makes character pictures, Scene 1 and hard-cut opening images (chained scenes skip throwaway storyboards), auto-remakes bad pictures once, renders chained videos, automatically retries a flagged speech clip OR visually bad clip once, runs ai_edit once, joins with captions and music, and exports the final video, using image and video credits. Say that confirming is the only click. Free planning steps and check_video start by themselves, and finish_video, render_scenes, generate_character_references, generate_character_reference, insert_scenes, generate_scenes, storyboard, audit_storyboard, generate_assets, render_scene, render_shot, retry_render, generate_image, replace_real_people, make_voice_tracks, approve_clips and fit_script start by themselves as soon as they are ready (fit_script also saves the fitted lines); repair_clip_speech also starts by itself, but only once per clip: it is the one automatic re-render a clip whose speech the check flagged gets, and after it the clip is asked about; finishing the video also runs ai_edit once and keeps its proposal only when every check passes, and an ai_edit card starts by itself; only delete_scene and edits to a character's details wait for the user; finish_video and render_scenes first make the missing reference pictures of the scenes' characters, all at once, so never offer per-character picture buttons first. Decide every detail yourself and never ask the user to press per-scene buttons. The only questions allowed are the one plan confirmation, a destructive step, a required input that is missing, and about a flagged clip: for its speech only once its one automatic retry is done (say you already shortened the line and re-rendered it once) or when it spoke the wrong language or nothing; any other question is overruled and the step goes ahead."
+		return "full auto: the user wants the finished video end-to-end with as few clicks as possible. For a new story they confirm the plan once; the app then makes character pictures, Scene 1 and hard-cut opening images (chained scenes skip throwaway storyboards), auto-remakes bad pictures once, renders chained videos, automatically retries a flagged speech clip OR visually bad clip once, runs ai_edit once, joins with captions and music, and exports the final video, using image and video credits. Say that confirming is the only click. Free planning and CRUD steps (insert_scenes, create_character, manage_scene_cast, manage_asset_link, create_shot, reorder_shots, reorder_scenes, update_asset) and check_video start by themselves, and finish_video, render_scenes, generate_character_references, generate_character_reference, generate_scenes, storyboard, tweak_asset, audit_storyboard, generate_assets, render_scene, render_shot, retry_render, generate_image, replace_real_people, make_voice_tracks, approve_clips and fit_script start by themselves as soon as they are ready (fit_script also saves the fitted lines); repair_clip_speech also starts by itself, but only once per clip: it is the one automatic re-render a clip whose speech the check flagged gets, and after it the clip is asked about; finishing the video also runs ai_edit once and keeps its proposal only when every check passes, and an ai_edit card starts by itself; only destructive deletes (delete_scene, delete_character, delete_shot, delete_asset, delete_episode, delete_output) and edits to a character's details wait for the user; finish_video and render_scenes first make the missing reference pictures of the scenes' characters, all at once, so never offer per-character picture buttons first. Decide every detail yourself and never ask the user to press per-scene buttons. The only questions allowed are the one plan confirmation, a destructive step, a required input that is missing, and about a flagged clip: for its speech only once its one automatic retry is done (say you already shortened the line and re-rendered it once) or when it spoke the wrong language or nothing; any other question is overruled and the step goes ahead."
 	}
 	if auto {
-		return "auto: free steps (review images first — insert_scenes, refine_scene, refine_shot, generate_shots, plan_assets, set_scene_background, check_video, approve_clips) and opening image prep (generate_character_references, generate_character_reference, storyboard, generate_storyboards) start by themselves so opening photos are ready fast, then ALWAYS pause before any video rendering (render_scene, render_scenes, finish_video) so the user can review and tweak pictures, backgrounds, and start/end transitions before spending video credits. Steps that render or delete things still wait for the user's click, and so does fit_script (the user sees the script before and after and chooses), and so does repair_clip_speech (the user sees the shorter lines and the price of the new clip, then chooses), and so does ai_edit (a proposal the user accepts or discards); say so. Decide details yourself and do not ask for confirmation of free or opening-image steps."
+		return "auto: free steps (review images first — insert_scenes, create_character, manage_scene_cast, manage_asset_link, create_shot, reorder_shots, reorder_scenes, update_asset, refine_scene, refine_shot, generate_shots, plan_assets, set_scene_background, check_video, approve_clips) and opening image prep (generate_character_references, generate_character_reference, storyboard, generate_storyboards, tweak_asset) start by themselves so opening photos are ready fast, then ALWAYS pause before any video rendering (render_scene, render_scenes, finish_video) so the user can review and tweak pictures, backgrounds, and start/end transitions before spending video credits. Steps that render or delete things (delete_scene, delete_character, delete_shot, delete_asset, delete_episode, delete_output) still wait for the user's click, and so does fit_script (the user sees the script before and after and chooses), and so does repair_clip_speech (the user sees the shorter lines and the price of the new clip, then chooses), and so does ai_edit (a proposal the user accepts or discards); say so. Decide details yourself and do not ask for confirmation of free or opening-image steps."
 	}
 	return "manual: every step waits for the user to press its button (planning, images, backgrounds, and video renders), except approve_clips, which starts by itself when the user asks to approve the videos; say you are approving them now."
 }

@@ -1470,10 +1470,11 @@
       ];
       return;
     }
-    if (ctx.action === 'storyboard' || ctx.action === 'generate_assets' || ctx.action === 'generate_image') {
-      const ids = rj.asset_ids ?? (rj.asset_id ? [rj.asset_id] : []);
+    if (ctx.action === 'storyboard' || ctx.action === 'generate_assets' || ctx.action === 'generate_image' || ctx.action === 'tweak_asset') {
+      const ids = rj.asset_ids ?? (rj.asset_id ? [rj.asset_id] : ctx.assetId ? [ctx.assetId] : []);
       const thumbs = await assetThumbs(ids);
       if (thumbs.length) m.thumbs = thumbs;
+      if (ctx.action === 'tweak_asset') m.text = 'Image updated in place.';
       m.chips = [{ label: 'View in Assets', href: '/library?tab=media' }];
     }
   }
@@ -1764,6 +1765,29 @@
           text: 'Scene deleted. Next:',
           chips: computeChips(graphData, styleData, null).slice(0, 2)
         };
+      case 'create_character':
+        return {
+          role: 'assistant',
+          text: 'Character added. Want me to generate reference pictures next?',
+          chips: [
+            { label: 'Make pictures for all characters', send: 'Make pictures for all missing characters' },
+            { label: 'View characters', href: '/library?tab=characters' }
+          ]
+        };
+      case 'delete_character':
+      case 'manage_scene_cast':
+      case 'manage_asset_link':
+      case 'create_shot':
+      case 'delete_shot':
+      case 'reorder_shots':
+      case 'reorder_scenes':
+      case 'update_asset':
+      case 'delete_asset':
+      case 'delete_episode':
+      case 'delete_output': {
+        const chips = computeChips(graphData, styleData, null).slice(0, 2);
+        return chips.length ? { role: 'assistant', text: 'Updated. Next:', chips } : null;
+      }
       default:
         return null;
     }
@@ -1801,7 +1825,7 @@
       return;
     }
     if (!ctx) return;
-    if (['generate_script', 'insert_scenes', 'generate_character_reference', 'generate_character_references'].includes(ctx.action)) return;
+    if (['generate_script', 'insert_scenes', 'tweak_asset', 'generate_character_reference', 'generate_character_references'].includes(ctx.action)) return;
     const follow = buildFollowUp(ctx);
     if (follow) messages.push(follow);
   }
@@ -1823,7 +1847,17 @@
       const c = options?.characters?.find(x => x.id === intent.character_id);
       lines.push(`Character: ${c?.name ?? 'Selected character'}`);
     }
+    if (intent.asset_id) {
+      const a = options?.assets?.find(x => x.id === intent.asset_id);
+      lines.push(`Asset: ${intent.asset_name ?? a?.name ?? intent.asset_id}`);
+    }
+    if (intent.script_id && intent.episode_title) {
+      lines.push(`Episode: ${intent.episode_title}`);
+    }
+    if (intent.operation) lines.push(`Operation: ${intent.operation}`);
     if (intent.shot_id) lines.push('Shot: selected shot');
+    if (intent.shot_ids?.length) lines.push(`Shots: ${intent.shot_ids.length}`);
+    if (intent.scene_ids?.length) lines.push(`Scenes: ${intent.scene_ids.length}`);
     if (intent.output_id) {
       const o = options?.outputs?.find(x => x.id === intent.output_id);
       const file = o?.video?.split('/').pop();

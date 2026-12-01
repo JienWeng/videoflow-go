@@ -94,6 +94,66 @@ func (d *DB) DeleteScene(id string) error {
 	return err
 }
 
+// ReorderScenes updates scene_order values in projectID according to orderedIDs, keeping
+// any omitted scenes (such as other episodes) in their existing relative positions.
+func (d *DB) ReorderScenes(projectID string, orderedIDs []string) error {
+	if len(orderedIDs) < 2 {
+		return fmt.Errorf("at least 2 scene IDs are required to reorder")
+	}
+	want := make(map[string]bool, len(orderedIDs))
+	for _, id := range orderedIDs {
+		if id == "" || want[id] {
+			return fmt.Errorf("invalid or duplicate scene ID %q", id)
+		}
+		want[id] = true
+	}
+	return d.withTx(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id FROM scenes WHERE project_id = ? ORDER BY scene_order ASC, created_at ASC, id ASC`, projectID)
+		if err != nil {
+			return err
+		}
+		var existing []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			existing = append(existing, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+
+		known := make(map[string]bool, len(existing))
+		var slots []int
+		for i, id := range existing {
+			known[id] = true
+			if want[id] {
+				slots = append(slots, i)
+			}
+		}
+		for _, id := range orderedIDs {
+			if !known[id] {
+				return fmt.Errorf("scene %q not found in project", id)
+			}
+		}
+		reordered := append([]string(nil), existing...)
+		for k, id := range orderedIDs {
+			reordered[slots[k]] = id
+		}
+		now := time.Now().UTC()
+		for order, id := range reordered {
+			if _, err := tx.Exec(`UPDATE scenes SET scene_order = ?, updated_at = ? WHERE id = ? AND project_id = ?`, order, now, id, projectID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // --- Shots ---
 
 const shotColumns = `id, scene_id, shot_order, duration, prompt, camera, movement, asset_ids_json, shot_json, created_at, updated_at`

@@ -511,16 +511,22 @@ type ChatIntentResponse struct {
 	SceneCount    int            `json:"scene_count,omitempty"`
 	SceneID       string         `json:"scene_id,omitempty"`
 	AfterSceneID  string         `json:"after_scene_id,omitempty"`
+	ShotID        string         `json:"shot_id,omitempty"`
+	ShotIDs       []string       `json:"shot_ids,omitempty"`
 	CharacterID   string         `json:"character_id,omitempty"`
 	// CharacterIDs names the characters generate_character_references draws; empty means
 	// every character without a reference picture.
 	CharacterIDs []string `json:"character_ids,omitempty"`
 	AssetID      string   `json:"asset_id,omitempty"`
 	OutputID     string   `json:"output_id,omitempty"`
+	ScriptID     string   `json:"script_id,omitempty"`
+	Operation    string   `json:"operation,omitempty"`
 	EditorPanel  string   `json:"editor_panel,omitempty"`
 	// UserLanguage is the ISO 639-1 code of the language the user writes in.
 	UserLanguage     string            `json:"user_language,omitempty"`
 	CharacterChanges *CharacterChanges `json:"character_changes,omitempty"`
+	AssetChanges     *AssetChanges     `json:"asset_changes,omitempty"`
+	ShotDetails      *ShotDetails      `json:"shot_details,omitempty"`
 	// EpisodeNumber names the episode a finish_video or render_scenes request is about (0 = newest).
 	EpisodeNumber int `json:"episode_number,omitempty"`
 	// SceneIDs names the scenes render_scenes makes; empty means every scene of the
@@ -583,9 +589,24 @@ type RememberItem struct {
 
 // CharacterChanges is the full rewritten text of each saved character field the user wants changed.
 type CharacterChanges struct {
+	Name        string `json:"name,omitempty"`
 	Appearance  string `json:"appearance,omitempty"`
 	Description string `json:"description,omitempty"`
 	Personality string `json:"personality,omitempty"`
+}
+
+// AssetChanges holds editable metadata fields for update_asset.
+type AssetChanges struct {
+	Name        string `json:"name,omitempty"`
+	Type        string `json:"type,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// ShotDetails carries optional timing and camera metadata for create_shot.
+type ShotDetails struct {
+	Duration int    `json:"duration,omitempty"`
+	Camera   string `json:"camera,omitempty"`
+	Movement string `json:"movement,omitempty"`
 }
 
 // chatSystemPrompt is the assistant's standing instructions, kept in its own file so

@@ -80,18 +80,20 @@ func (s *Server) chatSelectionContext(project string, selected *chatSelection) (
 
 func selectedChatActionAllowed(kind, action string) bool {
 	switch action {
-	case "unknown", "open_editor", "finish_video", "render_scenes", "generate_character_references", "check_video", "stop_waiting", "switch_video_service", "clear_failed_videos", "set_music", "insert_scenes", standInAction, aiEditAction, setSoundModeAction, approveClipsAction:
+	case "unknown", "open_editor", "finish_video", "render_scenes", "generate_character_references", "check_video", "stop_waiting", "switch_video_service", "clear_failed_videos", "set_music", "insert_scenes", "create_character", "delete_episode", "reorder_scenes", standInAction, aiEditAction, setSoundModeAction, approveClipsAction:
 		return true
 	}
 	switch kind {
 	case "scene":
-		return action == "refine_scene" || action == "render_scene" || action == "audit_storyboard" || action == "storyboard" || action == "generate_shots" || action == "delete_scene" || action == speechRepairAction || action == makeVoiceTracksAction
+		return action == "refine_scene" || action == "render_scene" || action == "audit_storyboard" || action == "storyboard" || action == "generate_shots" || action == "delete_scene" || action == "manage_scene_cast" || action == "manage_asset_link" || action == "create_shot" || action == "delete_shot" || action == "reorder_shots" || action == speechRepairAction || action == makeVoiceTracksAction
 	case "shot":
-		return action == "refine_shot" || action == "render_shot"
+		return action == "refine_shot" || action == "render_shot" || action == "delete_shot" || action == "manage_asset_link" || action == "reorder_shots"
+	case "asset":
+		return action == "tweak_asset" || action == "update_asset" || action == "delete_asset" || action == "manage_asset_link" || action == "set_scene_background"
 	case "output":
-		return action == "retry_render" || action == speechRepairAction
+		return action == "retry_render" || action == "delete_output" || action == speechRepairAction
 	case "character":
-		return action == "generate_script" || action == "generate_character_reference" || action == "update_character"
+		return action == "generate_script" || action == "generate_character_reference" || action == "update_character" || action == "delete_character" || action == "manage_scene_cast"
 	}
 	return false
 }

@@ -256,6 +256,7 @@ func (s *Server) registerSceneRoutes() {
 	s.router.Get("/stages", s.handleStages)
 	s.router.Post("/scenes", s.handleCreateScene)
 	s.router.Post("/scenes/insert", s.handleInsertScenes)
+	s.router.Put("/scenes/order", s.handleReorderScenes)
 	s.router.Get("/scenes/{id}", s.handleGetScene)
 	s.router.Patch("/scenes/{id}", s.handleUpdateScene)
 	s.router.Put("/scenes/{id}/style", s.handleSceneStyle)

@@ -22,3 +22,22 @@ test('unsupported actions map to unknown and supported scene actions stay runnab
   assert.equal(normalizeChatIntent({ action: 'set_scene_background' }).action, 'set_scene_background');
   assert.equal(normalizeChatIntent({ action: 'generate_storyboards' }).action, 'generate_storyboards');
 });
+test('all direct CRUD chat actions remain supported and normalize cleanly', () => {
+  for (const action of [
+    'create_character',
+    'delete_character',
+    'manage_scene_cast',
+    'manage_asset_link',
+    'create_shot',
+    'delete_shot',
+    'reorder_shots',
+    'reorder_scenes',
+    'tweak_asset',
+    'update_asset',
+    'delete_asset',
+    'delete_episode',
+    'delete_output'
+  ]) {
+    assert.equal(normalizeChatIntent({ action }).action, action);
+  }
+});

@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 
 	"videoflow-go/internal/models"
@@ -41,15 +43,55 @@ func (s *Server) handleListShots(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateShot(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
 	sceneID := chi.URLParam(r, "id")
-	var shot models.Shot
-	if err := decodeJSON(w, r, &shot, 0); err != nil {
+	scene, err := s.database.GetScene(sceneID)
+	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
+		http.Error(w, "scene not found", http.StatusNotFound)
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, defaultJSONLimit))
+	if err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
+	var shot models.Shot
+	var meta struct {
+		ShotOrder *int `json:"shot_order"`
+	}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &shot); err != nil {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+	}
 	shot.SceneID = sceneID
+	if meta.ShotOrder == nil {
+		existing, _ := s.database.ListShots(sceneID)
+		if len(existing) == 0 {
+			shot.ShotOrder = 0
+		} else {
+			maxOrder := existing[0].ShotOrder
+			for _, ex := range existing[1:] {
+				if ex.ShotOrder > maxOrder {
+					maxOrder = ex.ShotOrder
+				}
+			}
+			shot.ShotOrder = maxOrder + 1
+		}
+	}
 	if shot.Duration <= 0 {
 		shot.Duration = 5
+	} else if shot.Duration > 12 {
+		shot.Duration = 12
 	}
 	if err := s.database.CreateShot(&shot); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -86,7 +128,22 @@ func (s *Server) handleUpdateShot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteShot(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
 	id := chi.URLParam(r, "id")
+	shot, err := s.database.GetShot(id)
+	if err != nil {
+		http.Error(w, "shot not found", http.StatusNotFound)
+		return
+	}
+	scene, err := s.database.GetScene(shot.SceneID)
+	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
+		http.Error(w, "shot not found", http.StatusNotFound)
+		return
+	}
 	if err := s.database.DeleteShot(id); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

@@ -20,10 +20,28 @@ export interface ChatOption {
   scene_order?: number;
 }
 
+export interface ChatAssetOption {
+  id: string;
+  name: string;
+  type: string;
+  description?: string;
+  file_path: string;
+  is_image?: boolean;
+}
+
+export interface ChatEpisodeOption {
+  script_id: string;
+  number: number;
+  title: string;
+  scene_count: number;
+}
+
 export interface ChatOptions {
   scenes: ChatOption[];
   characters: ChatOption[];
   outputs: ChatOption[];
+  assets?: ChatAssetOption[];
+  episodes?: ChatEpisodeOption[];
 }
 
 /** A video service the assistant offers to switch to (switch_video_service). */
@@ -48,12 +66,18 @@ export interface ChatIntent {
   asset_type?: string;
   asset_id?: string;
   asset_name?: string;
+  asset_url?: string;
+  asset_changes?: Record<string, string>;
+  operation?: string;
   director_proposal?: string;
   scene_id?: string | null;
   after_scene_id?: string | null;
   character_id?: string | null;
   cast_ids?: string[];
   shot_id?: string | null;
+  shot_ids?: string[];
+  shots?: { id: string; shot_order: number; prompt: string }[];
+  shot_details?: { duration?: number; camera?: string; movement?: string };
   output_id?: string | null;
   language?: string | null;
   idea?: string | null;
@@ -61,6 +85,8 @@ export interface ChatIntent {
   scene_count?: number | null;
   confidence?: number;
   script_id?: string;
+  episode_number?: number;
+  episode_title?: string;
   scene_ids?: string[];
   scenes?: { id: string; title: string; duration?: number }[];
   job_id?: string;
@@ -169,6 +195,9 @@ export interface RunContext {
   action: string;
   characterId?: string;
   sceneId?: string;
+  shotId?: string;
+  assetId?: string;
+  scriptId?: string;
   outputId?: string;
 }
 
