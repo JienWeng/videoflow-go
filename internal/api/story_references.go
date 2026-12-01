@@ -197,12 +197,17 @@ func (s *Server) storyboardStory(ctx context.Context, scenes []models.Scene, ski
 		if s.sceneUsesReferences(sceneCtx, scene) {
 			continue
 		}
-		if skipChained && i > 0 && s.shouldChainFromPrevious(&scenes[i-1], scene) {
+		samePlace := i > 0 && s.shouldChainFromPrevious(&scenes[i-1], scene)
+		if skipChained && samePlace {
 			continue
 		}
 		if i > 0 {
 			if frame, fromClip := s.previousScenePicture(sceneCtx, &scenes[i-1]); frame != "" {
-				if _, err = autopilotKeyframeMaker(s, sceneCtx, scene, frame, continuityNote(scenes[i-1].Title, fromClip)); err != nil {
+				note := styleContinuityNote(scenes[i-1].Title, fromClip)
+				if samePlace {
+					note = continuityNote(scenes[i-1].Title, fromClip)
+				}
+				if _, err = autopilotKeyframeMaker(s, sceneCtx, scene, frame, note); err != nil {
 					return made, err
 				}
 				made++

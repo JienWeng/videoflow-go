@@ -130,3 +130,21 @@ func TestMusicRoomIsAnEighthOfTheClipWithinBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestTailBufferBounds(t *testing.T) {
+	want := map[float64]float64{
+		2:  0,
+		3:  0.8,
+		4:  0.8,
+		8:  0.96,
+		9:  1.08,
+		10: 1.2,
+		12: 1.2,
+		15: 1.2,
+	}
+	for seconds, w := range want {
+		if got := TailBuffer(seconds); got != w {
+			t.Errorf("TailBuffer(%v) = %v, want %v", seconds, got, w)
+		}
+	}
+}

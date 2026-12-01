@@ -31,7 +31,7 @@ import (
 // autopilotKeyframeMaker draws and attaches one keyframe; tests replace it.
 var autopilotKeyframeMaker = (*Server).makeContinuityKeyframe
 
-// continuityNote is what a keyframe is told about the scene before it.
+// continuityNote is what a keyframe is told about the scene before it when continuing in the same place.
 func continuityNote(previous string, fromClip bool) string {
 	if previous == "" {
 		return ""
@@ -41,6 +41,19 @@ func continuityNote(previous string, fromClip bool) string {
 		source = "the last frame of its clip"
 	}
 	return fmt.Sprintf("\nContinuity: this scene follows straight on from “%s”; the last reference image is %s. Keep the same characters, faces, clothes, look, lighting and where everyone stands, unless this scene says otherwise.", previous, source)
+}
+
+// styleContinuityNote is used for unchained scenes in a new location: preserve visual style
+// and character designs without carrying over the previous scene's setting or staging.
+func styleContinuityNote(previous string, fromClip bool) string {
+	if previous == "" {
+		return ""
+	}
+	source := "its opening keyframe"
+	if fromClip {
+		source = "the last frame of its clip"
+	}
+	return fmt.Sprintf("\nStyle continuity: this scene follows “%s”; the last reference image is %s. Keep the same characters, faces, clothes, rendering style and colour palette, while establishing this scene's own distinct setting, lighting and camera framing.", previous, source)
 }
 
 // makeContinuityKeyframe draws a scene's keyframe with the previous scene's picture
@@ -202,12 +215,16 @@ func (a *autopilotRunner) makeKeyframes(ctx context.Context, adopted map[string]
 			return err
 		}
 		scene := &a.scenes[i]
-		previous, frame, fromClip := "", "", false
+		previous, frame, fromClip, note := "", "", false, ""
 		if i > 0 {
 			previous = a.scenes[i-1].Title
 			frame, fromClip = a.s.previousScenePicture(ctx, &a.scenes[i-1])
 			if frame == "" {
 				previous = ""
+			} else if a.s.shouldChainFromPrevious(&a.scenes[i-1], scene) {
+				note = continuityNote(previous, fromClip)
+			} else {
+				note = styleContinuityNote(previous, fromClip)
 			}
 		}
 		text := fmt.Sprintf("Making keyframe %d of %d: the opening picture of “%s”, which its video starts from", n+1, len(needs), scene.Title)
@@ -215,7 +232,7 @@ func (a *autopilotRunner) makeKeyframes(ctx context.Context, adopted map[string]
 			text += fmt.Sprintf(", continuing from “%s”", previous)
 		}
 		a.stage(text)
-		if _, err := autopilotKeyframeMaker(a.s, ctx, scene, frame, continuityNote(previous, fromClip)); err != nil {
+		if _, err := autopilotKeyframeMaker(a.s, ctx, scene, frame, note); err != nil {
 			return fmt.Errorf("couldn't make the keyframe for “%s”: %w. The keyframes already made are kept; ask me again to carry on, and no video was paid for", scene.Title, err)
 		}
 		a.notes.keyframesMade++

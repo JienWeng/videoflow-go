@@ -99,3 +99,18 @@ func TestSpeechCheckWithoutSpeech(t *testing.T) {
 		t.Fatalf("%+v", chatter)
 	}
 }
+
+func TestSpeechCheckCatchesCutoffWithinExtendedTailMargin(t *testing.T) {
+	lines := []timedLine{
+		{ID: "l1", Language: "Chinese", Text: "我们飞起来了", Start: 8.0, End: 9.8},
+	}
+	// Unfinished words stopping at 9.65s of a 10s clip (0.35s from end < audioCutMargin 0.40s).
+	words := spoken("我们", 8.2, 8.8, "飞起", 8.9, 9.65)
+	r := judgeClipAudio(lines, words, 10, "Omni")
+	if r.Verdict != verdictFix || !hasIssue(r.Issues, "speech_cut_off") || !r.Audio.CutOff || r.Audio.Lines[0].Status != audioLineCutOff {
+		t.Fatalf("expected cutoff caught at 9.65s of 10s clip: %+v", r)
+	}
+	if !strings.Contains(r.Retry.Change, "8.8 s") {
+		t.Fatalf("expected tail-buffer retry target around 8.8 s, got %q", r.Retry.Change)
+	}
+}

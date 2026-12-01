@@ -6,7 +6,9 @@ import (
 	"math"
 	"strings"
 
+	"videoflow-go/internal/costs"
 	"videoflow-go/internal/providers"
+	"videoflow-go/internal/speech"
 )
 
 // Speech check: after a clip is made with its own sound, the clip is listened to with
@@ -27,7 +29,7 @@ const audioCheckVersion = "audio-check-1"
 const (
 	// audioCutMargin: speech whose last word ends this close to the clip's end runs
 	// into the cut. With the line unfinished it was cut off.
-	audioCutMargin = 0.25
+	audioCutMargin = 0.40
 	// audioWordsKept is the similarity from which a line counts as said as written;
 	// below audioWordsLost the words are mostly different.
 	audioWordsKept = heardWordingKept
@@ -191,7 +193,7 @@ func judgeClipAudio(lines []timedLine, words []providers.SpokenWord, length floa
 		}
 		if cutLine >= 0 {
 			detail.CutOff = true
-			changes = append(changes, fmt.Sprintf("Give line %d fewer words so the speech is finished by about %.1f s (the clip is %.0f s long), or make the clip longer.", cutLine+1, max(0.5, length-0.6), length))
+			changes = append(changes, fmt.Sprintf("Give line %d fewer words so the speech is finished by about %.1f s (the clip is %.0f s long), or make the clip longer.", cutLine+1, max(0.5, length-speech.TailBuffer(length)), length))
 		} else if cutOff {
 			add("speech_at_end", "low", fmt.Sprintf("The last word ends at %.1f s, right at the clip's end (%.1f s); a trim there will cut it.", words[lastWord].End, length))
 		}
@@ -350,7 +352,7 @@ func (s *Server) listenArtifact(ctx context.Context, t *selfCheckTarget) (selfCh
 	}
 	result := judgeClipAudio(plan.Lines, hearing.Words, plan.Length, speaker)
 	result.Audio.Listener, result.Audio.Model, result.Audio.Seconds = hearing.Listener, hearing.Model, hearing.Seconds
-	result.Audio.Cost = math.Round(s.listenCost(hearing.Seconds)*10000) / 10000
+	result.Audio.Cost = math.Round(costs.Listen(hearing.Listener, hearing.Seconds)*10000) / 10000
 	note := fmt.Sprintf("Listened to %.0f s with %s (about $%.3f, paid once per clip; captions reuse it).", hearing.Seconds, listenerName(hearing.Listener), result.Audio.Cost)
 	if result.Note != "" {
 		note = result.Note + " " + note

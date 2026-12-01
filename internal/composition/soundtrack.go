@@ -37,8 +37,8 @@ const (
 	filmFadeIn  = 0.75
 	filmFadeOut = 1.0
 	// cutFade is the fade on each side of a cut between two clips' own sound: their
-	// ambience dips for 0.1 s instead of clicking or stopping dead. The bed runs on.
-	cutFade = 0.1
+	// ambience dips for 0.15 s instead of clicking or stopping dead. The bed runs on.
+	cutFade = 0.15
 	// shortestBed is the shortest music file that may be looped under a film.
 	shortestBed = 4.0
 )

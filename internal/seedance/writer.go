@@ -84,15 +84,23 @@ func (c Clip) taskInstruction() string {
 		} else if c.Music == "" {
 			constraint += "写明：无背景音乐，仅人声、环境音与动作音效。"
 		}
+		tailRule := "动作在片尾前自然收尾并留出简短定格缓冲，绝不在动作中途生硬截断。"
+		if c.Audio == Native && c.speaks() {
+			tailRule = "台词必须在片尾前至少1-1.5秒自然说完，片尾留出约1秒无台词的动作收尾与画面平稳过渡缓冲，绝不在句中或动作中途生硬截断。"
+		}
 		return "\n\n# Your task\n" +
 			"你是 Seedance 电影导演，请严格依据 facts 用极具电影实拍质感的**简体中文**撰写电影级中文分镜提示词，忠实保留全部剧情、角色、动作、运镜与音效：\n" +
 			"- `@Image 1`/`@Audio 1` 标签一字不差；台词保持原语言原文且仅出现一次。\n" +
-			"- 按题材匹配动能：神话/武侠/空战史诗用地道中文大片视听词（电影级实拍质感、腾云驾雾、神光威压、凌空高速跟拍、气浪冲击波、体积光），每镜一条清晰运动轨迹；平静对话保持微动作与稳健运镜。\n" +
+			"- 按题材匹配动能：神话/武侠/空战史诗用地道中文大片视听词（电影级实拍质感、腾云驾雾、神光威压、凌空高速跟拍、气浪冲击波、体积光），每镜一条清晰运动轨迹；" + tailRule + "\n" +
 			"- " + shotSpec + "\n" +
 			"- 画风与角色外貌各只写一次，总长控制在 3000 字符内。" + constraint + "\n" +
 			`返回 JSON：{"prompt": "..."}。`
 	}
-	return "\n\n# Your task\nWrite the one prompt for the clip described in the facts. Use every shot, in order, labelled \"Shot 1\", \"Shot 2\" and so on. Improve each shot per the playbook (specific movement, physical emotion, one camera move, sound; for epic action/fantasy/aerial battles, direct sweeping continuous blockbuster momentum, scale, volumetric rim light, and cloud-parallax energy along one readable trajectory per shot), keeping what happens, who is in it and where. Write in English; spoken lines stay verbatim in their own language. Say look/cast once, keep under 3,000 characters, return JSON: {\"prompt\": \"...\"}."
+	speechEndRule := ""
+	if c.Audio == Native && c.speaks() {
+		speechEndRule = " All spoken lines must finish at least 1.0-1.5s before the clip ends, leaving a quiet settle beat."
+	}
+	return "\n\n# Your task\nWrite the one prompt for the clip described in the facts. Use every shot, in order, labelled \"Shot 1\", \"Shot 2\" and so on. Improve each shot per the playbook (specific movement, physical emotion, one camera move, sound, smooth follow-through onto a brief settle beat; for epic action/fantasy/aerial battles, direct sweeping continuous blockbuster momentum, scale, volumetric rim light, and cloud-parallax energy along one readable trajectory per shot), keeping what happens, who is in it and where." + speechEndRule + " Write in English; spoken lines stay verbatim in their own language. Say look/cast once, keep under 3,000 characters, return JSON: {\"prompt\": \"...\"}."
 }
 
 // Brief is what the AI prompt writer is asked: the playbook for this clip, and the
@@ -129,7 +137,15 @@ func Brief(c Clip) (system, facts string) {
 	doc := map[string]any{
 		"model": c.Family, "look": c.Style, "summary": c.Summary, "mood": c.Tone, "speech": speech, "language": c.Language,
 		"music": c.Music, "cast": c.Cast, "connected_places_and_props": c.Things, "first_frame": "a storyboard picture of the opening is sent as the first frame",
-		"draft": Compose(c),
+		"ending_settle": "complete the final movement smoothly and hold a brief natural visual settle beat before the clip ends so it never cuts mid-action",
+		"draft":         Compose(c),
+	}
+	if c.Audio == Native && c.speaks() {
+		tail := c.TailBuffer
+		if tail <= 0 {
+			tail = 1.2
+		}
+		doc["end_buffer"] = fmt.Sprintf("all spoken lines must finish completely at least %ss before the clip ends, leaving a clean non-speaking settle beat at the tail", seconds(tail))
 	}
 	if len(c.References) > 0 {
 		pictures := []map[string]any{}

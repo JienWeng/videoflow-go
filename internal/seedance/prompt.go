@@ -22,7 +22,7 @@ const ShotRules = `Write each shot for the Seedance video model:
 - camera: shot size and angle only (wide shot, medium shot, close-up, low angle, over-the-shoulder, aerial view).
 - movement: exactly ONE camera move per shot in standard terms (slow push-in, pull back, pan left, continuous tracking shot, aerial tracking, sweeping crane, low-angle heroic orbit, FPV dive, fixed camera, handheld). Never combine moves.
 - Do not write spoken lines, subtitles, captions or on-screen text into the prompt, and do not mention music. Speech and music are added separately.
-- Use positive descriptions; do not list things to avoid. Give each shot enough to fill its seconds, and no more.`
+- Use positive descriptions; do not list things to avoid. Give each shot enough to fill its seconds, let each shot's movement flow continuously into the next, and leave a brief visual settle beat at the end of the final shot.`
 
 // Shot is one planned shot of the clip.
 type Shot struct {
@@ -117,6 +117,9 @@ type Clip struct {
 	// MusicInEdit is set when one music track is laid under the whole film in the edit:
 	// the clip then has voices and ambience only, so the music does not restart at a cut.
 	MusicInEdit bool
+	// TailBuffer is the non-speaking completion tail in seconds reserved before the clip
+	// ends so dialogue finishes cleanly and motion settles before cutting.
+	TailBuffer float64
 }
 
 func (c Clip) timed() bool { return strings.Contains(c.Family, "2.5") || c.omni() }
@@ -316,9 +319,9 @@ func (c Clip) speech(line func(string, ...any)) {
 		return
 	}
 	if c.Narration {
-		line("The voice is one unseen narrator, a warm, natural, expressive human voice%s, telling this like a documentary: unhurried, with real feeling, natural breaths and a short pause between sentences. Nobody on screen moves their lips. Each line is spoken once and the last one ends before the final second.", in)
+		line("The voice is one unseen narrator, a warm, natural, expressive human voice%s, telling this like a documentary: unhurried, with real feeling, natural breaths and a short pause between sentences. Nobody on screen moves their lips. Each line is spoken once and %s", in, lowerFirst(c.tailEndNote()))
 	} else {
-		line("Each character speaks%s in their own natural, expressive human voice, at a relaxed conversational pace with small pauses, and their lips match the words. Each line is spoken once and the last one ends before the final second.", in)
+		line("Each character speaks%s in their own natural, expressive human voice, at a relaxed conversational pace with small pauses, and their lips match the words. Each line is spoken once and %s", in, lowerFirst(c.tailEndNote()))
 	}
 	switch {
 	case c.Ambience != "" && !c.timed():
@@ -348,8 +351,23 @@ func (c Clip) omniSpeech(line func(string, ...any), in string) {
 	} else {
 		line("Each character speaks%s in their own natural, expressive human voice at a relaxed conversational pace. Only one person speaks at a time; the speaker is on screen and their lips match the words.", in)
 	}
-	line("Say every quoted line exactly once, word for word%s, starting at its time; never translate, add or skip words. The last line ends before the final second.", in)
+	line("Say every quoted line exactly once, word for word%s, starting at its time; never translate, add or skip words. %s", in, c.tailEndNote())
 	line("Sound design: %s, quiet under the voices.", c.ambience())
+}
+
+func (c Clip) tailEndNote() string {
+	if c.TailBuffer > 0 {
+		return fmt.Sprintf("The last line finishes at least %ss before the clip ends, leaving a brief silent visual settle beat.", seconds(c.TailBuffer))
+	}
+	return "The last line ends before the final second."
+}
+
+func lowerFirst(s string) string {
+	if len(s) == 0 {
+		return s
+	}
+	r := []rune(s)
+	return string(unicode.ToLower(r[0])) + string(r[1:])
 }
 
 func (c Clip) music(line func(string, ...any)) {

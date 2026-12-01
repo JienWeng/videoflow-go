@@ -320,7 +320,7 @@ func ScriptSpeechRules(language string) string {
 		rate = r.Chars
 	}
 	eight, ten, shot := speech.BudgetFor(8, language, nil), speech.BudgetFor(10, language, nil), speech.BudgetFor(3, language, nil)
-	return fmt.Sprintf(`Spoken lines are spoken inside the scene's video, so write enough for the speakers to talk through most of each scene, and never more than fits: in total aim for 70-90%% of the scene's seconds at a calm pace, leaving a breath at the end. In %s that is about %.1f %s a second: an 8-second scene holds %d-%d %s in total, a 10-second scene %d-%d. Do not write one short line for a whole scene. Split the dialogue into short lines of one breath each (one sentence or two short clauses, at most about %d %s), so each line can be spoken within a single 2-4 second shot. Leave room for the sound: one music track runs under the whole film and each scene has its own ambience, so give each scene a moment without speech (about a second before the first line, or a pause between lines) where they are heard; the 70-90%% target already leaves it, so stay inside it.`,
+	return fmt.Sprintf(`Spoken lines are spoken inside the scene's video, so write enough for the speakers to talk through most of each scene, and never more than fits: in total aim for 70-90%% of the scene's seconds at a calm pace, leaving a breath at the end. In %s that is about %.1f %s a second: an 8-second scene holds %d-%d %s in total, a 10-second scene %d-%d. Do not write one short line for a whole scene. Split the dialogue into short lines of one breath each (one sentence or two short clauses, at most about %d %s), so each line can be spoken within a single 2-4 second shot. Leave room for the sound: one music track runs under the whole film and each scene has its own ambience, so give each scene a moment without speech (about a second before the first line, or a pause between lines) where they are heard; the 70-90%% target already leaves it, so stay inside it. Always finish the final spoken line at least 1.0-1.5 seconds before the scene ends so the last sentence completes cleanly and visual motion settles before transitioning to the next scene.`,
 		language, rate, unit, eight.Low, eight.High, unit, ten.Low, ten.High, shot.High, unit)
 }
 
@@ -345,9 +345,10 @@ func (a *AgentEngine) shortenOverlongScenes(ctx context.Context, script *ScriptD
 	language := a.dialogueLanguage(ctx)
 	over := []overlong{}
 	for i, scene := range script.Scenes {
-		if len(scene.SpokenLines) > 0 && used(scene.SpokenLines) > float64(scene.Duration) {
-			b := speech.BudgetFor(float64(scene.Duration), language, nil)
-			over = append(over, overlong{Scene: i + 1, Seconds: scene.Duration, Target: fmt.Sprintf("%d-%d %s in total", b.Low, b.High, b.Unit), Lines: scene.SpokenLines})
+		avail := math.Max(1, float64(scene.Duration)-speech.TailBuffer(float64(scene.Duration)))
+		if len(scene.SpokenLines) > 0 && used(scene.SpokenLines) > avail {
+			b := speech.BudgetFor(avail, language, nil)
+			over = append(over, overlong{Scene: i + 1, Seconds: scene.Duration, Target: fmt.Sprintf("%d-%d %s in total (finishing at least %.1f s before scene end)", b.Low, b.High, b.Unit, speech.TailBuffer(float64(scene.Duration))), Lines: scene.SpokenLines})
 		}
 	}
 	if len(over) == 0 {
@@ -421,10 +422,10 @@ func (a *AgentEngine) GenerateShots(ctx context.Context, title, summary string, 
 	if duration <= 0 {
 		return nil, fmt.Errorf("scene duration must be positive")
 	}
-	system := fmt.Sprintf("You are a cinematographer. Break down the scene into %d to %d detailed camera shots (angles, movements, and visual prompts for video generation AI). Return shots in playback order with shot_order numbered from 1. Each shot must include a nonempty visual prompt. Use positive whole-second shot durations totaling exactly %d seconds.\n%s", min(2, duration), min(4, duration), duration, seedance.ShotRules)
+	system := fmt.Sprintf("You are a cinematographer. Break down the scene into %d to %d detailed camera shots (angles, movements, and visual prompts for video generation AI). Return shots in playback order with shot_order numbered from 1. Each shot must include a nonempty visual prompt. Use positive whole-second shot durations totaling exactly %d seconds.\n- For scenes of 4 seconds or longer, keep each shot at least 2 seconds whenever possible so movement and camera moves flow smoothly with natural follow-through instead of jarring 1-second micro-cuts.\n%s", min(2, duration), min(4, duration), duration, seedance.ShotRules)
 	prompt := fmt.Sprintf("Scene Title: %s\nSummary: %s\nTotal Duration: %d seconds", title, summary, duration)
 	if len(lines) > 0 {
-		system += "\n- Spoken lines: the scene's lines are given with how many seconds each takes to say. Put each line in exactly one shot, in the given order, by listing its id in that shot's spoken_line_ids. Show the speaker of a character's line on screen in that shot. Give a shot with lines at least the seconds its lines take plus a breath (about 0.4 s between lines); never put more speech in a shot than its seconds hold."
+		system += "\n- Spoken lines: the scene's lines are given with how many seconds each takes to say. Put each line in exactly one shot, in the given order, by listing its id in that shot's spoken_line_ids. Show the speaker of a character's line on screen in that shot. Give a shot with lines at least the seconds its lines take plus a breath (about 0.4 s between lines); never put more speech in a shot than its seconds hold. Never place a spoken line in a 1-second final shot, and ensure the final shot reserves at least 1.0-1.5 seconds of non-speaking visual follow-through and settle after the last spoken line ends (or end with a 1-2 second silent settle shot)."
 		raw, _ := json.Marshal(lines)
 		prompt += "\nSpoken lines (in order): " + string(raw)
 	}
@@ -665,13 +666,19 @@ type FittedLine struct {
 // FitScript rewrites only a scene's spoken lines so each shot's lines fill most of its
 // seconds and never more. One turn; the caller checks the answer.
 func (a *AgentEngine) FitScript(ctx context.Context, title, summary, language string, shots []FitShot, lines []FitLine, speakers map[string]string) ([]FittedLine, error) {
+	totalSeconds := 0
+	for _, sh := range shots {
+		totalSeconds += sh.Seconds
+	}
+	tail := speech.TailBuffer(float64(totalSeconds))
 	system := fmt.Sprintf(`You fit a scene's spoken script to its shots. Rewrite ONLY the spoken lines; the shots, their seconds and what happens in them stay as they are.
 - Each shot's lines together should take 70-90%% of the shot's seconds at a calm pace (its target_length) and must never take more than holds_at_most. A shot may stay silent when the story wants a pause, but the scene as a whole should be spoken through most of its time; add words or a short line where a shot is nearly empty.
+- Reserve at least %.1f seconds free of speech at the end of the final shot (end_buffer_seconds) so the last spoken line completes cleanly before cutting to the next scene.
 - Keep the language (%s), who speaks, the meaning and the order of the story. You may shorten, lengthen, split a line in two (the new part gets a new id: the old id with "_b"), merge two lines of the same speaker, or move a line to a neighbouring shot.
 - Use only the speakers given (character_id; empty for the narrator). Never add a speaker.
 - Lines are said one at a time, with a breath between them. Keep each line to one breath.
-Return JSON {"lines": [{"id": "...", "character_id": "...", "text": "...", "shot": <number from 1>}]} in speaking order.`, language)
-	facts := map[string]any{"scene": title, "summary": summary, "language": language, "speakers": speakers, "shots": shots, "lines": lines}
+Return JSON {"lines": [{"id": "...", "character_id": "...", "text": "...", "shot": <number from 1>}]} in speaking order.`, tail, language)
+	facts := map[string]any{"scene": title, "summary": summary, "language": language, "end_buffer_seconds": tail, "speakers": speakers, "shots": shots, "lines": lines}
 	return a.rewriteLines(ctx, "script_fit_agent", system, facts, shots, lines, speakers)
 }
 
@@ -680,12 +687,18 @@ Return JSON {"lines": [{"id": "...", "character_id": "...", "text": "...", "shot
 // whole: heard are the check's findings in words. Only these lines are given; each
 // stays with its speaker and in its shot. One turn; the caller checks the answer.
 func (a *AgentEngine) RepairScript(ctx context.Context, title, summary, language string, shots []FitShot, lines []FitLine, speakers map[string]string, heard []string) ([]FittedLine, error) {
+	totalSeconds := 0
+	for _, sh := range shots {
+		totalSeconds += sh.Seconds
+	}
+	tail := speech.TailBuffer(float64(totalSeconds))
 	system := fmt.Sprintf(`A video clip was made from these spoken lines, and listening to it showed the video model could not say them as written (see what_was_heard). Rewrite ONLY these lines SHORTER and SIMPLER so they are easy to say whole in the time.
 - Each shot's lines together should take 60-75%% of the shot's seconds at a calm pace (its target_length) and must never take more than holds_at_most. Every line must come out shorter than it is now.
+- Reserve at least %.1f seconds free of speech at the end of the final shot (end_buffer_seconds) so the final sentence finishes cleanly before the clip ends.
 - Keep the language (%s), the meaning, the order, who speaks each line and the shot each line is in. Use plain everyday words, no lists, no names the video model could stumble on. Do not add, merge or split lines; keep every id.
 - Use only the speakers given (character_id; empty for the narrator). Never add a speaker.
-Return JSON {"lines": [{"id": "...", "character_id": "...", "text": "...", "shot": <number from 1>}]} in speaking order.`, language)
-	facts := map[string]any{"scene": title, "summary": summary, "language": language, "speakers": speakers, "shots": shots, "lines": lines, "what_was_heard": heard}
+Return JSON {"lines": [{"id": "...", "character_id": "...", "text": "...", "shot": <number from 1>}]} in speaking order.`, tail, language)
+	facts := map[string]any{"scene": title, "summary": summary, "language": language, "end_buffer_seconds": tail, "speakers": speakers, "shots": shots, "lines": lines, "what_was_heard": heard}
 	return a.rewriteLines(ctx, "speech_repair_agent", system, facts, shots, lines, speakers)
 }
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"videoflow-go/internal/models"
+	"videoflow-go/internal/providers"
 )
 
 func productionFixture(t *testing.T, strategy string) (*Server, *models.Scene) {
@@ -198,6 +199,28 @@ func TestProductionCompositionUsesUnitOrderAndTrimsPadding(t *testing.T) {
 	}
 	if draft.Clips[1].Start != 3 || draft.Clips[2].Start != 5 {
 		t.Fatal("wrong clip order", draft.Clips)
+	}
+	// When speech continues close to or past a padded clip's planned length, preserve the trailing buffer.
+	var firstJobOut []models.RenderOutput
+	for i := range jobs {
+		if renderRequestUnit(jobs[i].RequestJSON).Index == 0 {
+			firstJobOut, _ = s.database.ListOutputsForJob(jobs[i].ID)
+			break
+		}
+	}
+	if len(firstJobOut) == 0 {
+		t.Fatal("missing first unit output")
+	}
+	_ = s.database.SetRenderOutputNote(firstJobOut[0].ID, "speech_timing", voiceJSON(clipHearing{
+		Video: firstJobOut[0].VideoPath,
+		Words: []providers.SpokenWord{{Word: "trailing", Start: 2.8, End: 3.4}},
+	}))
+	extended, e := s.sceneCompositionDraft(context.Background(), scene)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if extended.Clips[0].Duration != 3.8 || extended.Clips[1].Start != 3.8 || extended.Clips[2].Start != 5.8 || extended.Duration != 8.8 {
+		t.Fatalf("expected trailing speech buffer preserved in assembly: dur=%v clips=%+v", extended.Duration, extended.Clips)
 	}
 	jobs[0].Status = "failed"
 	s.database.UpdateRenderJob(&jobs[0])

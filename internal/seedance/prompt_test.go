@@ -381,3 +381,40 @@ func TestChineseModelUsesChinesePromptAndCheckValidatesChinese(t *testing.T) {
 		t.Fatal("Check accepted silent Chinese prompt without no-audio statement")
 	}
 }
+
+func TestTailBufferFlowsIntoPromptsWithinBudgets(t *testing.T) {
+	cZH := Clip{
+		Family:     "seedance-2.0",
+		Summary:    "孙悟空挥棒破阵",
+		Language:   "Mandarin",
+		Audio:      Native,
+		TailBuffer: 1.2,
+		Shots:      []Shot{{Seconds: 5, Framing: "Wide shot", Move: "tracking", Action: "Wukong charges"}, {Seconds: 5, Framing: "Medium shot", Move: "push in", Action: "He lowers his staff and exhales"}},
+		Lines:      []Line{{Speaker: "Wukong", Text: "看俺老孙这一棒！", Shot: 1}},
+	}
+	sysZH, factsZH := Brief(cZH)
+	if len(sysZH) > 12000 {
+		t.Fatalf("seedance-2.0 system prompt exceeded 12000 chars: %d", len(sysZH))
+	}
+	if !strings.Contains(sysZH, "1-1.5秒") || !strings.Contains(factsZH, `"end_buffer"`) || !strings.Contains(factsZH, `"ending_settle"`) {
+		t.Fatalf("Seedance brief missing end_buffer/ending_settle: sys=%s facts=%s", sysZH, factsZH)
+	}
+	if strings.Contains(factsZH, `"at"`) {
+		t.Fatalf("Seedance facts leaked 'at' key: %s", factsZH)
+	}
+
+	cOmni := cZH
+	cOmni.Family = "gemini-omni-1.2-flash"
+	cOmni.Lines[0].At, cOmni.Lines[0].Until = 0, 2.5
+	composed := Compose(cOmni)
+	if !strings.Contains(composed, "1.2s before the clip ends, leaving a brief silent visual settle beat.") {
+		t.Fatalf("Compose missing TailBuffer instruction:\n%s", composed)
+	}
+	sysOmni, factsOmni := Brief(cOmni)
+	if len(sysOmni) > 12000 {
+		t.Fatalf("gemini-omni system prompt exceeded 12000 chars: %d", len(sysOmni))
+	}
+	if !strings.Contains(sysOmni, "1.0-1.5s before the clip ends") || !strings.Contains(factsOmni, `"end_buffer"`) {
+		t.Fatalf("Omni brief missing end buffer guidance: sys=%s facts=%s", sysOmni, factsOmni)
+	}
+}

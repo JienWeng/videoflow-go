@@ -867,18 +867,6 @@ func (s *Server) shouldChainFromPrevious(prev, curr *models.Scene) bool {
 				return true
 			}
 		}
-		return false
-	}
-	if len(prevLocs) == 0 && len(currLocs) == 0 {
-		prevCast := map[string]bool{}
-		for _, id := range append(models.IDList(prev.CharacterIDsJSON), sceneBrief(prev).CharacterIDs...) {
-			prevCast[id] = true
-		}
-		for _, id := range append(models.IDList(curr.CharacterIDsJSON), sceneBrief(curr).CharacterIDs...) {
-			if prevCast[id] {
-				return true
-			}
-		}
 	}
 	return false
 }

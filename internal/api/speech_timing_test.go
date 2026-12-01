@@ -3,9 +3,15 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"videoflow-go/internal/composition"
+	"videoflow-go/internal/costs"
 	"videoflow-go/internal/models"
 	"videoflow-go/internal/providers"
 )
@@ -109,5 +115,61 @@ func TestCaptionsFollowTheSpeechHeardInAClip(t *testing.T) {
 	silent := make(false)
 	if cues, err := s.scriptCuesForClip(t.Context(), project, composition.Clip{ID: "s", AssetID: "output-" + silent.ID, Duration: 10, Speed: 1}); err != nil || len(cues) != 2 || listened != 2 {
 		t.Fatalf("silent clip: %v %+v listened=%d", err, cues, listened)
+	}
+}
+
+func TestListenerFallsBackToGeminiOnOpenAIError(t *testing.T) {
+	s, _ := falServer(t, "done")
+	project, _ := s.database.GetActiveProjectID()
+	s.cfg.OpenAIAPIKey = "openai-key"
+	s.cfg.GeminiAPIKey = "gemini-key"
+	scene := &models.Scene{ProjectID: &project, Title: "Dual", Duration: 4, AspectRatio: "9:16", SceneJSON: json.RawMessage(`{"spoken_lines":[{"id":"l1","text":"你好","language":"Chinese"}]}`)}
+	if err := s.database.CreateScene(scene); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := json.Marshal(map[string]any{"generate_audio": true, "render_unit": map[string]any{"key": "p:0", "count": 1, "length": 4, "duration": 4}})
+	job := &models.RenderJob{ProjectID: &project, SceneID: &scene.ID, Status: models.StatusSucceeded, RequestJSON: req}
+	if err := s.database.CreateRenderJob(job); err != nil {
+		t.Fatal(err)
+	}
+	videoRel := "storage/outputs/" + job.ID + ".mp4"
+	videoAbs, err := s.storagePath(videoRel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.MkdirAll(filepath.Dir(videoAbs), 0755)
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=90x160:r=24", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-y", videoAbs).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	out := &models.RenderOutput{RenderJobID: job.ID, VideoPath: videoRel}
+	if err := s.database.CreateRenderOutput(out); err != nil {
+		t.Fatal(err)
+	}
+
+	var tried []string
+	old := transcribeWithProvider
+	t.Cleanup(func() { transcribeWithProvider = old })
+	transcribeWithProvider = func(_ context.Context, provider, _, _ string, _ []byte, _, _ string) ([]providers.SpokenWord, error) {
+		tried = append(tried, provider)
+		if provider == "openai" {
+			return nil, fmt.Errorf("OpenAI HTTP 429: insufficient_quota")
+		}
+		return spoken("你好", 0.4, 0.9), nil
+	}
+
+	hearing, err := s.clipTranscript(t.Context(), out, job, "你好")
+	if err != nil {
+		t.Fatalf("clipTranscript failed despite Gemini fallback: %v", err)
+	}
+	if len(tried) != 2 || tried[0] != "openai" || tried[1] != "gemini" {
+		t.Fatalf("expected [openai gemini] attempt order, got %v", tried)
+	}
+	if hearing.Listener != "gemini" || hearing.Model != providers.GeminiTranscribeModel || len(hearing.Words) != 1 {
+		t.Fatalf("unexpected hearing metadata after fallback: %+v", hearing)
+	}
+	entries, _ := s.database.ListCosts(project)
+	wantAmt := costs.Listen("gemini", hearing.Seconds)
+	if len(entries) != 1 || entries[0].Provider != "gemini" || entries[0].Model != providers.GeminiTranscribeModel || math.Abs(entries[0].Amount-wantAmt) > 1e-6 {
+		t.Fatalf("unexpected billed cost entry after fallback: %+v (want amount=%v)", entries, wantAmt)
 	}
 }

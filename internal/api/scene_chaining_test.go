@@ -51,11 +51,15 @@ func TestShouldChainFromPrevious(t *testing.T) {
 	if s.shouldChainFromPrevious(prevSameLoc, currForceCut) {
 		t.Fatal("expected transition=storyboard to disable chaining on matching location")
 	}
-	if !s.shouldChainFromPrevious(prevCast, currCast) {
-		t.Fatal("expected chaining when no location is pinned and cast overlaps")
+	if s.shouldChainFromPrevious(prevCast, currCast) {
+		t.Fatal("expected unpinned cast-only scenes to use their own storyboard instead of auto-chaining across locations")
 	}
 	if s.shouldChainFromPrevious(prevCast, currOtherCast) {
 		t.Fatal("expected hard cut when cast does not overlap and no location is pinned")
+	}
+	note := styleContinuityNote("Peach Garden", true)
+	if !strings.Contains(note, "distinct setting") || strings.Contains(note, "where everyone stands") {
+		t.Fatalf("unexpected styleContinuityNote: %q", note)
 	}
 }
 

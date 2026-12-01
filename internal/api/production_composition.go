@@ -92,7 +92,8 @@ func (s *Server) sceneCompositionDraft(ctx context.Context, scene *models.Scene)
 	if len(selected) == 0 {
 		return m, fmt.Errorf("no completed matching scene videos; render the scene before assembling")
 	}
-	for _, item := range selected {
+	timelineCursor := 0.0
+	for i, item := range selected {
 		outputs, err := s.database.ListOutputsForJob(item.job.ID)
 		if err != nil {
 			return m, err
@@ -112,7 +113,19 @@ func (s *Server) sceneCompositionDraft(ctx context.Context, scene *models.Scene)
 		if duration+0.05 < float64(item.unit.Length) {
 			return m, fmt.Errorf("clip %d is shorter than its planned edit length; trim or replace it manually", item.unit.Index+1)
 		}
-		clip := composition.Clip{ID: fmt.Sprintf("clip-%s-%d", scene.ID, item.unit.Index), AssetID: source, Start: float64(item.unit.Start), Duration: float64(item.unit.Length), OriginalDuration: duration, Speed: 1, HasAudio: audio, Width: w, Height: h}
+		clipStart := float64(item.unit.Start)
+		if i > 0 && timelineCursor > clipStart {
+			clipStart = timelineCursor
+		}
+		clipLen := float64(item.unit.Length)
+		if duration > clipLen+0.02 {
+			if saved := savedHearing(outputs[0].QAJSON, outputs[0].VideoPath); saved != nil && len(saved.Words) > 0 {
+				if lastEnd := saved.Words[len(saved.Words)-1].End; lastEnd > clipLen-0.35 {
+					clipLen = round3(math.Min(duration, lastEnd+0.4))
+				}
+			}
+		}
+		clip := composition.Clip{ID: fmt.Sprintf("clip-%s-%d", scene.ID, item.unit.Index), AssetID: source, Start: round3(clipStart), Duration: clipLen, OriginalDuration: duration, Speed: 1, HasAudio: audio, Width: w, Height: h}
 		// A voice-first clip was lip-synced to its dialogue track: the track is its sound and
 		// the clip's own sound is muted, so the voices are never heard twice.
 		if track, seconds := s.voiceTrackOfJob(item.job); track != nil {
@@ -125,6 +138,10 @@ func (s *Server) sceneCompositionDraft(ctx context.Context, scene *models.Scene)
 			}
 		}
 		m.Clips = append(m.Clips, clip)
+		timelineCursor = round3(clip.Start + clip.Duration)
+	}
+	if timelineCursor > m.Duration {
+		m.Duration = timelineCursor
 	}
 	return m, nil
 }

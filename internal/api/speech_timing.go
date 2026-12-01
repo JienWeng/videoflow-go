@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -19,19 +20,62 @@ import (
 // once with word times and each script line is placed where it is actually heard. The
 // script still supplies the words; listening only supplies the times.
 
+type listenProviderKey struct{}
+
+type listenProviderSlot struct {
+	provider string
+}
+
+type listenerCred struct {
+	name, key, endpoint string
+}
+
+// transcribeWithProvider calls one speech-to-text service; tests replace it.
+var transcribeWithProvider = func(ctx context.Context, provider, key, endpoint string, audio []byte, language, hint string) ([]providers.SpokenWord, error) {
+	if provider == "gemini" {
+		// Google's word timestamps cannot be combined with a vocabulary hint; the script
+		// still supplies the words.
+		return providers.GeminiTranscribeWords(ctx, key, endpoint, audio, language)
+	}
+	return providers.NewOpenAIImages(key, endpoint, "").TranscribeWords(ctx, audio, language, hint)
+}
+
+func (s *Server) listenerCandidates() ([]listenerCred, error) {
+	routes := s.routes()
+	primary := s.listener()
+	other := "gemini"
+	if primary == "gemini" {
+		other = "openai"
+	}
+	var cands []listenerCred
+	var firstErr error
+	for _, name := range []string{primary, other} {
+		key, endpoint, _, err := routes.Credentials(name)
+		if err != nil {
+			if !strings.Contains(err.Error(), "not configured") && firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if strings.TrimSpace(key) != "" {
+			cands = append(cands, listenerCred{name: name, key: key, endpoint: endpoint})
+		}
+	}
+	if len(cands) == 0 {
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, errNoListener
+	}
+	return cands, nil
+}
+
 // listenToClip returns the words heard in a clip's sound and how many seconds were
 // listened to. Tests replace it.
 var listenToClip = func(s *Server, ctx context.Context, video, language, hint string) ([]providers.SpokenWord, float64, error) {
-	listener := s.listener()
-	key, endpoint, _, err := s.routes().Credentials(listener)
-	if err != nil && strings.Contains(err.Error(), "not configured") {
-		return nil, 0, errNoListener
-	}
+	cands, err := s.listenerCandidates()
 	if err != nil {
 		return nil, 0, err
-	}
-	if strings.TrimSpace(key) == "" {
-		return nil, 0, errNoListener
 	}
 	dir, err := os.MkdirTemp("", "videoflow-listen-*")
 	if err != nil {
@@ -46,16 +90,25 @@ var listenToClip = func(s *Server, ctx context.Context, video, language, hint st
 	if err != nil {
 		return nil, 0, err
 	}
-	var words []providers.SpokenWord
-	if listener == "gemini" {
-		// Google's word timestamps cannot be combined with a vocabulary hint; the script
-		// still supplies the words.
-		words, err = providers.GeminiTranscribeWords(ctx, key, endpoint, audio, language)
-	} else {
-		words, err = providers.NewOpenAIImages(key, endpoint, "").TranscribeWords(ctx, audio, language, hint)
+	seconds := float64(len(audio)) / 32000 // 16 kHz mono 16-bit audio is 32,000 bytes/s
+	var lastErr error
+	for i, c := range cands {
+		words, err := transcribeWithProvider(ctx, c.name, c.key, c.endpoint, audio, language, hint)
+		if err == nil {
+			if slot, _ := ctx.Value(listenProviderKey{}).(*listenProviderSlot); slot != nil {
+				slot.provider = c.name
+			}
+			return words, seconds, nil
+		}
+		lastErr = err
+		if i+1 < len(cands) {
+			slog.Warn("speech listener failed; trying fallback", "provider", c.name, "fallback", cands[i+1].name, "error", err.Error())
+		}
 	}
-	// 16 kHz mono 16-bit audio is 32,000 bytes a second.
-	return words, float64(len(audio)) / 32000, err
+	if len(cands) > 1 && lastErr != nil {
+		return nil, seconds, fmt.Errorf("all listeners failed (last %s: %w)", cands[len(cands)-1].name, lastErr)
+	}
+	return nil, seconds, lastErr
 }
 
 type listenerError string
@@ -159,11 +212,13 @@ func (s *Server) clipTranscript(ctx context.Context, out *models.RenderOutput, j
 	if err != nil {
 		return clipHearing{}, err
 	}
-	listener := s.listener()
-	words, seconds, err := listenToClip(s, ctx, path, "", hint)
+	slot := &listenProviderSlot{provider: s.listener()}
+	listenCtx := context.WithValue(ctx, listenProviderKey{}, slot)
+	words, seconds, err := listenToClip(s, listenCtx, path, "", hint)
 	if err != nil {
 		return clipHearing{}, err
 	}
+	listener := slot.provider
 	hearing := clipHearing{Video: out.VideoPath, Words: words, Listener: listener, Model: providers.OpenAISpeechModel, Seconds: round3(seconds)}
 	if hearing.Words == nil {
 		hearing.Words = []providers.SpokenWord{}
