@@ -13,12 +13,16 @@
     needsStoryboards = false,
     missingStoryboards = [],
     onMakePhotos,
+    onRecheck,
+    rechecking = false,
     onstart
   }: {
     scenes: { id: string; title: string; duration?: number }[];
     needsStoryboards?: boolean;
     missingStoryboards?: string[];
     onMakePhotos?: () => void;
+    onRecheck?: () => void;
+    rechecking?: boolean;
     onstart: () => void;
   } = $props();
   let lines = $state<Line[]>([]), total = $state<number | null>(null), seconds = $state(0), known = $state(true), failed = $state(false);
@@ -53,6 +57,11 @@
   <div class="flex flex-wrap items-center gap-2">
     {#if needsStoryboards && onMakePhotos}
       <Button size="sm" class="rounded-full px-4" onclick={onMakePhotos}>Make scene photos first</Button>
+    {/if}
+    {#if needsStoryboards && onRecheck}
+      <Button size="sm" variant="outline" class="rounded-full px-3" disabled={rechecking} onclick={onRecheck}>
+        {rechecking ? 'Checking…' : 'Recheck photos'}
+      </Button>
     {/if}
     <Button size="sm" variant={needsStoryboards ? 'outline' : 'default'} class="rounded-full px-4" disabled={needsStoryboards} onclick={onstart}><Clapperboard class="size-4" />Make these videos</Button>
     <span class="text-xs text-muted-foreground">{needsStoryboards ? 'Picture credits only for scene photos; video rendering unlocks once each scene image is ready.' : 'The scenes are made side by side. Uses video credits.'}</span>

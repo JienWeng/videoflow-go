@@ -156,6 +156,10 @@ type stageInputs struct {
 	Clips []stageClip
 	// Sound is who makes the sound and what music the newest edit has; nil without a story.
 	Sound *stageSound
+	// SoundMode is the project's speech setting ("together" or "voice_first").
+	SoundMode string
+	// VideoProviderProblem is non-empty when the selected video service has a credit or key block.
+	VideoProviderProblem string
 }
 
 // stageSound is the facts of the edit stage's sound line.
@@ -229,6 +233,9 @@ func (s *Server) stageInputs(ctx context.Context, projectID string, progress pro
 	}
 	in.LastEditAt = s.lastSavedEdit(projectID)
 	in.Sound = s.stageSoundFacts(ctx, projectID)
+	in.SoundMode = s.soundMode(projectID)
+	videoProvider, _ := s.routes().MediaSelection("video")
+	in.VideoProviderProblem = s.serviceProblem(videoProvider)
 	in.LastExportAt = s.lastExport(projectID)
 	decisions, _ := s.database.ListDecisions(projectID) // an unreadable log reads as empty; stages still come from saved work
 	in.Clips = s.stageClips(in.Scenes, jobs, decisions)
@@ -413,7 +420,7 @@ func charactersStage(in stageInputs) projectStage {
 
 func voicesStage(in stageInputs) projectStage {
 	st := newStage(stageVoices)
-	st.Optional = true
+	st.Optional = in.SoundMode != soundVoiceFirst
 	st.Total = len(in.Characters)
 	missing := []string{}
 	for _, c := range in.Characters {
@@ -431,7 +438,11 @@ func voicesStage(in stageInputs) projectStage {
 	default:
 		st.Status = statusReady
 		st.Missing = missing
-		st.Next = &stageAction{Action: "open_voices", Label: "Choose voices", Reversible: true, Cost: stageCost{Class: costFree, Note: "the video model can voice scenes without saved voices"}}
+		note := "the video model can voice scenes without saved voices"
+		if !st.Optional {
+			note = "voice-first mode needs saved character voices before making voice tracks"
+		}
+		st.Next = &stageAction{Action: "open_voices", Label: "Choose voices", Reversible: true, Cost: stageCost{Class: costFree, Note: note}}
 	}
 	return st
 }
@@ -623,6 +634,10 @@ func clipsStage(in stageInputs) projectStage {
 		st.Status = statusBlocked
 		st.Missing = []string{countPhrase(len(stuck), "scene is", "scenes are") + " waiting on an answer from the video service: " + sceneTitles(stuck)}
 		st.Next = &stageAction{Action: "check_video", Label: "Check again", SceneIDs: sceneIDs(stuck[:1]), Reversible: true, Cost: stageCost{Class: costFree}}
+	case len(ready) > 0 && in.VideoProviderProblem != "":
+		st.Status = statusBlocked
+		st.Missing = []string{in.VideoProviderProblem}
+		st.Next = &stageAction{Action: "open_settings", Label: "Open Settings", Reversible: true, Cost: stageCost{Class: costFree, Note: "fix the video service key or balance in Settings"}}
 	case len(ready) > 0:
 		st.Status = statusReady
 		seconds := 0

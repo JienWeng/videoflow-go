@@ -256,7 +256,9 @@ func (a *autopilotRunner) run(ctx context.Context) (any, error) {
 	}
 	if !a.body.JoinOnly && !a.body.KeyframesOnly && a.s.voiceAutoLock() {
 		a.stage("Locking consistent voices for every character")
-		_, _ = a.s.ensureAutoVoiceLock(ctx, a.project, a.scenes, "", true)
+		if _, voiceErr := a.s.ensureAutoVoiceLock(ctx, a.project, a.scenes, "", true); voiceErr != nil {
+			a.notes.voiceWarning = voiceErr.Error()
+		}
 	}
 	// Keyframes come before the picture check, so it sees them, and before any clip.
 	if err = a.makeKeyframes(ctx, adopted); err != nil {
@@ -333,12 +335,23 @@ func (a *autopilotRunner) run(ctx context.Context) (any, error) {
 	if a.body.VideosOnly {
 		result := a.videosOnlyResult(waiting)
 		result["approval"], result["summary"] = report, a.summary(false)
+		if a.notes.voiceWarning != "" {
+			result["voice_warning"] = a.notes.voiceWarning
+		}
 		return result, nil
 	}
 	if len(report.Skipped) > 0 {
-		return map[string]any{"stage": "Needs your review", "needs_review": true, "script_id": a.body.ScriptID, "approval": report, "summary": a.summary(false) + " The final video was not rendered."}, fmt.Errorf("the final video was not rendered: %s", report.message())
+		result := map[string]any{"stage": "Needs your review", "needs_review": true, "script_id": a.body.ScriptID, "approval": report, "summary": a.summary(false) + " The final video was not rendered."}
+		if a.notes.voiceWarning != "" {
+			result["voice_warning"] = a.notes.voiceWarning
+		}
+		return result, nil
 	}
-	return a.joinAndExport(ctx)
+	res, err := a.joinAndExport(ctx)
+	if m, ok := res.(map[string]any); ok && a.notes.voiceWarning != "" {
+		m["voice_warning"] = a.notes.voiceWarning
+	}
+	return res, err
 }
 
 // askAboutEarlierRequests is step 1. An earlier request with no answer blocks its scene.

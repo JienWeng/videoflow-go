@@ -277,6 +277,9 @@ const workflowTables = `
 		fingerprint TEXT NOT NULL,
 		status INTEGER NOT NULL DEFAULT 0,
 		body BLOB NOT NULL DEFAULT '',
+		method TEXT NOT NULL DEFAULT '',
+		path TEXT NOT NULL DEFAULT '',
+		project_id TEXT NOT NULL DEFAULT '',
 		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 	);
 	CREATE INDEX IF NOT EXISTS generation_request_fingerprint ON generation_requests(fingerprint);

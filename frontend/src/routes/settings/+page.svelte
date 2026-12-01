@@ -725,6 +725,7 @@
                   <Button
                     size="sm"
                     disabled={!!busy || !providerDirty(p.name)}
+                    title={!providerDirty(p.name) ? 'No unsaved changes to save' : undefined}
                     onclick={() => saveProvider(p.name)}
                   >
                     {busy === `prov-${p.name}` ? 'Saving…' : 'Save'}
@@ -733,6 +734,11 @@
                     size="sm"
                     variant="outline"
                     disabled={busy === `test-${p.name}` || !cfg?.configured}
+                    title={!cfg?.configured
+                      ? 'Save an API key first to test the connection'
+                      : providerDirty(p.name)
+                        ? 'Save your changes above before testing the new key'
+                        : undefined}
                     onclick={() => testProvider(p.name)}
                   >
                     {#if busy === `test-${p.name}`}
@@ -758,6 +764,11 @@
                     >
                       Clear key
                     </Button>
+                  {/if}
+                  {#if !cfg?.configured}
+                    <span class="settings-help">{providerDirty(p.name) ? 'Click Save first to store and test this key.' : 'Paste an API key above and click Save to enable testing.'}</span>
+                  {:else if providerDirty(p.name)}
+                    <span class="settings-help">Unsaved edits above — Save first to test the updated key.</span>
                   {/if}
 
                   {#if confirmClear === p.name}

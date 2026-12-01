@@ -100,10 +100,17 @@
         type="button" class="underline" onclick={load}>Retry</button></p>{/if}
       {#if preset}
         <p class="text-xs text-muted-foreground">This changes future generation for this scene. Existing shots, references and videos stay saved.</p>
-        <Button
-          type="submit"
-          size="sm"
-          disabled={saving || disabled || (preset === 'custom' && !prompt.trim())}>{saving ? 'Saving…' : 'Save scene look'}</Button>
+        <div class="flex flex-wrap items-center gap-2">
+          <Button
+            type="submit"
+            size="sm"
+            disabled={saving || disabled || (preset === 'custom' && !prompt.trim())}>{saving ? 'Saving…' : 'Save scene look'}</Button>
+          {#if disabled}
+            <span class="text-xs text-muted-foreground">Save your scene changes below before saving the look.</span>
+          {:else if preset === 'custom' && !prompt.trim()}
+            <span class="text-xs text-muted-foreground">Describe the visual direction above first.</span>
+          {/if}
+        </div>
       {/if}
     </form>
     {#if error}<p role="alert" class="text-sm text-destructive">{error}</p>{/if}

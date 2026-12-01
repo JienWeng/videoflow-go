@@ -136,6 +136,9 @@
   {:else}
     <form onsubmit={(event) => { event.preventDefault(); void save(); }} class="space-y-5">
       <fieldset disabled={disabled || saving} class="min-w-0 space-y-5">
+        {#if disabled && !saving}
+          <p role="status" class="text-xs text-muted-foreground">Finish the current project action before editing this look.</p>
+        {/if}
         <StyleCards
           {presets}
           {selected}
@@ -203,11 +206,13 @@
             disabled={saving || (!dirty && hasSavedStyle) || !form.name.trim() || !form.style_prompt.trim()}>{saving ? 'Saving…' : dirty || !hasSavedStyle ? 'Save look' : 'Saved'}</Button>
           {#if dirty}<Button type="button" variant="ghost" onclick={reset}>Undo changes</Button>{/if}
           <span
-            class="text-xs text-muted-foreground">{dirty
-                ? 'Your choice is kept in this tab until you save.'
-                : hasSavedStyle
-                  ? 'New stories in this project use this look.'
-                  : 'Save to use this look for new stories.'}</span>
+            class="text-xs text-muted-foreground">{!form.name.trim() || !form.style_prompt.trim()
+                ? 'Fill in both the look name and description in “Fine-tune the look” to enable saving.'
+                : dirty
+                  ? 'Your choice is kept in this tab until you save.'
+                  : hasSavedStyle
+                    ? 'New stories in this project use this look.'
+                    : 'Save to use this look for new stories.'}</span>
         </div>
       </fieldset>
       {#if message}<p role="status" class="text-sm">{message}</p>{/if}

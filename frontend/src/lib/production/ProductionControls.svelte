@@ -3,6 +3,7 @@
   import { editSceneHref } from '$lib/editor/links';
   import { untrack } from 'svelte';
   import { get, isImage, post, put, thumbUrl, upload } from '$lib/api';
+  import { runBackgroundOp } from '$lib/ops';
   import { Button } from '$lib/components/ui/button';
   import type { Asset, ProductionPlan, ProductionSettings, ScriptFit } from '$lib/api-types';
   import ScriptFitReview from '$lib/scenes/ScriptFitReview.svelte';
@@ -11,21 +12,27 @@
     storyboardKey = '',
     newVersion = $bindable(false),
     disabled = false,
+    characters = undefined,
     onstate,
     onplan,
     onask,
     onOpenStoryboard,
+    onOpenReferences,
+    onOpenShots,
     autofit = false
   }: {
     scene: string;
     storyboardKey?: string;
     newVersion?: boolean;
     disabled?: boolean;
+    characters?: { id: string; name: string }[];
     /** speechHold: Full auto must not start this render by itself yet (speech won't fit). */
     onstate?: (s: { blocking: boolean; loading: boolean; speechHold: boolean }) => void;
     onplan?: (id: string, cost: { calls: number; seconds: number; storyboards: number }) => void;
     onask?: (text: string) => void;
     onOpenStoryboard?: () => void;
+    onOpenReferences?: () => void;
+    onOpenShots?: () => void;
     /** Full auto: fit the script by itself, once, when the speech won't fit. */
     autofit?: boolean;
   } = $props();
@@ -291,6 +298,46 @@
     }
     await load();
   }
+  let recovering = $state('');
+  async function switchToTogether() {
+    if (recovering) return;
+    recovering = 'sound_mode';
+    error = '';
+    try {
+      await put('/sound-mode', { sound_mode: 'together' });
+      await load();
+    } catch (e) {
+      error = errorMessage(e);
+    } finally {
+      recovering = '';
+    }
+  }
+  async function makeVoiceTracks() {
+    if (recovering) return;
+    recovering = 'voice_tracks';
+    error = '';
+    try {
+      await runBackgroundOp(`/scenes/${encodeURIComponent(scene)}/voice-tracks`, {}, {
+        label: 'Voice tracks',
+        onDone: async () => {
+          await load();
+        },
+        onFail: op => {
+          error = op.error ?? 'Could not make voice tracks.';
+        }
+      });
+    } catch (e) {
+      error = errorMessage(e);
+    } finally {
+      recovering = '';
+    }
+  }
+  function clearEndFrame() {
+    if (!settings) return;
+    settings.end_transition = undefined;
+    settings.end_frame_asset_id = undefined;
+    changed();
+  }
 </script>
 <section aria-label="Video production plan" class="space-y-3 rounded-lg border border-border p-3 text-sm">
  <div class="flex items-center justify-between gap-3"><h3 class="font-medium">Video & sound</h3><Button
@@ -475,13 +522,14 @@
    disabled={fitting || disabled}
    onclick={fitScript}>{fitting ? 'Fitting…' : 'Fit script'}</Button>{/if}{#if scriptFit}<ScriptFitReview
    fits={[scriptFit]}
+   {characters}
    onapplied={async () => { scriptFit = null; await load(); }}
    ondismiss={() => (scriptFit = null)} />{/if}</div>{/if}
  {#if plan.blocked}
-   <div class="space-y-2">
+   <div class="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-2.5">
      <p role="alert" class="text-xs text-destructive">{plan.blocked}</p>
-     {#if providerBlocked}
-       <div class="flex flex-wrap items-center gap-2">
+     <div class="flex flex-wrap items-center gap-2">
+       {#if providerBlocked}
          <Button
            type="button"
            size="sm"
@@ -489,9 +537,50 @@
            disabled={disabled || loading || saving || checkingProvider}
            onclick={checkProviderAgain}
          >{checkingProvider ? 'Checking…' : 'Check again'}</Button>
-         <Button type="button" size="sm" variant="ghost" href="/settings">Open Settings</Button>
-       </div>
-     {/if}
+         <Button type="button" size="sm" variant="ghost" href="/settings#providers">Open Provider Settings</Button>
+       {:else if plan.blocked_reason === 'active_render' || plan.blocked_reason === 'uncertain_render'}
+         <Button type="button" size="sm" variant="outline" href={`/render?scene_id=${encodeURIComponent(scene)}`}>
+           Open My videos
+         </Button>
+         <Button type="button" size="sm" variant="ghost" disabled={loading} onclick={load}>Recheck plan</Button>
+       {:else if plan.blocked_reason === 'dialogue_unassigned'}
+         <span class="text-xs text-muted-foreground">Assign each spoken line to a clip above, then click Save video options.</span>
+       {:else if plan.blocked_reason === 'voice_first_unsupported'}
+         <Button type="button" size="sm" variant="outline" href="/voices">Open Voices</Button>
+         <Button type="button" size="sm" variant="ghost" href="/settings#providers">Open Settings</Button>
+         <Button type="button" size="sm" variant="ghost" disabled={!!recovering} onclick={switchToTogether}>
+           {recovering === 'sound_mode' ? 'Switching…' : 'Switch to native sound'}
+         </Button>
+       {:else if plan.blocked_reason === 'voice_first_missing_tracks' || plan.blocked_reason === 'voice_tracks_missing'}
+         <Button type="button" size="sm" variant="outline" disabled={!!recovering || disabled} onclick={makeVoiceTracks}>
+           {recovering === 'voice_tracks' ? 'Generating…' : 'Make voice tracks'}
+         </Button>
+         <Button type="button" size="sm" variant="ghost" href="/voices">Open Voices</Button>
+       {:else if plan.blocked_reason === 'voice_first_too_long' || plan.blocked_reason === 'voice_track_too_long'}
+         <Button type="button" size="sm" variant="outline" disabled={fitting || disabled} onclick={fitScript}>
+           {fitting ? 'Fitting…' : 'Fit script'}
+         </Button>
+         {#if onask}
+           <Button type="button" size="sm" variant="ghost" onclick={() => onask?.('Help shorten the spoken lines for this scene so the voice tracks fit.')}>
+             Ask assistant to shorten
+           </Button>
+         {/if}
+       {:else if plan.blocked_reason === 'end_frame_unsupported' || plan.blocked_reason === 'end_frame_missing'}
+         <Button type="button" size="sm" variant="outline" disabled={!settings || disabled} onclick={clearEndFrame}>
+           Clear ending frame
+         </Button>
+       {:else if plan.blocked_reason === 'too_many_references' || plan.blocked_reason === 'excluded_references' || plan.blocked_reason === 'missing_references'}
+         {#if onOpenReferences}
+           <Button type="button" size="sm" variant="outline" onclick={onOpenReferences}>Open Scene references</Button>
+         {/if}
+       {:else if !plan.units?.length && onOpenShots}
+         <Button type="button" size="sm" variant="outline" onclick={onOpenShots}>Open Shots</Button>
+       {:else if onask}
+         <Button type="button" size="sm" variant="outline" onclick={() => onask?.(`Help resolve why this scene render is blocked: ${plan?.blocked}`)}>
+           Ask assistant
+         </Button>
+       {/if}
+     </div>
      {#if recheckedStillBlocked}<p role="status" class="text-xs text-muted-foreground">Checked just now — {plan.provider} still reports this issue.</p>{/if}
    </div>
  {/if}
@@ -504,16 +593,31 @@
    {#if onOpenStoryboard}<Button type="button" size="sm" variant="default" disabled={disabled} onclick={onOpenStoryboard}>Open scene image</Button>{/if}
    {#if onask}<Button type="button" size="sm" variant="outline" disabled={disabled} onclick={() => onask?.('Make the opening scene image for this scene first so I can check or tweak it before rendering video.')}>Make scene image in chat</Button>{/if}
  </div>{/if}
- {#if !plan.references_ready}<p role="alert"
-   class="text-xs text-destructive">Some character or scene pictures are missing or excluded. Fix them before making this video; saved work is kept.</p>{#if onask}<Button
-     type="button"
-     size="sm"
-     variant="outline"
-     disabled={disabled}
-     onclick={() =>
-       onask?.(
-         'Help fix the missing or excluded character and scene pictures for this scene. Keep the pictures that are usable.'
-       )}>Fix pictures in chat</Button>{/if}{/if}
+ {#if !plan.references_ready}
+   <div class="space-y-2">
+     <p role="alert" class="text-xs text-destructive">
+       {#if plan.reference_block_reason === 'too_many_references'}
+         Too many references are attached to this scene (limit {plan.reference_limit ?? 8}). Remove extra props or references before rendering.
+       {:else if plan.reference_block_reason === 'excluded_references'}
+         One or more attached character or scene pictures are excluded. Restore or replace them before rendering.
+       {:else}
+         Some character or scene pictures are missing or excluded. Fix them before making this video; saved work is kept.
+       {/if}
+     </p>
+     <div class="flex flex-wrap gap-2">
+       {#if onOpenReferences}<Button type="button" size="sm" variant="outline" disabled={disabled} onclick={onOpenReferences}>Open Scene references</Button>{/if}
+       {#if onask}<Button
+         type="button"
+         size="sm"
+         variant="outline"
+         disabled={disabled}
+         onclick={() =>
+           onask?.(
+             'Help fix the missing or excluded character and scene pictures for this scene. Keep the pictures that are usable.'
+           )}>Fix pictures in chat</Button>{/if}
+     </div>
+   </div>
+ {/if}
  <Button type="button" size="sm" variant="outline" href={editSceneHref(scene)}>Trim clips & add music</Button>
  {/if}
  {#if error}<p role="alert" class="text-xs text-destructive">{error}</p>{/if}

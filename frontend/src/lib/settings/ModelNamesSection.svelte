@@ -70,7 +70,10 @@
           {catalogBusy ? 'Loading catalogs…' : 'Refresh model catalogs'}
         </Button>
         {#if catalogError}
-          <p class="text-sm text-destructive">{catalogError}</p>
+          <div role="alert" class="flex flex-wrap items-center gap-2 text-sm text-destructive">
+            <span>{catalogError}</span>
+            <Button size="sm" variant="outline" disabled={catalogBusy} onclick={onloadCatalogs}>Retry</Button>
+          </div>
         {/if}
         {#if app}
           {@const engines = [

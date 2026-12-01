@@ -66,6 +66,17 @@
   let assets = $state<CompositionSource[]>([]);
   let sourcesLoaded = $state(false);
   let runtime = $state<CompositionRuntime | null>(null);
+  let recheckingRuntime = $state(false);
+  async function recheckRuntime() {
+    recheckingRuntime = true;
+    try {
+      runtime = await get<CompositionRuntime>('/compositions/runtime');
+    } catch (e) {
+      error = errorMessage(e);
+    } finally {
+      recheckingRuntime = false;
+    }
+  }
   let error = $state('');
   // Set when the export was refused because a clip in the edit is not approved.
   let needsApproval = $state(false);
@@ -607,6 +618,7 @@
       const outputIds = [...new Set(draft.clips.map(c => c.asset_id).filter(id => id?.startsWith('output-')).map(id => id.slice(7)))];
       const r = await post<{ message: string; skipped: unknown[] }>('/clips/approve-all', { output_ids: outputIds });
       busy = false;
+      needsApproval = false;
       if (r.skipped?.length) {
         error = r.message;
         return;
@@ -824,6 +836,8 @@
       }
     } else if (e.key === 'Home') {
       playhead = 0;
+    } else if (e.key === 'Escape' && activeClip && !exportOpen) {
+      activeClip = '';
     }
   }
 </script><svelte:head><title>Edit video · VideoFlow</title></svelte:head>
@@ -847,13 +861,13 @@
    </div>
   </details>
   <span class="text-xs text-muted-foreground"
-    role="status">{opening?'Opening your edit…':busy?'Working…':dirty?'Unsaved changes':revision?'All changes saved':''}</span>
+    role="status">{opening?'Opening your edit…':busy?'Working…':advancedDirty?'Unapplied Advanced JSON edits':dirty?'Unsaved changes':revision?'All changes saved':''}</span>
   <div class="ml-auto flex items-center gap-1">
    <Button
      variant="ghost"
      size="sm"
      disabled={busy||advancedDirty||(!dirty&&!!revision)}
-     title="Save edit (Ctrl/⌘ S)"
+     title={advancedDirty ? 'Apply or revert Advanced JSON edits in Properties → Video settings before saving' : 'Save edit (Ctrl/⌘ S)'}
      onclick={save}>{!dirty&&revision?'Saved':'Save'}</Button>
    <Button
      variant="ghost"
@@ -889,8 +903,26 @@
      onclick={()=>aiEditOpen=false}>Close</button></div>{#key openProposal||aiScriptId}<AIEditPanel
      scriptId={aiScriptId||savedEdits.find(e=>e.revision===openProposal)?.ai_edit?.script_id||''}
      revision={dirty?'':revision}
+     {dirty}
      proposal={openProposal}
+     onsavefirst={save}
+     onexport={rev => {
+       window.location.href = `/?view=edit&revision=${encodeURIComponent(rev)}&panel=export`;
+     }}
      onopen={openRevision}/>{/key}</section>{/if}
+ {#if advancedDirty}
+   <div role="status" class="flex flex-wrap items-center gap-3 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-200">
+     <span class="flex-1">You edited the Advanced JSON under Video settings. Click <b>Apply</b> there to keep those changes before saving.</span>
+     <button
+       type="button"
+       class="font-medium underline"
+       onclick={() => {
+         activeClip = '';
+         rightTab = 'inspect';
+         mobileTab = 'inspect';
+       }}>Open Video settings</button>
+   </div>
+ {/if}
  {#if notice&&!exportOpen&&!error}<div
    role="status"
    class="flex items-start gap-3 border-b border-border bg-muted/40 px-4 py-2 text-xs"><p class="flex-1">{notice}</p><button
@@ -1074,6 +1106,7 @@
       onReplaceMedia={(i, id) => void replaceClipMedia(i, id)}
       onUploadReplace={(i, file) => void uploadAndReplaceClip(i, file)}
       onReplaceClipVoice={id => void replaceClipVoice(id)}
+      onDeselect={() => (activeClip = '')}
       {dimensions}
       {applyAdvanced}
     />
@@ -1125,6 +1158,7 @@
     bind:time={playhead}
     bind:zoom
     onselect={select}
+    ondeselect={() => (activeClip = '')}
     onmove={onTimelineMove}
     ontrim={onTimelineTrim}
     ondrop={onTimelineDrop}
@@ -1141,10 +1175,16 @@
   {revision}
   {runtime}
   {notice}
+  {error}
+  {needsApproval}
+  approving={busy}
+  {recheckingRuntime}
   {rendered}
   {snapshots}
   {log}
   {fmt}
   onsave={save}
   onrun={run}
+  onapprove={approvePassedAndRender}
+  onrecheckRuntime={recheckRuntime}
 />

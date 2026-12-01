@@ -26,13 +26,13 @@
     picture_service: {
       provider: string;
       model: string;
-      options: { id: string; label: string; ready: boolean }[];
+      options: { id: string; label: string; ready: boolean; key_state?: string }[];
       models?: { id: string; label: string; per_picture?: number }[];
     };
     vision: Choice;
     listening: Choice;
     // Who listens to clips to time captions, and the services that can.
-    listening_service?: { provider: string; options: { id: string; label: string; ready: boolean }[] };
+    listening_service?: { provider: string; options: { id: string; label: string; ready: boolean; key_state?: string }[] };
     video: {
       service: string;
       provider: string;
@@ -51,7 +51,7 @@
       service: string;
       ready: boolean;
       auto_lock?: boolean;
-      options: { id: string; label: string; ready: boolean }[];
+      options: { id: string; label: string; ready: boolean; key_state?: string }[];
     };
   };
   type Service = {
@@ -60,9 +60,11 @@
     per_second: number;
     usable: boolean;
     connected: boolean;
+    key_saved?: boolean;
     in_use: boolean;
     cheapest: boolean;
     note?: string;
+    key_check?: { state: string; message?: string };
   };
   type Services = { families: { id: string; label: string }[]; model: string; routing: string; services: Service[] };
 
@@ -79,6 +81,19 @@
   const connectedTools = $derived((tools?.engines ?? []).filter(e => e.signed_in).length);
   const engineName: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', agy: 'Gemini (AGY)' };
   const select = 'h-9 min-w-0 max-w-full rounded-md border border-input bg-background px-2 text-sm';
+
+  function optionStateLabel(o: { ready: boolean; key_state?: string }) {
+    if (o.ready) return '';
+    if (o.key_state === 'no_credit') return ' (no balance)';
+    if (o.key_state === 'rejected') return ' (key rejected)';
+    return ' (no key saved)';
+  }
+  function videoServiceStateLabel(s: Service) {
+    if (s.key_check?.state === 'no_credit') return ' (no balance)';
+    if (s.key_check?.state === 'rejected') return ' (key rejected)';
+    if (s.connected || s.key_saved) return ' (unavailable)';
+    return ' (no key saved)';
+  }
 
   async function load() {
     try {
@@ -235,7 +250,7 @@ docker compose exec backend agy acp --login</code></pre>
             <label class="grid gap-1 text-xs text-muted-foreground">{setup.pictures.service === 'Codex' ? 'Service when Codex is not used' : 'Service'}
               <select class={select + ' w-64'} disabled={busy === 'pictures'} value={ps.provider} onchange={(e) => pictures(e.currentTarget.value)}>
                 {#if !ps.options.some((o) => o.id === ps.provider)}<option value={ps.provider}>{ps.provider} (current)</option>{/if}
-                {#each ps.options as o (o.id)}<option value={o.id}>{o.label}{o.ready ? '' : ' (no key saved)'}</option>{/each}
+                {#each ps.options as o (o.id)}<option value={o.id}>{o.label}{optionStateLabel(o)}</option>{/each}
               </select>
             </label>
             {#if ps.models?.length}
@@ -289,7 +304,7 @@ docker compose exec backend agy acp --login</code></pre>
                   <option value="cheapest">Cheapest connected (automatic)</option>
                   {#if services.routing !== 'cheapest' && !usable.some((s) => s.in_use)}<option value="">{setup.video.service} (current)</option>{/if}
                   {#each usable as s (s.provider)}<option value={s.provider}>{s.label} · ${s.per_second.toFixed(3)}/s</option>{/each}
-                  {#each services.services.filter((s) => !s.usable) as s (s.provider)}<option value={s.provider} disabled>{s.label} · ${s.per_second.toFixed(3)}/s{s.connected ? ' (unavailable)' : ' (no key saved)'}</option>{/each}
+                  {#each services.services.filter((s) => !s.usable) as s (s.provider)}<option value={s.provider} disabled>{s.label} · ${s.per_second.toFixed(3)}/s{videoServiceStateLabel(s)}</option>{/each}
                 </select>
               </label>
             </div>
@@ -304,7 +319,7 @@ docker compose exec backend agy acp --login</code></pre>
         <div class="grid gap-2">
           <label class="grid gap-1 text-xs text-muted-foreground">Service
             <select class={select + ' w-64'} disabled={busy === 'voice'} value={setup.voice.provider} onchange={(e) => voice(e.currentTarget.value)}>
-              {#each setup.voice.options as o (o.id)}<option value={o.id} disabled={!o.ready}>{o.label}{o.ready ? '' : ' (no key saved)'}</option>{/each}
+              {#each setup.voice.options as o (o.id)}<option value={o.id} disabled={!o.ready}>{o.label}{optionStateLabel(o)}</option>{/each}
             </select>
           </label>
           <label class="flex items-center gap-2 text-xs text-foreground">
@@ -317,6 +332,11 @@ docker compose exec backend agy acp --login</code></pre>
             />
             Auto-lock consistent voices on next run
           </label>
+          {#if !setup.voice.ready}
+            <p class="text-xs text-muted-foreground">
+              Connect a voice service in <button type="button" class="underline" onclick={() => onopen?.('connections')}>AI connections</button> to enable auto-locking voices.
+            </p>
+          {/if}
           <p class="text-xs text-muted-foreground">Automatically picks distinct voices for each character and uses voice-first lip-sync on ArgoLink. Customize voices anytime in <a class="underline" href="/voices">Voices</a>.</p>
         </div>
       </li>
@@ -326,6 +346,9 @@ docker compose exec backend agy acp --login</code></pre>
         <div class="grid gap-1">
           <p class="text-sm"><span class="font-medium">{setup.vision.service}</span> <span class="text-muted-foreground">· {setup.vision.model}</span></p>
           {#if setup.vision.note}<p class="text-xs text-muted-foreground">{setup.vision.note}</p>{/if}
+          {#if !setup.vision.ready}
+            <button type="button" class="w-fit text-left text-xs text-muted-foreground underline hover:text-foreground" onclick={() => onopen?.('connections')}>Open AI connections</button>
+          {/if}
         </div>
       </li>
 
@@ -337,11 +360,14 @@ docker compose exec backend agy acp --login</code></pre>
             {@const ls = setup.listening_service}
             <label class="grid gap-1 text-xs text-muted-foreground">Service
               <select class={select + ' w-64'} disabled={busy === 'listening'} value={ls.provider} onchange={(e) => listener(e.currentTarget.value)}>
-                {#each ls.options as o (o.id)}<option value={o.id} disabled={!o.ready && o.id !== ls.provider}>{o.label}{o.ready ? '' : ' (no key saved)'}</option>{/each}
+                {#each ls.options as o (o.id)}<option value={o.id} disabled={!o.ready && o.id !== ls.provider}>{o.label}{optionStateLabel(o)}</option>{/each}
               </select>
             </label>
           {/if}
           {#if setup.listening.note}<p class="text-xs text-muted-foreground">{setup.listening.note}</p>{/if}
+          {#if !setup.listening.ready}
+            <button type="button" class="w-fit text-left text-xs text-muted-foreground underline hover:text-foreground" onclick={() => onopen?.('connections')}>Open AI connections</button>
+          {/if}
         </div>
       </li>
     </ul>

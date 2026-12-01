@@ -54,11 +54,7 @@ def main():
     parser.add_argument('--media-root', default=str(ROOT / 'bin/media'))
     parser.add_argument('--output', default=str(ROOT / 'dist'))
     args = parser.parse_args()
-    if not (ROOT / 'frontend/build/index.html').exists():
-        parser.error('Build the frontend first: cd frontend && npm ci && npm run build')
-    output = Path(args.output).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    checksums = []
+    selected = []
     for system, arch in TARGETS:
         target = f'{system}-{arch}'
         if args.target and target != args.target:
@@ -68,6 +64,13 @@ def main():
             validate_media(media, target)
         except (OSError, ValueError, KeyError) as error:
             parser.error(str(error))
+        selected.append((system, arch, target, media))
+    if not (ROOT / 'frontend/build/index.html').exists():
+        parser.error('Build the frontend first: cd frontend && npm ci && npm run build')
+    output = Path(args.output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    checksums = []
+    for system, arch, target, media in selected:
         with tempfile.TemporaryDirectory(prefix='videoflow-package-') as temp:
             folder = Path(temp) / 'VideoFlow'
             folder.mkdir()

@@ -334,6 +334,8 @@ func (s *Server) handlePutProviderConfig(w http.ResponseWriter, r *http.Request)
 	}
 	if check != nil {
 		_ = s.routes().SaveKeyCheck(name, keyStr, *check)
+	} else if body.APIKey != nil || body.BaseURL != nil {
+		s.routes().ForgetKeyCheck(name)
 	}
 
 	s.handleGetProviderConfig(w, r)
@@ -363,11 +365,19 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": usable, "error": problem, "latency_ms": time.Since(start).Milliseconds(), "checked": "key", "credentials_verified": check.State == providers.KeyAccepted, "generation_tested": false, "message": message})
 		return
 	}
-	// fal.ai and BytePlus have no free way to ask about the balance: Check again forgets
-	// the "no balance left" answer and the next real video decides.
-	if check := s.keyCheckView(name); check != nil && check.State == providers.KeyNoCredit && name != "openrouter" {
-		s.routes().ForgetNoCredit(name)
-		writeJSON(w, 200, map[string]any{"ok": true, "error": nil, "latency_ms": 0, "checked": "key", "credentials_verified": false, "generation_tested": false, "message": costs.HostByName(name).Label + " has no free way to check the balance, so VideoFlow will use it again. The next video shows whether the top-up worked."})
+	// Services without a free key/balance endpoint remember local answers ("no balance"
+	// or "did not accept this key") until the owner saves again or presses Check again.
+	if check := s.keyCheckView(name); check != nil && (check.State == providers.KeyNoCredit || check.State == providers.KeyRejected) && name != "openrouter" {
+		s.routes().ForgetKeyCheck(name)
+		label := serviceLabel(name)
+		if host := costs.HostByName(name); host != nil {
+			label = host.Label
+		}
+		reason := "balance"
+		if check.State == providers.KeyRejected {
+			reason = "key acceptance"
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "error": nil, "latency_ms": 0, "checked": "key", "credentials_verified": false, "generation_tested": false, "message": fmt.Sprintf("%s has no free way to re-check %s, so VideoFlow cleared the lock. The next real request will test it.", label, reason)})
 		return
 	}
 	if name == "openai" || name == "gemini" || name == "fal" || name == "byteplus" || name == "fish" || name == "elevenlabs" {
@@ -389,7 +399,7 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		message = err.Error()
 	}
-	writeJSON(w, 200, map[string]any{"ok": err == nil, "latency_ms": time.Since(start).Milliseconds(), "error": message})
+	writeJSON(w, 200, map[string]any{"ok": err == nil, "checked": "key", "latency_ms": time.Since(start).Milliseconds(), "error": message})
 }
 func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 	modality := r.URL.Query().Get("modality")

@@ -14,7 +14,8 @@
   let { disabled = false, oncontinue }: { disabled?: boolean; oncontinue: (id: string) => Promise<void> } = $props();
   let open = $state(false),
     loading = $state(false),
-    error = $state(''),
+    loadError = $state(''),
+    actionError = $state(''),
     sessions: DirectorSession[] = $state([]),
     chosen = $state(''),
     turns: DirectorTurn[] = $state([]),
@@ -31,20 +32,22 @@
     renaming = false;
     confirmingDelete = false;
     turns = [];
-    error = '';
+    loadError = '';
+    actionError = '';
     loading = true;
     try {
       const result = await get<DirectorTurn[]>(`/director/sessions/${encodeURIComponent(id)}/turns`);
       if (current === generation) turns = conversationTurns(result);
     } catch (e) {
-      if (current === generation) error = errorMessage(e);
+      if (current === generation) loadError = errorMessage(e);
     } finally {
       if (current === generation) loading = false;
     }
   }
   async function show() {
     open = true;
-    error = '';
+    loadError = '';
+    actionError = '';
     renaming = false;
     confirmingDelete = false;
     turns = [];
@@ -59,7 +62,7 @@
       chosen = id ?? '';
       if (id) await loadTurns(id);
     } catch (e) {
-      if (current === generation) error = errorMessage(e);
+      if (current === generation) loadError = errorMessage(e);
     } finally {
       if (current === generation) loading = false;
     }
@@ -72,13 +75,14 @@
       loading = false;
       renaming = false;
       confirmingDelete = false;
+      actionError = '';
     }
   }
   async function saveRename() {
     const title = renameDraft.trim();
     if (!chosen || !title || mutating) return;
     mutating = true;
-    error = '';
+    actionError = '';
     try {
       const updated = await patch<DirectorSession>(`/director/sessions/${encodeURIComponent(chosen)}`, { title });
       sessions = sessions.map(s => (s.id === updated.id ? updated : s));
@@ -86,7 +90,7 @@
       toast.success('Conversation renamed.');
       window.dispatchEvent(new Event('videoflow-session-changed'));
     } catch (e) {
-      error = errorMessage(e);
+      actionError = errorMessage(e);
     } finally {
       mutating = false;
     }
@@ -95,7 +99,7 @@
     if (!chosen || mutating) return;
     const targetId = chosen;
     mutating = true;
-    error = '';
+    actionError = '';
     try {
       await del(`/director/sessions/${encodeURIComponent(targetId)}`);
       const remaining = sessions.filter(s => s.id !== targetId);
@@ -108,20 +112,20 @@
       turns = [];
       if (next) await loadTurns(next);
     } catch (e) {
-      error = errorMessage(e);
+      actionError = errorMessage(e);
     } finally {
       mutating = false;
     }
   }
   async function resume() {
     switching = true;
-    error = '';
+    actionError = '';
     try {
       await oncontinue(chosen);
       open = false;
       generation++;
     } catch (e) {
-      error = errorMessage(e);
+      actionError = errorMessage(e);
     } finally {
       switching = false;
     }
@@ -208,11 +212,17 @@
             </div>
           </div>
         {/if}
+        {#if currentSession?.status === 'running'}
+          <p class="text-xs text-muted-foreground">Active turn running — wait for the reply to finish before deleting this conversation.</p>
+        {/if}
+        {#if actionError}
+          <p role="alert" class="text-xs text-destructive">{actionError}</p>
+        {/if}
       </div>
     {/if}
     <div class="min-h-0 flex-1 overflow-y-auto space-y-4 py-2" aria-label="Saved messages" aria-busy={loading}>
       {#if loading}<p role="status" class="text-sm text-muted-foreground">Loading conversation…</p>
-      {:else if error}<div role="alert" class="space-y-2"><p class="text-sm">Could not load conversation. {error}</p><Button
+      {:else if loadError}<div role="alert" class="space-y-2"><p class="text-sm">Could not load conversation. {loadError}</p><Button
         variant="outline"
         size="sm"
         onclick={()=>chosen?loadTurns(chosen):show()}>Retry history</Button></div>
@@ -226,6 +236,6 @@
         class="whitespace-pre-wrap break-words">{turn.result_json?.reply||turn.error}</p></div>{:else}<p
         class="text-muted-foreground">{turn.status==='running'?'Response in progress…':'No saved response.'}</p>{/if}</article>{/each}{/if}
     </div>
-    {#if sessions.length}<Button disabled={loading||switching||!!error||!chosen} onclick={resume}>{switching?'Opening…':'Open in chat'}</Button>{/if}
+    {#if sessions.length}<Button disabled={loading||switching||!!loadError||!chosen} onclick={resume}>{switching?'Opening…':'Open in chat'}</Button>{/if}
   </Dialog.Content>
 </Dialog.Root>

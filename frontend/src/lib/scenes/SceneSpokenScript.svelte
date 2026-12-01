@@ -18,13 +18,15 @@
     sceneId,
     version = '',
     characters: given = undefined,
-    onchanged = undefined
+    onchanged = undefined,
+    ondirty = undefined
   }: {
     sceneId: string;
     /** The scene's updated_at as the parent knows it; a change reloads unedited lines. */
     version?: string;
     characters?: Character[];
     onchanged?: () => void | Promise<void>;
+    ondirty?: (dirty: boolean) => void;
   } = $props();
 
   let loadedCharacters = $state<Character[]>([]);
@@ -37,6 +39,10 @@
   let saving = $state(false);
   let error = $state('');
   const dirty = $derived(JSON.stringify(lines) !== baseline);
+  $effect(() => {
+    const d = dirty;
+    untrack(() => ondirty?.(d));
+  });
   protectDraft(() => dirty && !saving, 'The spoken script has unsaved changes. Discard them and leave?');
 
   // A speaker is offered when they are in the scene's cast, or already speak a line.

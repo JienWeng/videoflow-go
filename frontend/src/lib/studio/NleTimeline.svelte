@@ -11,6 +11,7 @@
     time = $bindable(0),
     zoom = $bindable(60),
     onselect,
+    ondeselect,
     onmove,
     ontrim,
     ondrop,
@@ -22,6 +23,7 @@
     time?: number;
     zoom?: number;
     onselect: (id: string, track: Track) => void;
+    ondeselect?: () => void;
     onmove: (track: Track, id: string, start: number) => void;
     ontrim: (track: Track, id: string, edge: 'start' | 'end', value: number) => void;
     ondrop: (assetId: string, track: Track, start: number) => void;
@@ -226,7 +228,7 @@
         {#each TRACKS as t}
           <div class="relative h-14 border-b border-border {dropTrack === t.key ? 'bg-primary/10' : ''}" role="list" aria-label={`${t.label} track`}
             ondragover={e => over(e, t.key)} ondragleave={() => dropTrack = ''} ondrop={e => drop(e, t.key)}
-            onpointerdown={scrub}>
+            onpointerdown={e => { if (e.target === e.currentTarget) ondeselect?.(); scrub(e); }}>
             {#if !items(t.key).length}<span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground/70">{t.hint}</span>{/if}
             {#each items(t.key) as item (item.id)}
               {@const src = t.key === 'clips' ? asset(item.asset_id) : null}

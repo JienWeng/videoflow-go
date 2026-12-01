@@ -170,7 +170,7 @@ func TestVoiceFirstPlanCoversTheTrackAndNeedsAServiceThatTakesVoice(t *testing.T
 	if e := s.setSoundMode(project, soundVoiceFirst, db.DecisionByUser); e != nil {
 		t.Fatal(e)
 	}
-	if p := plan(3); !strings.Contains(p.voiceFirstBlock, "make_voice_tracks") {
+	if p := plan(3); !strings.Contains(p.voiceFirstBlock, "voice tracks first") || strings.Contains(p.voiceFirstBlock, "make_voice_tracks") {
 		t.Fatalf("block = %q", p.voiceFirstBlock)
 	}
 	if p := plan(0); p.voiceFirstBlock != voiceFirstServiceBlock {

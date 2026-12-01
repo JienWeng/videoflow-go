@@ -74,8 +74,14 @@ func (r Resolver) Connected(provider string) bool {
 // decides. Used when the owner presses Check again on a service with no free check.
 func (r Resolver) ForgetNoCredit(provider string) {
 	if check, ok := r.KeyCheck(provider); ok && check.State == providers.KeyNoCredit {
-		_ = r.DB.SetAppSetting(keyCheckSetting(provider), "null")
+		r.ForgetKeyCheck(provider)
 	}
+}
+
+// ForgetKeyCheck clears any stored key check (rejection or empty balance) so a
+// re-saved key or manual "Check again" can retry the service cleanly.
+func (r Resolver) ForgetKeyCheck(provider string) {
+	_ = r.DB.SetAppSetting(keyCheckSetting(provider), "null")
 }
 
 // NoteServiceAnswer records at once what a video service said during real work: a

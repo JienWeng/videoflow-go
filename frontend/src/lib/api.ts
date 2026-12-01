@@ -10,14 +10,29 @@ export const API_BASE =
       : `${window.location.origin}/api`
     : 'http://localhost:8000');
 
+import type { MissingPrerequisite } from './api-types';
+
 export class APIError extends Error {
   status: number;
   code?: string;
-  constructor(status: number, message: string, code?: string) {
+  log?: string;
+  missing?: MissingPrerequisite[];
+  recovery_url?: string;
+  project_id?: string;
+  constructor(
+    status: number,
+    message: string,
+    code?: string,
+    extra?: { log?: string; missing?: MissingPrerequisite[]; recovery_url?: string; project_id?: string }
+  ) {
     super(`${status}: ${message}`);
     this.name = 'APIError';
     this.status = status;
     this.code = code;
+    this.log = extra?.log;
+    this.missing = extra?.missing;
+    this.recovery_url = extra?.recovery_url;
+    this.project_id = extra?.project_id;
   }
 }
 
@@ -26,6 +41,10 @@ async function handle<T>(resp: Response): Promise<T> {
     const text = await resp.text();
     let detail: unknown = text || resp.statusText;
     let code: string | undefined;
+    let log: string | undefined;
+    let missing: MissingPrerequisite[] | undefined;
+    let recovery_url: string | undefined;
+    let project_id: string | undefined;
     // The web server answers with an HTML page while the app restarts; say that plainly.
     if ([502, 503, 504].includes(resp.status) && /^\s*</.test(text))
       detail = 'VideoFlow is restarting. Wait a few seconds and try again; nothing was lost.';
@@ -34,10 +53,14 @@ async function handle<T>(resp: Response): Promise<T> {
         const body = JSON.parse(text);
         detail = body.detail ?? body.error ?? JSON.stringify(body);
         code = typeof body.code === 'string' ? body.code : undefined;
+        log = typeof body.log === 'string' ? body.log : undefined;
+        missing = Array.isArray(body.missing) ? (body.missing as MissingPrerequisite[]) : undefined;
+        recovery_url = typeof body.recovery_url === 'string' ? body.recovery_url : undefined;
+        project_id = typeof body.project_id === 'string' ? body.project_id : undefined;
       } catch {
         /* plain-text backend error is already useful */
       }
-    throw new APIError(resp.status, formatDetail(detail), code);
+    throw new APIError(resp.status, formatDetail(detail), code, { log, missing, recovery_url, project_id });
   }
   return resp.json() as Promise<T>;
 }

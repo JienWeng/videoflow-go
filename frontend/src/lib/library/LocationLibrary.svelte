@@ -89,7 +89,9 @@
   // --- Delete modal ---
   let deleteTarget = $state<Asset | null>(null);
   let deleteUsage = $state<AssetUsage | null>(null);
+  let deleteUsageLoading = $state(false);
   let deleteUsageError = $state('');
+  let restoringId = $state('');
 
   let loadSequence = 0;
   async function refresh() {
@@ -286,10 +288,29 @@
     deleteTarget = loc;
     deleteUsage = null;
     deleteUsageError = '';
+    deleteUsageLoading = true;
     try {
       deleteUsage = await get<AssetUsage>(`/assets/${encodeURIComponent(loc.id)}/usage`);
     } catch (err) {
       deleteUsageError = errorMessage(err);
+    } finally {
+      deleteUsageLoading = false;
+    }
+  }
+  async function allowReuse(loc: Asset) {
+    if (busy || restoringId) return;
+    restoringId = loc.id;
+    try {
+      await post(`/assets/${encodeURIComponent(loc.id)}/review`, {
+        approved: true,
+        expected_updated_at: loc.updated_at
+      });
+      await refresh();
+      toast.success(`“${loc.name}” can now be reused in scenes.`);
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      restoringId = '';
     }
   }
 
@@ -523,6 +544,12 @@
         </div>
       {/each}
     </div>
+  {:else if !loadError && !locations.length && search.trim()}
+    <div class="py-16 text-center space-y-3">
+      <MapPin class="mx-auto size-9 text-muted-foreground" />
+      <h3 class="mt-2 font-semibold">No backgrounds match “{search.trim()}”</h3>
+      <Button variant="outline" size="sm" onclick={() => (search = '')}>Clear search</Button>
+    </div>
   {:else if !loadError && !locations.length}
     <div class="py-16 text-center">
       <MapPin class="mx-auto size-9 text-muted-foreground" />
@@ -564,10 +591,21 @@
                   variant="outline"
                   size="sm"
                   disabled={!!busy || excluded}
+                  title={excluded ? 'Excluded from generation — click Allow reuse first' : undefined}
                   onclick={() => openApplyModal(loc)}
                 >
                   <Layers class="mr-1 size-3" />Use in scenes
                 </Button>
+                {#if excluded}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={!!busy || !!restoringId}
+                    onclick={() => allowReuse(loc)}
+                  >
+                    {restoringId === loc.id ? 'Restoring…' : 'Allow reuse'}
+                  </Button>
+                {/if}
                 <Button variant="ghost" size="sm" disabled={!!busy} onclick={() => openEdit(loc)}>
                   <Pencil class="mr-1 size-3" />Edit
                 </Button>
@@ -668,8 +706,10 @@
     <Dialog.Header>
       <Dialog.Title>Delete background?</Dialog.Title>
       <Dialog.Description>
-        {#if deleteUsageError}
-          {deleteUsageError}
+        {#if deleteUsageLoading}
+          Checking where “{deleteTarget?.name}” is used…
+        {:else if deleteUsageError}
+          <span class="text-destructive">{deleteUsageError}</span>
         {:else if deleteUsage && !deleteUsage.can_delete}
           “{deleteTarget?.name}” is attached to {deleteUsage.uses.map(u => u.name).join(', ')}. Detaching it will unlink it from those references and remove it from the Library; existing rendered videos keep their files.
         {:else}
@@ -681,6 +721,11 @@
       <Button type="button" variant="outline" size="sm" disabled={!!busy} onclick={() => (deleteTarget = null)}>
         Cancel
       </Button>
+      {#if deleteUsageError && deleteTarget}
+        <Button type="button" variant="outline" size="sm" disabled={deleteUsageLoading} onclick={() => deleteTarget && void prepareDelete(deleteTarget)}>
+          Retry
+        </Button>
+      {/if}
       {#if deleteUsage && !deleteUsage.can_delete}
         <Button
           type="button"
@@ -696,7 +741,7 @@
           type="button"
           variant="destructive"
           size="sm"
-          disabled={!!busy || !deleteUsage?.can_delete}
+          disabled={!!busy || deleteUsageLoading || !deleteUsage?.can_delete}
           onclick={() => confirmDelete(false)}
         >
           <Trash2 class="mr-1 size-3" />{busy === `delete-${deleteTarget?.id}` ? 'Deleting…' : 'Delete'}

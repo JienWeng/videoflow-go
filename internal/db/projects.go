@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"videoflow-go/internal/models"
@@ -131,6 +132,25 @@ func (d *DB) UpdateProject(id, name, description string) error {
 }
 
 var ErrProjectBusy = errors.New("project has work in progress; wait for it to finish before deleting")
+
+func (d *DB) ProjectBusySummary(id string) string {
+	var ops, renders, sessions int
+	_ = d.conn.QueryRow(`SELECT
+ (SELECT count(*) FROM ops WHERE project_id=? AND status='running'),
+ (SELECT count(*) FROM render_jobs WHERE project_id=? AND status IN ('pending','queued','submitted','running','reconciliation_required')),
+ (SELECT count(*) FROM director_sessions WHERE project_id=? AND status='running')`, id, id, id).Scan(&ops, &renders, &sessions)
+	parts := []string{}
+	if ops > 0 {
+		parts = append(parts, fmt.Sprintf("%d background operation(s)", ops))
+	}
+	if renders > 0 {
+		parts = append(parts, fmt.Sprintf("%d render job(s)", renders))
+	}
+	if sessions > 0 {
+		parts = append(parts, fmt.Sprintf("%d running chat session(s)", sessions))
+	}
+	return strings.Join(parts, ", ")
+}
 
 func (d *DB) DeleteProject(id string) error {
 	return d.withTx(func(tx *sql.Tx) error {

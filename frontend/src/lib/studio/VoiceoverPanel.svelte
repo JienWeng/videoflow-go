@@ -142,6 +142,10 @@
   };
   export async function replaceSingleClip(clipId: string) {
     await providersReady;
+    if (!connected?.length) {
+      error = 'Connect ElevenLabs, Fish Audio, or Gemini in Settings before replacing clip voice.';
+      return;
+    }
     await activeVoiceLoad;
     chosen = true;
     mode = 'replace';
@@ -328,5 +332,17 @@
    disabled={disabled||working||!typed.trim()||!voice}>Say at {playhead.toFixed(1)}s</Button></form>
  {/if}
  {#if note}<p role="status" class="text-xs">{note}</p>{/if}
- {#if error}<p role="alert" class="text-xs text-destructive">{error}</p>{/if}
+ {#if error}
+   <div role="alert" class="space-y-1 text-xs text-destructive">
+     <p>{error}</p>
+     <div class="flex flex-wrap items-center gap-3">
+       {#if provider}
+         <button type="button" class="underline underline-offset-4 text-foreground" disabled={loadingVoices} onclick={() => void loadVoices(provider)}>
+           {loadingVoices ? 'Retrying…' : 'Retry loading voices'}
+         </button>
+       {/if}
+       <a href="/settings#providers" class="underline underline-offset-4 text-foreground">Open Settings</a>
+     </div>
+   </div>
+ {/if}
 </section>

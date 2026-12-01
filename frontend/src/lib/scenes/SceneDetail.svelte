@@ -85,7 +85,9 @@
     progress = null,
     onDelete,
     onLightbox,
-    onReferencesChanged
+    onReferencesChanged,
+    renderError = '',
+    onDismissRenderError
   }: {
     s: Scene;
     steps: SceneStep[];
@@ -130,10 +132,13 @@
     onDelete: (s: Scene) => void;
     onLightbox: (asset: Asset | null) => void;
     onReferencesChanged: () => Promise<void>;
+    renderError?: string;
+    onDismissRenderError?: () => void;
   } = $props();
 
   // Stage disclosure follows saved work; generation controls live inside each stage.
   let referenceInfo = $state<SceneReferenceState | null>(null);
+  let spokenDirty = $state(false);
   let tweakInstr = $state<Record<string, string>>({});
   let uploadInput = $state<HTMLInputElement>();
   let heroTweakOpen = $state(false);
@@ -197,6 +202,13 @@
     retry_render: 'render'
   };
   async function openStage(key: string) {
+    if (key === 'references') {
+      await tick();
+      const refsEl = scenePanel?.querySelector<HTMLElement>('[data-stage="references"]');
+      refsEl?.scrollIntoView({ block: 'start' });
+      refsEl?.querySelector('summary')?.focus({ preventScroll: true });
+      return;
+    }
     if (!section(key).visible) showAll = true;
     opened = { ...opened, [key]: true };
     await tick();
@@ -204,6 +216,14 @@
     stage?.scrollIntoView({ block: 'start' });
     stage?.querySelector('summary')?.focus({ preventScroll: true });
   }
+  let appliedFocus = '';
+  $effect(() => {
+    const focus = page.url.searchParams.get('focus') ?? '';
+    if (focus && focus !== appliedFocus && ['storyboard', 'references', 'shots', 'render'].includes(focus)) {
+      appliedFocus = focus;
+      untrack(() => void openStage(focus));
+    }
+  });
   async function refreshSceneLook() {
     await onReferencesChanged();
     await references?.reload();
@@ -291,6 +311,13 @@
             </Button>
           {/if}
         </div>
+        {#if !currentStoryboard && !opBusy[`sb-${s.id}`] && (!(shots?.length) || referenceInfo?.references_ready === false)}
+          <p class="text-[11px] text-muted-foreground">
+            {!(shots?.length)
+              ? 'Generate or add shots below before making the scene photo.'
+              : 'Fix missing or excluded references below first.'}
+          </p>
+        {/if}
       </div>
     {:else if preview}
       <img
@@ -399,8 +426,10 @@
   <SceneStyle scene={s} projectStyle={style} disabled={sceneDirty}
     cast={characters.filter((character: {id: string}) => (s.character_ids_json ?? []).includes(character.id))}
     onchanged={refreshSceneLook} onstoryboard={() => openStage('storyboard')}/>
-  <SceneReferences bind:this={references} sceneId={s.id} scriptId={s.script_id} {characters} onchanged={onReferencesChanged} onstate={value=>referenceInfo=value}/>
-  <SceneSpokenScript sceneId={s.id} version={s.updated_at} {characters} onchanged={onReferencesChanged}/>
+  <div data-stage="references">
+    <SceneReferences bind:this={references} sceneId={s.id} scriptId={s.script_id} {characters} onchanged={onReferencesChanged} onstate={value=>referenceInfo=value}/>
+  </div>
+  <SceneSpokenScript sceneId={s.id} version={s.updated_at} {characters} onchanged={onReferencesChanged} ondirty={v => (spokenDirty = v)}/>
 
   <div class="mt-5 space-y-3">
     <div class="flex flex-wrap items-center justify-between gap-2"><Button
@@ -757,6 +786,11 @@
               </Button>
             {/if}
           </div>
+          {#if !opBusy[`sb-${s.id}`] && (!(shots?.length) || referenceInfo?.references_ready === false)}
+            <p class="text-xs text-muted-foreground">
+              {!(shots?.length) ? 'Add or generate shots above before regenerating the scene image.' : 'Fix missing or excluded references above before regenerating.'}
+            </p>
+          {/if}
         </div>
         {#if (referenceInfo?.storyboards?.length ?? 0) > 1}
           {@const versions = referenceInfo?.storyboards ?? []}
@@ -809,27 +843,58 @@
           {/if}
         </div>
         <p class="text-xs text-muted-foreground">Generate and review a scene opening image before rendering video so you can tweak framing cheaply without burning video credits.</p>
+        {#if !opBusy[`sb-${s.id}`] && (!(shots?.length) || referenceInfo?.references_ready === false)}
+          <p class="text-xs text-muted-foreground">
+            {!(shots?.length) ? 'Add or generate shots above before generating the scene image.' : 'Fix missing or excluded references above before generating.'}
+          </p>
+        {/if}
       {:else}
         <p class="text-xs text-muted-foreground">Not needed: this scene's clips use its connected pictures. A storyboard is only used when Pictures is set to first frame under Video.</p>
       {/if}
     </div></details>{/if}
-    {#if section('render').visible}<details
+    {#if section('render').visible}{@const anyShotDirty = shots.some(shot => shotDirty(shot))}
+      {@const renderBlockers = [
+        ...(sceneDirty ? ['Unsaved scene edits'] : []),
+        ...(anyShotDirty ? ['Unsaved shot edits'] : []),
+        ...(spokenDirty ? ['Unsaved spoken script edits'] : []),
+        ...(!shots.length ? ['No shots in this scene yet'] : []),
+        ...(referenceInfo?.references_ready === false ? ['Missing or excluded scene references'] : []),
+        ...(productionBlocked ? ['Video & sound checklist above needs attention'] : [])
+      ]}
+      <details
       class="border-t border-border pt-2"
       open={isOpen('render')}
       ontoggle={event=>remember('render',event)}
       data-stage="render"><summary class="min-h-11 cursor-pointer py-3 text-sm font-semibold">Video</summary><div class="space-y-3 pb-4"><ProductionControls
       scene={s.id}
+      {characters}
       storyboardKey={currentStoryboard?.id ?? ''}
       onOpenStoryboard={() => openStage('storyboard')}
+      onOpenReferences={() => openStage('references')}
+      onOpenShots={() => openStage('shots')}
+      onask={text =>
+        window.dispatchEvent(
+          new CustomEvent('videoflow-ask-assistant', { detail: { text } })
+        )}
       bind:newVersion={productionNewVersion}
       onplan={(id,cost)=>{productionPlanId=id;productionQuote=cost}}
-      onstate={state=>productionBlocked=state.blocking||state.loading}/><div class="flex flex-wrap gap-2"><Button
+      onstate={state=>productionBlocked=state.blocking||state.loading}/>
+      {#if renderError}
+        <div role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/50 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+          <span>{renderError}</span>
+          {#if onDismissRenderError}
+            <Button type="button" size="sm" variant="ghost" onclick={onDismissRenderError}>Dismiss</Button>
+          {/if}
+        </div>
+      {/if}
+      <div class="flex flex-wrap gap-2"><Button
       disabled={productionBlocked ||
       referenceInfo?.references_ready === false ||
       !shots.length ||
       busy[`render-${s.id}`] ||
       sceneDirty ||
-      shots.some(shot => shotDirty(shot))}
+      spokenDirty ||
+      anyShotDirty}
       onclick={() => {
         const request = {
           ...s,
@@ -847,7 +912,32 @@
         variant="ghost" href="/render">All videos</Button><Button
       variant="ghost"
       href={`/library?tab=media&scene_id=${encodeURIComponent(s.id)}`}>Images</Button></div><p
-        class="text-xs text-muted-foreground">Rendering uses credits. You'll see the cost above before anything is sent.</p>{#if !shots.length}<p
-        class="text-xs text-muted-foreground">Add shots before rendering.</p>{/if}</div></details>{/if}
+        class="text-xs text-muted-foreground">Rendering uses credits. You'll see the cost above before anything is sent.</p>
+      {#if renderBlockers.length && !busy[`render-${s.id}`]}
+        <div class="space-y-1.5 rounded-md border border-border/70 bg-muted/20 p-2.5 text-xs">
+          <p class="font-medium text-muted-foreground">Can't render yet:</p>
+          <ul class="list-disc pl-4 space-y-1 text-muted-foreground">
+            {#if sceneDirty}
+              <li>Unsaved scene changes <button type="button" class="ml-1 underline text-foreground" onclick={() => onSave(s)}>Save scene</button></li>
+            {/if}
+            {#if anyShotDirty}
+              <li>Unsaved shot changes <button type="button" class="ml-1 underline text-foreground" onclick={() => openStage('shots')}>Review &amp; save shots</button></li>
+            {/if}
+            {#if spokenDirty}
+              <li>Unsaved spoken script changes above — click Save above before rendering.</li>
+            {/if}
+            {#if !shots.length}
+              <li>No shots yet <button type="button" class="ml-1 underline text-foreground" onclick={() => openStage('shots')}>Open shots</button></li>
+            {/if}
+            {#if referenceInfo?.references_ready === false}
+              <li>Scene references need attention <button type="button" class="ml-1 underline text-foreground" onclick={() => openStage('references')}>Open references</button></li>
+            {/if}
+            {#if productionBlocked}
+              <li>Resolve the Video &amp; sound item above before rendering.</li>
+            {/if}
+          </ul>
+        </div>
+      {/if}
+      </div></details>{/if}
   </div>
 </div>

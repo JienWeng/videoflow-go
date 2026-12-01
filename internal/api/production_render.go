@@ -30,7 +30,7 @@ func (s *Server) renderProductionPlan(ctx context.Context, scene *models.Scene, 
 		}
 	}
 	if reuseOnly && len(reuseIDs) > 0 {
-		return map[string]any{"job_id": reuseIDs[0], "job_ids": reuseIDs, "scene_id": scene.ID, "render_plan_id": plan.ID, "reused": true, "reused_count": len(reuseIDs), "new_calls": 0, "audio_mode": plan.Settings.AudioMode, "composition_url": "/compositions?scene_id=" + scene.ID}, nil
+		return map[string]any{"job_id": reuseIDs[0], "job_ids": reuseIDs, "scene_id": scene.ID, "render_plan_id": plan.ID, "reused": true, "reused_count": len(reuseIDs), "new_calls": 0, "audio_mode": plan.Settings.AudioMode, "composition_url": "/?view=edit&scene_id=" + scene.ID}, nil
 	}
 	if !plan.StoryboardReady && plan.VideoInput == inputFirstFrame && plan.ChainFromOutput == "" {
 		msg := plan.StoryboardMessage
@@ -161,7 +161,7 @@ func (s *Server) renderProductionPlan(ctx context.Context, scene *models.Scene, 
 	if len(ids) > 0 {
 		first = ids[0]
 	}
-	return map[string]any{"job_id": first, "job_ids": ids, "scene_id": scene.ID, "render_plan_id": plan.ID, "status": models.StatusPending, "reused": len(pending) == 0, "reused_count": reused, "new_calls": len(pending), "storyboard_updated": updated, "audio_mode": plan.Settings.AudioMode, "composition_url": "/compositions?scene_id=" + scene.ID}, nil
+	return map[string]any{"job_id": first, "job_ids": ids, "scene_id": scene.ID, "render_plan_id": plan.ID, "status": models.StatusPending, "reused": len(pending) == 0, "reused_count": reused, "new_calls": len(pending), "storyboard_updated": updated, "audio_mode": plan.Settings.AudioMode, "composition_url": "/?view=edit&scene_id=" + scene.ID}, nil
 }
 
 func renderRequestUnit(raw json.RawMessage) renderUnit { return renderRequestRef(raw).Unit }

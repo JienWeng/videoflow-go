@@ -60,18 +60,30 @@ export function stripStaleAutopilotActivity(activity: unknown[] | undefined): un
 
 /** Actionable recovery chips shown when an autopilot run stopped before finishing. */
 export function autopilotFailureChips(errorText: string | null | undefined): ResumeChip[] {
-  if (/export|edit video/i.test(errorText ?? '')) {
+  const msg = errorText ?? '';
+  const askChip: ResumeChip = {
+    label: 'Ask AI how to continue',
+    send: 'The last video run stopped. Summarize what is saved right now and give me clear options to continue.'
+  };
+  if (/export|edit video/i.test(msg)) {
     return [
       { label: 'Open Edit video to export', href: '/?view=edit&panel=export' },
       { label: 'Ask AI what to do next', send: 'Summarize what is saved right now and help me decide what to do next.' }
     ];
   }
-  return [
-    {
-      label: 'Ask AI how to continue',
-      send: 'The last video run stopped. Summarize what is saved right now and give me clear options to continue.'
-    }
-  ];
+  if (/api key|credit|billing|balance|payment|\b402\b|\b401\b|unauthorized|forbidden/i.test(msg)) {
+    return [{ label: 'Open Provider Settings', href: '/settings#providers' }, askChip];
+  }
+  if (/unapproved|approve.*clip|clip.*approv|needs review|review.*clip/i.test(msg)) {
+    return [{ label: 'Review & approve clips', href: '/render' }, askChip];
+  }
+  if (/voice|speech|tts|audio track/i.test(msg)) {
+    return [{ label: 'Open Voices', href: '/voices' }, askChip];
+  }
+  if (/too long|doesn.?t fit|does not fit|storyboard|scene photo|scene image|shot/i.test(msg)) {
+    return [{ label: 'Review scenes & shots', href: '/scenes' }, askChip];
+  }
+  return [askChip];
 }
 
 /** Maps GET /stages' recommended next step into a clickable UI chip. */
@@ -90,6 +102,9 @@ export function stageNextChip(stageMap: StageMap | null | undefined): ResumeChip
   }
   if (next.action === 'watch_videos') {
     return { label: next.label || 'View videos', href: '/render' };
+  }
+  if (next.action === 'open_settings') {
+    return { label: next.label || 'Open Provider Settings', href: '/settings#providers' };
   }
   if (!next.label) return null;
   return { label: next.label, send: next.label };

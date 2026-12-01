@@ -136,12 +136,13 @@ export function makeOverview(
   const uncertainJobs = jobs.filter(job => job.status === 'reconciliation_required');
   const uncertainOps = ops.filter(op => op.status === 'reconciliation_required');
   if (uncertainJobs.length) {
+    const jobScene = uncertainJobs.length === 1 ? uncertainJobs[0].scene_id : null;
     attention.push(
       issue(
         'uncertain-renders',
         'Review an unfinished render request',
         'Check existing provider work before starting another render.',
-        '/render',
+        jobScene ? `/render?scene_id=${encodeURIComponent(jobScene)}` : '/render',
         'Review renders',
         true
       )
@@ -175,12 +176,13 @@ export function makeOverview(
       )
   );
   if (failed.length) {
+    const failScene = failed.length === 1 ? failed[0].scene_id : null;
     attention.push(
       issue(
         'failed-renders',
         `${failed.length} ${failed.length === 1 ? 'render failed' : 'renders failed'} in the last 24 hours`,
         'Open the saved error and review the request before running again.',
-        '/render',
+        failScene ? `/render?scene_id=${encodeURIComponent(failScene)}` : '/render',
         'View renders',
         true
       )
@@ -239,7 +241,11 @@ export function makeOverview(
     primary = {
       id: 'progress',
       label: 'View progress',
-      href: activeJob ? '/render' : operationHref(activeOp!),
+      href: activeJob
+        ? activeJob.scene_id
+          ? `/render?scene_id=${encodeURIComponent(activeJob.scene_id)}`
+          : '/render'
+        : operationHref(activeOp!),
       detail: 'Your project has work in progress. You can check its current status.'
     };
   } else if (selected?.status === 'running') {
@@ -283,7 +289,13 @@ export function makeOverview(
   };
   for (const job of jobs) {
     const scene = job.scene_id ? nodeByID.get(job.scene_id)?.label : undefined;
-    addRecent('job', job, scene ? `Render · ${scene}` : 'Video render', 'Render', '/render');
+    addRecent(
+      'job',
+      job,
+      scene ? `Render · ${scene}` : 'Video render',
+      'Render',
+      job.scene_id ? `/render?scene_id=${encodeURIComponent(job.scene_id)}` : '/render'
+    );
   }
   for (const op of ops) addRecent('op', op, kindLabel(op.kind), 'Project task', operationHref(op));
   for (const asset of assets.filter(item => item.type !== 'output_video')) {

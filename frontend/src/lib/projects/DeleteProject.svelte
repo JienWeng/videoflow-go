@@ -2,7 +2,7 @@
   import { errorMessage } from '../errors';
   import * as Dialog from '$lib/components/ui/dialog';
   import { Button } from '$lib/components/ui/button';
-  import { del } from '$lib/api';
+  import { APIError, del } from '$lib/api';
   import { toast } from 'svelte-sonner';
   let {
     project,
@@ -16,15 +16,18 @@
     ondeleted: () => void | Promise<void>;
   } = $props();
   let busy = $state(false),
-    error = $state('');
+    error = $state(''),
+    busyBlocked = $state(false);
   async function remove() {
     if (busy) return;
     busy = true;
     error = '';
+    busyBlocked = false;
     try {
       await del('/projects/' + encodeURIComponent(project.id));
     } catch (e) {
       error = errorMessage(e);
+      busyBlocked = e instanceof APIError && e.status === 409;
       busy = false;
       return;
     }
@@ -41,7 +44,16 @@
         ? 'A new empty project will open.'
         : 'Your most recently updated remaining project will become active.'
       : ''}</Dialog.Description></Dialog.Header>
-  {#if error}<p role="alert" class="text-sm text-destructive">{error}</p>{/if}
+  {#if error}
+    <div role="alert" class="space-y-1.5 text-sm text-destructive">
+      <p>{error}</p>
+      {#if busyBlocked}
+        <p class="text-xs text-muted-foreground">
+          Wait for running renders or background tasks to finish (or cancel them in <a class="underline hover:text-foreground" href="/render">Render</a> or the Activity menu), then try deleting again.
+        </p>
+      {/if}
+    </div>
+  {/if}
   <Dialog.Footer><Button variant="outline" disabled={busy} onclick={onclose}>Cancel</Button><Button
     variant="destructive"
     disabled={busy}

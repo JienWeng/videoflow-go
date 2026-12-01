@@ -42,7 +42,7 @@
     await load(true);
     refreshing = false;
   }
-  async function load(fresh = false) {
+  async function load(fresh = false, keepError = false): Promise<State | null> {
     try {
       const q = new URLSearchParams({ resolution, seconds: '10' });
       if (fresh) q.set('refresh', '1');
@@ -50,21 +50,26 @@
       const next = await get<State>('/video-services?' + q);
       data = next;
       model = next.model;
-      error = '';
+      if (!keepError) error = '';
+      return next;
     } catch (e) {
       error = errorMessage(e);
+      return null;
     }
   }
-  async function route(mode: 'cheapest' | 'manual', provider = '') {
+  async function route(mode: 'cheapest' | 'manual', provider = ''): Promise<boolean> {
     busy = provider || mode;
     error = '';
     try {
       await put('/video-services/routing', { mode, model, provider });
       await load();
+      return true;
     } catch (e) {
       error = errorMessage(e);
+      return false;
+    } finally {
+      busy = '';
     }
-    busy = '';
   }
   async function saveKey(provider: string) {
     if (!key.trim()) return;
@@ -93,10 +98,21 @@
     }
     busy = '';
   }
-  // Changing the model while "cheapest" is on must move the automatic pick too.
+  // Changing the model refreshes prices for the chosen model and updates automatic or
+  // manual routing when a usable connected service can supply it.
   async function modelChanged() {
-    if (data?.routing === 'cheapest') await route('cheapest');
-    else await load();
+    const prevRouting = data?.routing;
+    const next = await load();
+    if (!next) return;
+    if (prevRouting === 'cheapest') {
+      const ok = await route('cheapest');
+      if (!ok) await load(false, true);
+      return;
+    }
+    if (prevRouting === 'manual' && next.services.some(s => s.usable)) {
+      const ok = await route('manual');
+      if (!ok) await load(false, true);
+    }
   }
   onMount(() => void load());
   const pick = $derived(data?.services.find(s => s.cheapest));
@@ -137,7 +153,12 @@
 
     <label class="flex items-start gap-3 rounded-lg border border-border p-3 text-sm">
       <input type="checkbox" class="mt-0.5 size-4" checked={data.routing === 'cheapest'} disabled={!!busy}
-        onchange={(e) => (e.currentTarget.checked ? route('cheapest') : route('manual'))} />
+        onchange={(e) => {
+          const input = e.currentTarget;
+          void route(input.checked ? 'cheapest' : 'manual').then(ok => {
+            if (!ok && data) input.checked = data.routing === 'cheapest';
+          });
+        }} />
       <span class="grid gap-0.5">
         <span class="font-medium">Always use the cheapest connected service</span>
         <span class="text-muted-foreground">
@@ -177,6 +198,9 @@
                     onclick={() => checkAgain(s.provider)}>{busy === s.provider ? 'Checking…' : 'Check again'}</Button>{/if}
                 {#if s.cheapest && !s.in_use}<Badge variant="outline">Cheapest connected</Badge>{/if}
                 {#if s.connected && !s.in_use && !s.cheapest}<Badge variant="outline">Connected</Badge>{/if}
+                {#if !s.connected && s.key_saved && s.key_check?.state !== 'rejected' && s.key_check?.state !== 'no_credit'}
+                  <Badge variant="outline">Key saved</Badge>
+                {/if}
                 {#if s.usable && !s.in_use && data.routing !== 'cheapest'}
                   <Button size="sm" variant="outline" disabled={!!busy} onclick={() => route('manual', s.provider)}>Use this</Button>
                 {/if}
@@ -184,13 +208,20 @@
                   <Button
                     size="sm"
                     variant="ghost"
-                    onclick={() => { adding = s.provider; key = ''; }}>{s.key_check?.state === 'rejected' ? 'Paste a new key' : 'Add API key'}</Button>
+                    onclick={() => { adding = s.provider; key = ''; }}>{s.key_check?.state === 'rejected' ? 'Paste a new key' : s.key_check?.state === 'no_credit' ? 'Replace key' : 'Add API key'}</Button>
+                {/if}
+                {#if !s.connected}
+                  <a class="text-xs text-muted-foreground underline hover:text-foreground" href="/settings#providers">Settings</a>
                 {/if}
               </div>
               {#if adding === s.provider}
                 <form class="mt-2 flex flex-wrap items-center gap-2" onsubmit={(e) => { e.preventDefault(); void saveKey(s.provider); }}>
                   <Input type="password" class="h-9 w-56" bind:value={key} placeholder="API key" aria-label={`API key for ${s.label}`} autocomplete="off" />
-                  <Button size="sm" type="submit" disabled={busy === s.provider || !key.trim()}>Save</Button>
+                  <Button
+                    size="sm"
+                    type="submit"
+                    disabled={busy === s.provider || !key.trim()}
+                    title={!key.trim() ? 'Paste an API key first' : undefined}>{busy === s.provider ? 'Saving…' : 'Save'}</Button>
                   <Button size="sm" variant="ghost" type="button" onclick={() => (adding = '')}>Cancel</Button>
                 </form>
               {/if}
@@ -202,5 +233,10 @@
     {#if data.services.length === 0}<p class="text-sm text-muted-foreground">No service lists a price for this model at {resolution}.</p>{/if}
     <p class="text-xs text-muted-foreground">Prices are read from each service's own price feed or pricing page whenever this page opens and again before a video is made, at most every 15 minutes. Discounts on your own account are not included.</p>
   {/if}
-  {#if error}<p role="alert" class="text-sm text-destructive">{error}</p>{/if}
+  {#if error}
+    <div role="alert" class="flex flex-wrap items-center gap-2 text-sm text-destructive">
+      <span>{error}</span>
+      {#if !data}<Button size="sm" variant="outline" onclick={() => load()}>Try again</Button>{/if}
+    </div>
+  {/if}
 </section>

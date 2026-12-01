@@ -57,7 +57,11 @@ func (s *Server) requestReplay(next http.Handler) http.Handler {
 		if replay != nil {
 			s.recoveryMu.Unlock()
 			if replay.Status == 0 {
-				http.Error(w, "This request is running or its response was interrupted. Review Activity and saved work before starting another request.", 409)
+				writeJSON(w, 409, map[string]any{
+					"error":        "This request is running or its response was interrupted. Review Activity or Settings → Advanced before starting another request.",
+					"code":         "interrupted_request",
+					"recovery_url": "/settings#advanced",
+				})
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -65,6 +69,7 @@ func (s *Server) requestReplay(next http.Handler) http.Handler {
 			w.Write(replay.Body)
 			return
 		}
+		_ = s.database.SetRequestMeta(key, r.Method, r.URL.Path, project)
 		s.activeRequests.Store(key, true)
 		s.recoveryMu.Unlock()
 		defer s.activeRequests.Delete(key)

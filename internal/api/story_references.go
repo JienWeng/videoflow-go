@@ -322,7 +322,7 @@ func (s *Server) handleContinueStory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if missing := s.generationPrerequisites(ctx, state.Brief); len(missing) > 0 {
-		http.Error(w, missing[0]["reason"], 400)
+		writeJSON(w, 400, map[string]any{"error": fmt.Sprint(missing[0]["reason"]), "missing": missing})
 		return
 	}
 	select {

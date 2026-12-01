@@ -52,6 +52,7 @@
     bgBusy = $state(false),
     bgDragOver = $state(false),
     uploadingRefId = $state(''),
+    restoringId = $state(''),
     query = $state('');
 
   let alive = true,
@@ -146,6 +147,25 @@
       }
     } finally {
       if (alive) busy = false;
+    }
+  }
+
+  async function restoreAsset(asset: Asset) {
+    if (busy || restoringId) return;
+    restoringId = asset.id;
+    error = '';
+    try {
+      await post(`/assets/${encodeURIComponent(asset.id)}/review`, {
+        approved: true,
+        expected_updated_at: asset.updated_at
+      });
+      await load();
+      await onchanged?.();
+      toast.success(`Restored “${asset.name}”.`);
+    } catch (e) {
+      if (alive) error = errorMessage(e);
+    } finally {
+      if (alive) restoringId = '';
     }
   }
 
@@ -512,6 +532,16 @@
         </p>
       {/if}
 
+      {#if referenceState.reference_block_reason === 'too_many_references'}
+        <div role="alert" class="rounded-md border border-amber-500/50 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-200">
+          This scene has {referenceState.references?.length ?? 0} references, above the {referenceState.reference_limit ?? 8}-image limit. Remove extra props or uncast extras below before rendering video.
+        </div>
+      {:else if referenceState.reference_block_reason === 'excluded_references'}
+        <div role="alert" class="rounded-md border border-amber-500/50 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-200">
+          One or more references are excluded. Click <b>Allow reuse</b> on any excluded card below, replace it, or remove it.
+        </div>
+      {/if}
+
       {#if referenceState.missing_asset_ids?.length}
         <div role="alert" class="text-xs">
           <p>
@@ -562,6 +592,17 @@
                     onchange={e => uploadReplacementForReference(asset, e)}
                   />
                 </label>
+                {#if !approved}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    class="h-7 px-2 text-xs"
+                    disabled={busy || !!restoringId}
+                    onclick={() => restoreAsset(asset)}
+                  >
+                    {restoringId === asset.id ? 'Restoring…' : 'Allow reuse'}
+                  </Button>
+                {/if}
                 {#if isLocation(asset)}
                   <Button variant="outline" size="sm" class="h-7 px-2 text-xs" disabled={busy} onclick={() => (swapOpen = true)}>
                     <ArrowLeftRight class="mr-1 size-3" />Swap

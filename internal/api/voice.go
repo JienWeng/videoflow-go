@@ -140,7 +140,7 @@ func (s *Server) handleVoiceProfile(w http.ResponseWriter, r *http.Request) {
 		p.Model = "auto"
 	}
 	if _, err := s.resolveSpeechModel(r.Context(), p.Provider, p.Model); err != nil {
-		http.Error(w, "unsupported or unavailable speech model; refresh the official catalog", 400)
+		http.Error(w, err.Error(), 400)
 		return
 	}
 	s.voiceProfileMu.Lock()

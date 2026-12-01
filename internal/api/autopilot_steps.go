@@ -246,6 +246,7 @@ func pluralS(n int) string {
 type autopilotNotes struct {
 	keyframesMade, keyframesReused, referenceScenes int
 	approval                                        *clipApprovalReport
+	voiceWarning                                    string
 }
 
 // approveRunClips approves every clip of the run's scenes that passed its checks.

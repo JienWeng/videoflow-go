@@ -13,12 +13,18 @@
     revision,
     runtime,
     notice,
+    error = '',
+    needsApproval = false,
+    approving = false,
+    recheckingRuntime = false,
     rendered,
     snapshots,
     log,
     fmt,
     onsave,
-    onrun
+    onrun,
+    onapprove,
+    onrecheckRuntime
   }: {
     open: boolean;
     draft: Draft;
@@ -28,12 +34,18 @@
     revision: string;
     runtime: CompositionRuntime | null;
     notice: string;
+    error?: string;
+    needsApproval?: boolean;
+    approving?: boolean;
+    recheckingRuntime?: boolean;
     rendered: string;
     snapshots: string[];
     log: string;
     fmt: (t: number) => string;
     onsave: () => Promise<string | undefined>;
     onrun: (operation: string) => Promise<void>;
+    onapprove?: () => Promise<void> | void;
+    onrecheckRuntime?: () => Promise<void> | void;
   } = $props();
 </script>
 
@@ -53,11 +65,14 @@
           <Button variant={revision && !dirty ? 'outline' : 'default'} disabled={busy || advancedDirty} onclick={onsave}>
             {revision && !dirty ? 'Saved ✓' : 'Save edit'}
           </Button>
+          {#if advancedDirty}
+            <p class="text-xs text-amber-700 dark:text-amber-300">Apply unsaved Advanced JSON edits in Properties → Video settings before saving.</p>
+          {/if}
         </li>
         <li class="space-y-1">
           <p class="font-medium">2. Make the video file</p>
           <Button
-            disabled={busy || !draft.clips.length || !runtime?.ready}
+            disabled={busy || !draft.clips.length || !runtime?.ready || advancedDirty}
             onclick={async () => {
               const saved = dirty || !revision ? await onsave() : revision;
               if (saved) await onrun('render');
@@ -65,6 +80,11 @@
           >
             <Download class="size-4" />{busy ? 'Rendering…' : 'Render video'}
           </Button>
+          {#if !draft.clips.length}
+            <p class="text-xs text-muted-foreground">Add at least one clip to the timeline before rendering.</p>
+          {:else if runtime && !runtime.ready}
+            <p class="text-xs text-muted-foreground">Exporter setup below must pass before rendering.</p>
+          {/if}
           <p class="text-xs text-muted-foreground">
             Free. Rendering runs on this server and adds the finished video to Videos → Edited videos and your Library.
           </p>
@@ -88,13 +108,28 @@
             </Button>
           {/each}
         </div>
-        <p class="mt-1 text-muted-foreground">Save first. These don't change your edit.</p>
+        <p class="mt-1 text-muted-foreground">{!revision || dirty ? 'Save your edit above first. ' : ''}These checks do not change your edit.</p>
       </details>
-      <p role="status" class="text-sm">{notice}</p>
+      {#if error}
+        <div role="alert" class="space-y-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-xs text-destructive">
+          <p>{error}</p>
+          {#if needsApproval && onapprove}
+            <Button size="sm" variant="outline" disabled={busy || approving} onclick={onapprove}>
+              {approving ? 'Approving…' : 'Approve all passed clips & render'}
+            </Button>
+          {/if}
+        </div>
+      {/if}
+      {#if notice}<p role="status" class="text-sm">{notice}</p>{/if}
       {#if runtime && !runtime.ready}
-        <div class="rounded-md border border-amber-500/50 p-3 text-xs">
+        <div class="space-y-2 rounded-md border border-amber-500/50 p-3 text-xs">
           <p class="font-medium">Exporter needs setup</p>
           <p class="text-muted-foreground">{runtime.message}</p>
+          {#if onrecheckRuntime}
+            <Button size="sm" variant="outline" disabled={recheckingRuntime} onclick={onrecheckRuntime}>
+              {recheckingRuntime ? 'Checking…' : 'Re-check exporter'}
+            </Button>
+          {/if}
         </div>
       {/if}
       {#if rendered}

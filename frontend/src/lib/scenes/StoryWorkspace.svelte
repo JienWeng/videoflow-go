@@ -66,6 +66,7 @@
     )
   );
   let error = $state('');
+  let renderError = $state('');
   // Per-key busy gating: only the keys of in-flight actions are true, so
   // unrelated buttons stay live while one op runs (replaces the old single lock).
   let busy: Record<string, boolean> = $state({});
@@ -594,7 +595,7 @@
     const key = `render-${s.id}`;
     if (busy[key]) return;
     busy[key] = true;
-    error = '';
+    renderError = '';
     try {
       await runBackgroundOp(
         `/scenes/${s.id}/render`,
@@ -616,14 +617,14 @@
           },
           onFail: op => {
             busy[key] = false;
-            error = op.error ?? 'Render preparation failed.';
+            renderError = op.error ?? 'Render preparation failed.';
           }
         }
       );
     } catch (e) {
       busy[key] = false;
-      error = errorMessage(e);
-      toast.error(error);
+      renderError = errorMessage(e);
+      toast.error(renderError);
     }
   }
 
@@ -718,7 +719,8 @@
   }
 
   function toggleCast(sceneId: string, charId: string) {
-    const cur = castSelection[sceneId] ?? [];
+    const base = scenes.find(sc => sc.id === sceneId)?.character_ids_json ?? [];
+    const cur = castSelection[sceneId] ?? base;
     castSelection[sceneId] = cur.includes(charId) ? cur.filter(c => c !== charId) : [...cur, charId];
   }
 
@@ -1193,6 +1195,8 @@
               onDelete={(s: Scene) => (deleteTarget = s)}
               onLightbox={(a: Asset | null) => (lightbox = a)}
               onReferencesChanged={refresh}
+              {renderError}
+              onDismissRenderError={() => (renderError = '')}
               progress={progressFor(selectedScene.id)}
             />
           {/key}

@@ -3,8 +3,10 @@ package api
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"videoflow-go/internal/db"
 
 	"videoflow-go/internal/models"
@@ -103,6 +105,14 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 			status = 404
 		} else if errors.Is(err, db.ErrProjectBusy) {
 			status = 409
+			if summary := s.database.ProjectBusySummary(id); summary != "" {
+				writeJSON(w, status, map[string]any{
+					"error":      fmt.Sprintf("%s (%s)", err.Error(), summary),
+					"code":       "project_busy",
+					"project_id": id,
+				})
+				return
+			}
 		}
 		http.Error(w, err.Error(), status)
 		return
@@ -158,6 +168,7 @@ func (s *Server) handleImportProject(w http.ResponseWriter, r *http.Request) {
 	}
 	// JSON references media already on this backend; never import paths outside
 	// its storage root or pretend that missing media was included in the JSON.
+	missing := []string{}
 	for _, asset := range bundle.Assets {
 		path, err := s.storagePath(asset.FilePath)
 		if err != nil {
@@ -166,9 +177,18 @@ func (s *Server) handleImportProject(w http.ResponseWriter, r *http.Request) {
 		}
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() {
-			http.Error(w, "Referenced media is missing; restore the data volume on this host before importing", 400)
-			return
+			missing = append(missing, asset.FilePath)
 		}
+	}
+	if len(missing) > 0 {
+		shown := missing
+		suffix := ""
+		if len(shown) > 5 {
+			suffix = fmt.Sprintf(" (+%d more)", len(shown)-5)
+			shown = shown[:5]
+		}
+		http.Error(w, fmt.Sprintf("Referenced media is missing (%s%s); restore the data volume on this host before importing", strings.Join(shown, ", "), suffix), 400)
+		return
 	}
 
 	project, err := s.database.ImportProject(bundle)

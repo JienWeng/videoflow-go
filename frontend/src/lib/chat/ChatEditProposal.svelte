@@ -14,10 +14,12 @@
 
   let {
     proposal = $bindable<EditProposalState>(),
-    editing
+    editing,
+    onretry
   }: {
     proposal: EditProposalState;
     editing?: { draft: CompositionManifest; selected: string; apply: (draft: CompositionManifest) => void };
+    onretry?: () => void;
   } = $props();
 </script>
 
@@ -29,23 +31,29 @@
     {/each}
   </ul>
   {#if !proposal.changes.length}
-    <p class="text-xs text-muted-foreground">No changes proposed.</p>
+    <p class="text-xs text-muted-foreground">No changes differ from your current edit yet — ask for a fresh proposal if you expected changes.</p>
   {/if}
   {#if editing}
-    <Button
-      size="sm"
-      disabled={!!proposal.applied || !proposal.changes.length}
-      onclick={() => {
-        try {
-          editing.apply(applyEditProposal(editing.draft, proposal));
-          proposal.applied = true;
-        } catch (e) {
-          proposal.error = errorMessage(e);
-        }
-      }}
-    >
-      {proposal.applied ? 'Applied · Undo in editor' : 'Apply edit changes'}
-    </Button>
+    <div class="flex flex-wrap items-center gap-2">
+      <Button
+        size="sm"
+        disabled={!!proposal.applied || !proposal.changes.length}
+        onclick={() => {
+          try {
+            editing.apply(applyEditProposal(editing.draft, proposal));
+            proposal.applied = true;
+            proposal.error = undefined;
+          } catch (e) {
+            proposal.error = errorMessage(e);
+          }
+        }}
+      >
+        {proposal.applied ? 'Applied · Undo in editor' : 'Apply edit changes'}
+      </Button>
+      {#if (proposal.error || !proposal.changes.length) && onretry}
+        <Button size="sm" variant="outline" onclick={onretry}>Request updated proposal</Button>
+      {/if}
+    </div>
   {:else}
     <a class="text-xs underline" href="/?view=edit">Open editing workspace</a>
   {/if}

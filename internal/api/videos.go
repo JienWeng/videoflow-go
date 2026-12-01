@@ -92,7 +92,7 @@ func (s *Server) handleGenerateVideo(w http.ResponseWriter, r *http.Request) {
 	}
 	preflightCtx := context.WithValue(r.Context(), mediaRoutesKey{}, routes)
 	if missing := s.generationPrerequisites(preflightCtx, brief); len(missing) > 0 {
-		http.Error(w, missing[0]["reason"], 400)
+		writeJSON(w, 400, map[string]any{"error": fmt.Sprint(missing[0]["reason"]), "missing": missing})
 		return
 	}
 	select {

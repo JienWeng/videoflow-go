@@ -17,7 +17,10 @@
     revision = '',
     proposal = '',
     auto = false,
+    dirty = false,
     onopen,
+    onexport,
+    onsavefirst,
     onstarted
   }: {
     /** The story whose film is edited. */
@@ -28,8 +31,14 @@
     proposal?: string;
     /** Full auto: start at once, keep the proposal when every check passes, export. */
     auto?: boolean;
+    /** Whether timeline has unsaved changes that should be saved first. */
+    dirty?: boolean;
     /** Open a saved edit on the timeline. */
     onopen?: (revision: string) => void;
+    /** Open/export the proposal revision. */
+    onexport?: (revision: string) => Promise<void> | void;
+    /** Save unsaved timeline changes before running AI edit. */
+    onsavefirst?: () => Promise<string | undefined>;
     /** Called once a run starts (chat: the card no longer starts by itself). */
     onstarted?: () => void;
   } = $props();
@@ -81,13 +90,14 @@
     }, 4000);
   }
 
-  async function start(refine = false) {
+  async function start(refine = false, explicitRevision?: string) {
     running = true;
     error = '';
     stage = 'Starting the AI editor';
     onstarted?.();
     follow();
-    const body = refine ? { revision: shown, refine: true } : { revision, auto_accept: auto, export: auto };
+    const targetRev = explicitRevision ?? revision;
+    const body = refine ? { revision: shown, refine: true } : { revision: targetRev, auto_accept: auto, export: auto };
     const settle = async (op: Op<AIEditResult>) => {
       clearInterval(poll);
       running = false;
@@ -157,8 +167,28 @@
       caption off its heard time, and nothing changes until you accept. Free: turns of your local AI session and
       local CPU time, no credits. It can take up to 20 minutes.
     </p>
-    <div><Button size="sm" class="rounded-full px-4" disabled={!scriptId} onclick={() => start()}><Sparkles
-      class="size-4"/>Start the AI edit</Button></div>
+    <div class="flex flex-wrap items-center gap-2">
+      {#if dirty && onsavefirst}
+        <Button
+          size="sm"
+          class="rounded-full px-4"
+          disabled={!scriptId}
+          onclick={async () => {
+            const saved = await onsavefirst();
+            if (saved) await start(false, saved);
+          }}
+        >
+          <Sparkles class="size-4" />Save &amp; start AI edit
+        </Button>
+      {:else}
+        <Button size="sm" class="rounded-full px-4" disabled={!scriptId} onclick={() => start()}>
+          <Sparkles class="size-4" />Start the AI edit
+        </Button>
+      {/if}
+      {#if !scriptId}
+        <span class="text-xs text-muted-foreground">Open or assemble a story video first to use AI edit.</span>
+      {/if}
+    </div>
   {/if}
 
   {#if running}
@@ -175,14 +205,27 @@
     <ul class="list-disc pl-5 text-xs text-destructive" aria-label="Why it was not kept">{#each result.reasons as reason (reason)}<li>{reason}</li>{/each}</ul>
   {/if}
   {#if result?.video_url}<a class="text-xs underline" href={result.video_url} target="_blank" rel="noreferrer">Watch the exported video</a>{/if}
-  {#if error}<p role="alert" class="text-xs text-destructive">{error}</p>{/if}
+  {#if error}
+    <div role="alert" class="flex flex-wrap items-center gap-2 text-xs text-destructive">
+      <span>{error}</span>
+      {#if !running && !shown}
+        <Button size="sm" variant="outline" disabled={!scriptId} onclick={() => start()}>Try again</Button>
+      {/if}
+    </div>
+  {/if}
 
   {#if shown && (status === 'proposed' || status === 'accepted')}
     <div class="flex flex-wrap gap-2">
-      {#if status === 'proposed'}<Button size="sm" disabled={deciding} onclick={() => decide('accept')}>Accept</Button>{/if}
-      <Button size="sm" variant="outline" disabled={deciding} onclick={() => decide('discard')}>{status === 'accepted' ? 'Undo (back to the edit before)' : 'Discard'}</Button>
+      {#if status === 'proposed'}<Button size="sm" disabled={deciding || running || listening} onclick={() => decide('accept')}>Accept</Button>{/if}
+      <Button size="sm" variant="outline" disabled={deciding || running || listening} onclick={() => decide('discard')}>{status === 'accepted' ? 'Undo (back to the edit before)' : 'Discard'}</Button>
       <Button size="sm" variant="ghost" href={`/?view=edit&revision=${encodeURIComponent(shown)}`} data-sveltekit-reload onclick={(e: MouseEvent) => { if (onopen) { e.preventDefault(); onopen(shown); } }}>Open in timeline</Button>
+      {#if onexport}
+        <Button size="sm" variant="outline" disabled={deciding || running || listening} onclick={() => onexport?.(shown)}>Export proposal</Button>
+      {/if}
     </div>
+    {#if running || listening}
+      <p class="text-xs text-muted-foreground">Accept and discard unlock once {listening ? 'listening' : 'refining'} finishes.</p>
+    {/if}
     {#if !refined}
       <details class="text-xs text-muted-foreground">
         <summary class="cursor-pointer select-none hover:text-foreground">Refine once by ear</summary>

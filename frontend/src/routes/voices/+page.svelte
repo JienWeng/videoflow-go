@@ -178,7 +178,7 @@
         <Badge variant={soundMode === 'voice_first' ? 'default' : 'secondary'}>
           {soundMode === 'voice_first' ? 'Voice-first lip-sync' : 'Native together'}
         </Badge>
-        {#if takesVoice}
+        {#if takesVoice || soundMode === 'voice_first'}
           <Button
             size="sm"
             variant="outline"
@@ -248,13 +248,20 @@
             character={character.id}
             bind:model={profile.model}
             bind:voice={profile.voice_id}
-            onchange={() => profile.approved = false} />
+            onpick={() => {
+              profile.approved = true;
+            }}
+            onchange={() => {
+              if (!profile.voice_id.trim()) profile.approved = false;
+            }} />
           <label class={labelCls}>Voice ID<input
             class={fieldCls}
             aria-label={`Voice ID for ${character.name}`}
             bind:value={profile.voice_id}
             placeholder="Choose a voice above, or paste its ID"
-            oninput={() => profile.approved = false} /></label>
+            oninput={() => {
+              if (!profile.voice_id.trim()) profile.approved = false;
+            }} /></label>
           <label class="my-3 flex flex-row items-center gap-2 text-xs leading-[1.5] text-foreground"><input
             class="accent-primary focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[3px]"
             type="checkbox"
@@ -286,11 +293,16 @@
                   e.currentTarget.value = '';
                   if (file) void action(`sample-${character.id}`, () => saveSample(character.id, character.name, file));
                 }} /></label>
-              {#if saved?.approved && saved.voice_id}<Button
+              <Button
                 variant="outline"
-                disabled={!!busy}
-                title="Uses a little speech credit"
-                onclick={() => action(`sample-${character.id}`, () => saveSample(character.id, character.name))}>Make from saved voice</Button>{/if}
+                disabled={!!busy || !(saved?.approved && saved.voice_id && !changed(character.id))}
+                title={saved?.approved && saved.voice_id && !changed(character.id) ? 'Uses a little speech credit' : 'Save an active voice above first to generate a sample.'}
+                onclick={() => action(`sample-${character.id}`, () => saveSample(character.id, character.name))}>Make from saved voice</Button>
+              {#if !(saved?.approved && saved.voice_id) || changed(character.id)}
+                <span class={hintCls}>
+                  {changed(character.id) ? 'Save voice changes above first.' : 'Save an active voice above first to generate a sample.'}
+                </span>
+              {/if}
               {#if samples[character.id]}<Button
                 variant="ghost"
                 disabled={!!busy}

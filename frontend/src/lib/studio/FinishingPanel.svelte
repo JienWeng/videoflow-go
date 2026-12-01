@@ -66,7 +66,7 @@
   async function translate() {
     onbusy(true);
     error = '';
-    const base = JSON.stringify(draft);
+    const base = JSON.stringify(draft.captions);
     try {
       const result = await post<Omit<Translation, 'base'>>('/compositions/localize', { captions: draft.captions, language });
       translation = { ...result, base };
@@ -78,7 +78,7 @@
     }
   }
   function applyTranslation() {
-    if (!translation || JSON.stringify(draft) !== translation.base) {
+    if (!translation || JSON.stringify(draft.captions) !== translation.base) {
       error = 'Captions changed after translation. Translate the updated version.';
       return;
     }
@@ -174,8 +174,13 @@
    bind:value={language}
    placeholder="Spanish, Malay, Mandarin…"/></label><button
    disabled={disabled||!language.trim()||!draft.captions.length}
-   onclick={translate}>Translate with local session</button><p
-     class="text-xs text-muted-foreground">Preserves subtitle timings. This translates captions, not the spoken audio or lip movements.</p>
+   onclick={translate}>Translate with local session</button>
+   {#if !draft.captions.length}
+     <p class="text-xs text-muted-foreground">Add captions above before translating.</p>
+   {:else if !language.trim()}
+     <p class="text-xs text-muted-foreground">Enter a target language above to translate.</p>
+   {/if}
+   <p class="text-xs text-muted-foreground">Preserves subtitle timings. This translates captions, not the spoken audio or lip movements.</p>
  {#if translation}<div class="space-y-2"><h3
    class="text-sm font-medium">Edit translation</h3>{#each translation.captions as cue(cue.id)}<label
    class="grid gap-1 text-xs">{cue.start.toFixed(2)}–{cue.end.toFixed(2)}s<textarea bind:value={cue.text} rows="2"></textarea></label>{/each}<button
@@ -208,7 +213,10 @@
    value="">No logo</option>{#each assets.filter(a=>a.media_kind==='image') as asset}<option
    value={asset.id}>{asset.name}</option>{/each}</select></label><div class="flex flex-wrap gap-2"><button
    disabled={disabled||!brand.revision}
-   onclick={saveBrand}>Save project brand</button><button disabled={disabled} onclick={applyBrand}>Apply brand to this edit</button></div></div></details>
+   onclick={saveBrand}>Save project brand</button><button disabled={disabled} onclick={applyBrand}>Apply brand to this edit</button></div>
+   {#if !brand.revision}
+     <p class="text-xs text-muted-foreground">Waiting for project brand details to finish loading.</p>
+   {/if}</div></details>
  {#if draft.texts?.length}<details open><summary
    class="min-h-11 cursor-pointer py-3 text-sm font-medium">Title & end cards</summary>{#each draft.texts as layer,i(layer.id)}<div
    class="space-y-2 border-t border-border py-3"><label class="grid gap-1 text-sm">Title text<textarea

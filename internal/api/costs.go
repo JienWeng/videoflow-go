@@ -156,9 +156,22 @@ func (s *Server) handleCosts(w http.ResponseWriter, r *http.Request) {
 		out["since"] = sum.first
 	}
 	s.addAllProjectCosts(out, project)
-	if sum.hasFal && r.URL.Query().Get("reconcile") == "1" {
-		if billed, ok := s.falBilled(r.Context(), sum.first); ok {
-			out["fal_billed"] = map[string]any{"amount": billed, "since": sum.first}
+	reconcileFal, reconcileSince := sum.hasFal, sum.first
+	if !reconcileFal {
+		if items, ok := out["all_items"].([]db.CostEntry); ok {
+			for _, item := range items {
+				if item.Provider == "fal" && item.Basis != costs.Included && item.Basis != costs.Unpriced && item.Basis != "unconfirmed" {
+					reconcileFal = true
+					if reconcileSince.IsZero() || item.CreatedAt.Before(reconcileSince) {
+						reconcileSince = item.CreatedAt
+					}
+				}
+			}
+		}
+	}
+	if reconcileFal && r.URL.Query().Get("reconcile") == "1" {
+		if billed, ok := s.falBilled(r.Context(), reconcileSince); ok {
+			out["fal_billed"] = map[string]any{"amount": billed, "since": reconcileSince}
 		} else {
 			out["fal_billed"] = map[string]any{"unavailable": true}
 		}

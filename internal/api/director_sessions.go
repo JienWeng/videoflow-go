@@ -71,7 +71,7 @@ func (s *Server) bindDirectorRequest(next http.Handler) http.Handler {
 func (s *Server) directorSession(ctx context.Context) (*db.DirectorSession, error) {
 	binding, _ := ctx.Value(directorBindingKey{}).(directorBinding)
 	if binding.ProjectID == "" || binding.SessionID == "" {
-		return nil, fmt.Errorf("select a local Claude Code, Codex or Gemini (AGY) session in Local sessions before planning/writing")
+		return nil, fmt.Errorf("select a local Claude Code, Codex or Gemini (AGY) session in Studio chat before planning/writing")
 	}
 	return s.database.GetDirectorSession(binding.SessionID, binding.ProjectID)
 }
@@ -198,7 +198,7 @@ func (s *Server) localTextJSON(ctx context.Context, kind, system, prompt string,
 		return runErr
 	}
 	if finishErr != nil {
-		return fmt.Errorf("could not record native turn; review Local sessions before continuing: %w", finishErr)
+		return fmt.Errorf("could not record native turn; check Studio chat session history before continuing: %w", finishErr)
 	}
 	return runErr
 }
@@ -398,7 +398,11 @@ func (s *Server) handleDirectorStatus(w http.ResponseWriter, r *http.Request) {
 				reason = err.Error()
 			}
 			auth := authMgr.Status(r.Context(), engine)
-			engines[idx] = map[string]any{"engine": engine, "installed": err == nil, "signed_in": auth.SignedIn, "method": auth.Method, "reason": reason}
+			entry := map[string]any{"engine": engine, "installed": err == nil, "signed_in": auth.SignedIn, "signed_out": auth.SignedOut, "method": auth.Method, "reason": reason}
+			if auth.Login != nil {
+				entry["login"] = auth.Login
+			}
+			engines[idx] = entry
 		}(i, name)
 	}
 	wg.Wait()

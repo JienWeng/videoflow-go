@@ -21,6 +21,7 @@ func (s *Server) registerVideoServiceRoutes() {
 type videoService struct {
 	costs.Offer
 	Total     float64 `json:"total"`
+	KeySaved  bool    `json:"key_saved"`
 	Connected bool    `json:"connected"`
 	Usable    bool    `json:"usable"`
 	Cheapest  bool    `json:"cheapest"`
@@ -64,13 +65,16 @@ func (s *Server) videoOffers(family, resolution string, seconds float64, setting
 	provider, model := routes.MediaSelection("video")
 	list, picked := []videoService{}, false
 	for _, offer := range costs.Offers(family, resolution, "16:9", costs.LiveFromSettings(settings)) {
-		v := videoService{Offer: offer, Total: money(offer.PerSecond * seconds), Connected: routes.Connected(offer.Provider), KeyCheck: s.keyCheckView(offer.Provider), InUse: offer.Provider == provider && offer.Model == model}
+		_, _, _, credErr := routes.Credentials(offer.Provider)
+		v := videoService{Offer: offer, Total: money(offer.PerSecond * seconds), KeySaved: credErr == nil, Connected: routes.Connected(offer.Provider), KeyCheck: s.keyCheckView(offer.Provider), InUse: offer.Provider == provider && offer.Model == model}
 		v.CheckedAt, v.Problem = settings["video_checked_"+offer.Provider], settings["video_problem_"+offer.Provider]
 		switch {
 		case s.serviceProblem(offer.Provider) != "":
 			v.Note = s.serviceProblem(offer.Provider)
-		case !v.Connected:
+		case !v.KeySaved:
 			v.Note = "Add its API key to use it."
+		case !v.Connected:
+			v.Note = "Check its saved API key in Settings."
 		default:
 			v.Usable = true
 			if !picked {

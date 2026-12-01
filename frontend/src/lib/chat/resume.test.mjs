@@ -58,11 +58,23 @@ test('stripStaleAutopilotActivity drops placeholder entry while keeping real eve
   assert.deepEqual(cleaned, [{ kind: 'tool', title: 'Storyboard', status: 'done' }]);
 });
 
-test('autopilotFailureChips offers direct export link when export failed', () => {
+test('autopilotFailureChips offers direct recovery links by failure kind', () => {
   const exportChips = autopilotFailureChips('the scenes are ready but the export failed (stopped while waiting)');
   assert.equal(exportChips[0].label, 'Open Edit video to export');
   assert.equal(exportChips[0].href, '/?view=edit&panel=export');
   assert.equal(exportChips[1].label, 'Ask AI what to do next');
+
+  const billingChips = autopilotFailureChips('ArgoLink returned 402 no balance');
+  assert.equal(billingChips[0].href, '/settings#providers');
+
+  const approvalChips = autopilotFailureChips('2 clips are unapproved');
+  assert.equal(approvalChips[0].href, '/render');
+
+  const voiceChips = autopilotFailureChips('Missing voice audio track');
+  assert.equal(voiceChips[0].href, '/voices');
+
+  const storyboardChips = autopilotFailureChips('Scene storyboard missing');
+  assert.equal(storyboardChips[0].href, '/scenes');
 
   const otherChips = autopilotFailureChips('the video service timed out');
   assert.equal(otherChips.length, 1);
@@ -124,6 +136,28 @@ test('stageNextChip maps export, edit, voices, watch_videos, and review findings
       stages: []
     }),
     { label: 'Watch clips', href: '/render' }
+  );
+
+  assert.deepEqual(
+    stageNextChip({
+      current: 'clips',
+      complete: false,
+      summary: 'Clips: blocked',
+      next: { action: 'open_settings', label: 'Open Settings' },
+      stages: []
+    }),
+    { label: 'Open Settings', href: '/settings#providers' }
+  );
+
+  assert.deepEqual(
+    stageNextChip({
+      current: 'clips',
+      complete: false,
+      summary: 'Clips: blocked',
+      next: { action: 'open_settings', label: '' },
+      stages: []
+    }),
+    { label: 'Open Provider Settings', href: '/settings#providers' }
   );
 
   assert.equal(

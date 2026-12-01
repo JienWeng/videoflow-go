@@ -13,8 +13,9 @@
     character,
     model = $bindable('auto'),
     voice = $bindable(''),
-    onchange
-  }: { provider: string; character: string; model?: string; voice?: string; onchange: () => void } = $props();
+    onchange,
+    onpick
+  }: { provider: string; character: string; model?: string; voice?: string; onchange: () => void; onpick?: () => void } = $props();
   let models = $state<Model[]>([]),
     voices = $state<Voice[]>([]),
     checked = $state(''),
@@ -25,6 +26,7 @@
     next = $state(''),
     reason = $state(''),
     loading = $state(false),
+    searched = $state(false),
     modelLoading = $state(false);
   let sequence = 0,
     voiceSequence = 0;
@@ -55,6 +57,7 @@
     checked = '';
     warning = '';
     loading = false;
+    searched = false;
     voiceSequence++;
     if (p === 'fish' || p === 'elevenlabs' || p === 'gemini') void loadModels(p);
     else {
@@ -76,11 +79,12 @@
       voices = more
         ? [...voices, ...result.voices.filter(v => !voices.some(old => old.id === v.id))]
         : result.voices;
+      searched = true;
       next = result.next_page ?? '';
       if (match) {
         if (result.suggested) {
           voice = result.suggested.id;
-          onchange();
+          (onpick ?? onchange)();
           reason = result.reason;
         } else reason = result.reason ?? 'No matching voices found.';
       }
@@ -106,7 +110,7 @@
    onclick={()=>loadModels(provider,true)}>{modelLoading?'Checking…':'Refresh models'}</Button><span
      class="text-xs text-muted-foreground">{checked?'Checked '+new Date(checked).toLocaleString():'Official catalog not loaded'}. Automatically checked after 24 hours when opened.</span></div>
  {#if warning}<p role="status" class="text-sm text-muted-foreground">{warning}</p>{/if}
- <details><summary class="cursor-pointer text-sm font-medium">Choose or match a voice</summary><div class="mt-3 space-y-3"><label>Voice search<input
+ <details open={!voice.trim()}><summary class="cursor-pointer text-sm font-medium">Choose or match a voice</summary><div class="mt-3 space-y-3"><label>Voice search<input
    aria-label="Voice search"
    bind:value={query}
    placeholder="Warm, gentle, narrator…"/></label><label>Voice language<input
@@ -119,6 +123,11 @@
      onclick={()=>browse(true)}>{loading?'Finding voices…':'Auto-match voice'}</Button></div><p
      class="text-xs text-muted-foreground">Matches character descriptions and voice rules against returned voice metadata within your filters. Saved voices stay unchanged until you choose and save.</p>{#if reason}<p
      role="status" class="text-sm">{reason}</p>{/if}
+ {#if searched && !loading && !error && !voices.length}
+   <p class="text-xs text-muted-foreground">
+     No voices matched that search or language filter. Try clearing the search box or changing language.
+   </p>
+ {/if}
  <ul
    class="max-h-64 space-y-3 overflow-y-auto"
    aria-label="Available voices">{#each voices as v}<li class="border-b border-border pb-3"><div
@@ -126,7 +135,7 @@
    variant="outline"
    size="sm"
    aria-pressed={voice===v.id}
-   onclick={()=>{voice=v.id;reason='Selected '+v.name;onchange()}}>{voice===v.id?'Selected':'Use voice'}</Button></div><p
+   onclick={()=>{voice=v.id;reason='Selected '+v.name;(onpick??onchange)()}}>{voice===v.id?'Selected':'Use voice'}</Button></div><p
      class="text-xs text-muted-foreground">{v.description}</p>{#if v.preview_url?.startsWith('https://')}<audio
    class="mt-2 w-full"
    controls

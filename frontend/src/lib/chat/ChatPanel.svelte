@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { errorMessage } from '$lib/errors';
+  import { errorAction, errorMessage } from '$lib/errors';
   import { randomId } from '$lib/ids';
   import { editHref, editOutputHref, editSceneHref } from '$lib/editor/links';
   import { editChanges } from '$lib/composition/proposals';
@@ -77,10 +77,14 @@
   async function applyAutopilotOutcome(m: Msg, op: Op) {
     const rj = op.result_json ?? {};
     m.activity = stripStaleAutopilotActivity(m.activity);
-    if (op.status === 'succeeded' && rj.needs_review) {
+    if (typeof rj.voice_warning === 'string' && rj.voice_warning) {
+      m.warnings = [...(m.warnings ?? []).filter(w => w !== rj.voice_warning), rj.voice_warning];
+    }
+    if (rj.needs_review) {
       // Full auto's clip check flagged something: nothing is re-made by itself; ask.
       if (m.op) m.op.status = 'done';
       m.text = rj.summary ?? 'The videos are made. The check found something worth a look before going on.';
+      m.chips = [{ label: 'Review & approve clips', href: '/render' }];
       if (!messages.some(x => x.role === 'assistant' && x.selfChecks?.length && x.text.startsWith('Here is what the check saw.'))) {
         messages.push({
           role: 'assistant',
@@ -104,6 +108,20 @@
           role: 'assistant',
           text: 'Ready to turn these scene photos into the final video?',
           intent: { action: 'finish_video', script_id: nextScript }
+        });
+      } else if (
+        !nextScript &&
+        m.run?.scene_ids?.length &&
+        !messages.some(x => x.intent?.action === 'render_scenes' && !x.dismissed)
+      ) {
+        messages.push({
+          role: 'assistant',
+          text: 'Ready to make videos for these scenes?',
+          intent: {
+            action: 'render_scenes',
+            scene_ids: m.run.scene_ids,
+            scenes: m.run.scene_ids.map(id => ({ id, title: '' }))
+          }
         });
       }
       await onmutate?.();
@@ -176,7 +194,12 @@
       if (rj.stage) m.text = rj.stage + '…';
       await new Promise(r => setTimeout(r, 5000));
     }
-    m.text = 'Still working. Ask me how the videos are doing in a few minutes.';
+    if (m.op) m.op.status = 'done';
+    m.text = 'Still working in the background. You can keep chatting, or ask me how the videos are doing in a minute.';
+    m.chips = [
+      { label: 'Check status', send: 'Check how my video run is doing right now.' },
+      { label: 'Open My videos', href: '/render' }
+    ];
   }
   async function reconcileAutopilotOps() {
     const generation = conversationGeneration;
@@ -230,13 +253,14 @@
       /* Reconciliation stays non-fatal if /ops is momentarily unavailable. */
     }
   }
-  async function startVideos(run: VideoRun) {
+  async function startVideos(run: VideoRun, onAccepted?: () => void) {
     const key = run.keyframes_only
       ? 'photos:' + (run.script_id ?? (run.scene_ids ?? []).join(','))
       : run.videos_only
         ? 'scenes:' + (run.scene_ids ?? []).join(',')
         : 'story:' + run.script_id;
     if (messages.some(m => m.autopilotScript === key && m.op?.status === 'running')) return;
+    onAccepted?.();
     const m: Msg = run.keyframes_only
       ? {
           role: 'assistant',
@@ -271,17 +295,26 @@
       live.autopilotOp = started.op_id;
       void watchAutopilot(live);
     } catch (e) {
+      const errMsg = errorMessage(e);
       if (live.op) {
         live.op.status = 'failed';
-        live.op.detail = errorMessage(e);
+        live.op.detail = errMsg;
       }
-      live.text = (run.keyframes_only ? 'Could not start making scene photos. ' : 'Could not start making the videos. ') + errorMessage(e);
+      live.text = (run.keyframes_only ? 'Could not start making scene photos. ' : 'Could not start making the videos. ') + errMsg;
+      live.chips = /storyboard|scene photo|opening photo/i.test(errMsg)
+        ? [
+            { label: 'Make scene photos first', send: 'Make opening scene photos for this story first.' },
+            { label: 'Open Scenes', href: '/scenes' }
+          ]
+        : autopilotFailureChips(errMsg);
     }
   }
-  const startAutopilot = (scriptId: string) => (scriptId ? startVideos({ script_id: scriptId }) : undefined);
-  const startKeyframes = (scriptId: string) =>
-    scriptId ? startVideos({ script_id: scriptId, keyframes_only: true, character_pictures: true }) : undefined;
-  const startScenes = (ids: string[]) => (ids.length ? startVideos({ scene_ids: ids, videos_only: true }) : undefined);
+  const startAutopilot = (scriptId: string, onAccepted?: () => void) =>
+    scriptId ? startVideos({ script_id: scriptId }, onAccepted) : undefined;
+  const startKeyframes = (scriptId: string, onAccepted?: () => void) =>
+    scriptId ? startVideos({ script_id: scriptId, keyframes_only: true, character_pictures: true }, onAccepted) : undefined;
+  const startScenes = (ids: string[], onAccepted?: () => void) =>
+    ids.length ? startVideos({ scene_ids: ids, videos_only: true }, onAccepted) : undefined;
   // Once the scene a run stopped on is settled, offer to carry on with the same run.
   function offerResume(m: Msg, check: StuckCheck) {
     const run = m.run;
@@ -532,9 +565,13 @@
     run?: VideoRun;
     attachments?: { id: string; name: string; kind: string; file_path: string }[];
     retry?: string;
+    retryAction?: { label: string; href: string } | null;
+    cardBusy?: boolean;
     storyOperationId?: string;
     storyStage?: string;
     storyReady?: boolean;
+    storyMissingRefs?: { label: string; href: string }[];
+    storyCheckError?: string;
     referenceIds?: string[];
     castIds?: string[];
     repairContext?: boolean;
@@ -601,18 +638,23 @@
     activeSessionId = $state('');
   let cancelling = $state(false),
     cancelError = $state('');
+  let planAbort: AbortController | null = null;
   async function stopPlanning() {
     if (!busy || !activeSessionId || cancelling) return;
     const generation = conversationGeneration;
     const id = activeSessionId;
     cancelling = true;
     cancelError = '';
+    planAbort?.abort();
     try {
       await post(`/director/sessions/${id}/cancel`, {});
     } catch (e) {
       if (generation === conversationGeneration) {
-        cancelling = false;
         cancelError = `Could not request cancellation: ${errorMessage(e)}`;
+      }
+    } finally {
+      if (generation === conversationGeneration) {
+        cancelling = false;
       }
     }
   }
@@ -949,6 +991,8 @@
     action?: { surfaceId: string; sourceComponentId: string }
   ): Promise<ChatReply & { surface?: Surface }> {
     if (!a2uiOn) return post<ChatReply>('/chat', body);
+    const controller = new AbortController();
+    planAbort = controller;
     let live: Msg | null = null;
     const drop = () => {
       const i = live ? messages.indexOf(live) : -1;
@@ -962,6 +1006,7 @@
       const { surface, result } = (await runA2UI({
         url: `${API_BASE}/a2ui`,
         body: request,
+        signal: controller.signal,
         onUpdate: surface => {
           if (generation !== conversationGeneration) return;
           takeState(surface);
@@ -977,9 +1022,12 @@
       return { ...result, activity: result.activity ?? stepsActivity(surface.data?.steps), surface };
     } catch (e) {
       drop();
+      if (controller.signal.aborted) throw e;
       if (e instanceof A2UIUnavailable) return post<ChatReply>('/chat', body);
       if (e instanceof A2UIRunError) throw new APIError(e.status, e.message, e.code);
       throw e;
+    } finally {
+      if (planAbort === controller) planAbort = null;
     }
   }
 
@@ -1409,9 +1457,35 @@
     }
   }
 
+  let checkingStoryRefs = $state(false);
+  let recheckingStoryboards = $state(false);
+  async function recheckStoryboards(m: Msg) {
+    if (!m.intent || recheckingStoryboards) return;
+    recheckingStoryboards = true;
+    try {
+      await refreshChips();
+      const { scenesWithStoryboard, scenes } = analyzeGraph(graphData);
+      const targetScenes = m.intent.scene_ids?.length
+        ? scenes.filter(n => m.intent!.scene_ids!.includes(n.id))
+        : m.intent.script_id
+          ? scenes.filter(n => n.data?.script_id === m.intent!.script_id)
+          : [];
+      const missing = targetScenes
+        .filter(n => !scenesWithStoryboard.has(n.id))
+        .map(n => n.label || n.id);
+      m.intent = {
+        ...m.intent,
+        needs_storyboards: missing.length > 0,
+        missing_storyboard_scenes: missing
+      };
+    } finally {
+      recheckingStoryboards = false;
+    }
+  }
   async function refreshStoryApprovals() {
     const pending = messages.filter(m => m.storyStage === 'awaiting_character_review');
     if (!pending.length) return;
+    checkingStoryRefs = true;
     try {
       const generation = conversationGeneration;
       const [characters, assets, ops] = await Promise.all([
@@ -1424,23 +1498,63 @@
         )
       ]);
       if (generation !== conversationGeneration) return;
+      const charById = new Map(characters.map(c => [c.id, c]));
+      const assetById = new Map(assets.map(a => [a.id, a]));
       pending.forEach((m, i) => {
         const op = ops[i],
           state = op?.result_json;
+        m.storyCheckError = undefined;
         if (state?.status === 'awaiting_character_review') {
           m.referenceIds = state.story_asset_ids ?? [];
           m.castIds = state.cast_character_ids ?? [];
         }
-        if (op?.status === 'succeeded' && state?.status === 'awaiting_reference_review') {
+        if (op?.status === 'succeeded' && (state?.status === 'awaiting_reference_review' || state?.status === 'ready_to_render')) {
           m.storyStage = state.status;
+          m.storyMissingRefs = [];
           m.text = 'Your story and images are ready. You can adjust them or render a scene.';
           return;
         }
+        const missing: { label: string; href: string }[] = [];
+        for (const cid of m.castIds ?? []) {
+          const ch = charById.get(cid);
+          if (!ch || !ch.reference_asset_ids_json?.length) {
+            missing.push({
+              label: ch ? `${ch.name} (needs reference image)` : 'Missing character',
+              href: `/characters/${encodeURIComponent(cid)}#np-character-references`
+            });
+          } else {
+            for (const rid of ch.reference_asset_ids_json) {
+              const a = assetById.get(rid);
+              if (!a || a.metadata_json?.consistency_review === 'rejected') {
+                missing.push({
+                  label: `${ch.name} reference${a ? ` · ${a.name}` : ''} (excluded/missing)`,
+                  href: `/characters/${encodeURIComponent(cid)}#np-character-references`
+                });
+                break;
+              }
+            }
+          }
+        }
+        for (const aid of m.referenceIds ?? []) {
+          const a = assetById.get(aid);
+          if (!a || a.metadata_json?.consistency_review === 'rejected') {
+            missing.push({
+              label: `${a?.name || 'Scene asset'} (excluded/missing)`,
+              href: '/library?tab=media'
+            });
+          }
+        }
+        m.storyMissingRefs = missing;
         m.storyReady =
           op?.status !== 'running' && storyReferencesApproved(m.castIds ?? [], m.referenceIds ?? [], characters, assets);
       });
-    } catch {
-      for (const m of pending) m.storyReady = false;
+    } catch (e) {
+      for (const m of pending) {
+        m.storyCheckError = errorMessage(e);
+        m.storyReady = false;
+      }
+    } finally {
+      checkingStoryRefs = false;
     }
   }
   async function restoreGuidedOperation() {
@@ -1521,17 +1635,22 @@
   /** ActionCard launched a background op: append the in-chat progress row. */
   function handleOpStart(label: string, ctx: RunContext, card?: Msg): OpHandle {
     const id = randomId();
+    const generation = conversationGeneration;
     messages.push({ role: 'assistant', text: '', op: { id, label, status: 'running' } });
-    const find = () => messages.find(m => m.op?.id === id);
+    const find = () => (generation === conversationGeneration ? messages.find(m => m.op?.id === id) : undefined);
     return {
-      started: opId => reportToolResult(card, { op_id: opId }, false),
+      started: opId => {
+        if (generation === conversationGeneration) reportToolResult(card, { op_id: opId }, false);
+      },
       done: async op => {
+        if (generation !== conversationGeneration) return;
         reportToolResult(card, { op_id: op.id });
         const m = find();
         if (m?.op) m.op.status = 'done';
         await attachOpResults(m, ctx, op);
       },
       fail: op => {
+        if (generation !== conversationGeneration) return;
         reportToolResult(card, op.id ? { op_id: op.id } : { status: 'failed', error: op.error ?? 'failed' });
         const m = find();
         if (!m?.op) return;
@@ -1733,7 +1852,7 @@
   }
   async function send(text?: string, answer?: DecisionAnswer, action?: { surfaceId: string; sourceComponentId: string }) {
     const message = (text ?? input).trim();
-    if (!message || busy || attaching || pendingOps.length || historyLoading || sessionRequired || historyError) return;
+    if (!message || busy || attaching || historyLoading || sessionRequired || historyError) return;
     const sent = editing || (!editing && reviewMode && specialistSupported) ? [] : attachments;
     const referenceLink = message.match(/https:\/\/[^\s<>]+/i)?.[0];
     if (referenceLink && !sent.length && (message === referenceLink || /\b(style|reference|look)\b/i.test(message))) {
@@ -1752,6 +1871,7 @@
       attachError = '';
     }
     busy = true;
+    window.dispatchEvent(new CustomEvent('videoflow-turn-state', { detail: { running: true } }));
     cancelling = false;
     cancelError = '';
     const useSpecialists = !editing && reviewMode && specialistSupported;
@@ -1850,15 +1970,19 @@
         messages.splice(reviewIndex, 1);
         void refreshCapabilities();
       }
+      const isAborted = e instanceof DOMException && e.name === 'AbortError';
       messages.push({
         role: 'assistant',
-        text: `Could not send your message. ${errorMessage(e)}`,
+        text: isAborted ? 'Request stopped.' : `Could not send your message. ${errorMessage(e)}`,
         retry: message,
+        retryAction: isAborted ? null : errorAction(e),
         repairContext: e instanceof APIError && e.code === 'chat_context_invalid'
       });
     } finally {
+      window.dispatchEvent(new CustomEvent('videoflow-turn-state', { detail: { running: false } }));
       if (generation === conversationGeneration) {
         busy = false;
+        cancelling = false;
         refreshChips();
         void refreshDecisions();
         focusComposer();
@@ -1871,20 +1995,29 @@
             {#if !editing && m.intent?.action === 'finish_video' && m.intent.script_id && !m.dismissed}
               <div class="mt-2 space-y-2">
                 {#if m.intent.needs_storyboards}
-                  <p class="text-xs text-amber-700 dark:text-amber-300">
-                    Review &amp; tweak scene photos first before spending video credits{m.intent.missing_storyboard_scenes?.length ? `: ${m.intent.missing_storyboard_scenes.join(', ')}` : '.'}
-                  </p>
+                  <div class="flex flex-wrap items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
+                    <span>
+                      Review &amp; tweak scene photos first before spending video credits{m.intent.missing_storyboard_scenes?.length ? `: ${m.intent.missing_storyboard_scenes.join(', ')}` : '.'}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      class="h-6 rounded-full px-2.5 text-[11px]"
+                      disabled={recheckingStoryboards}
+                      onclick={() => void recheckStoryboards(m)}
+                    >{recheckingStoryboards ? 'Checking…' : 'Recheck'}</Button>
+                  </div>
                 {/if}
                 <div class="flex flex-wrap items-center gap-2"><Button
                   size="sm"
                   variant={m.intent.needs_storyboards ? 'outline' : 'default'}
                   class="rounded-full px-4"
                   disabled={!!m.intent.needs_storyboards}
-                  onclick={()=>{m.dismissed=true;void startAutopilot(m.intent?.script_id ?? '')}}><Sparkles class="size-3.5" />Finish the video for me</Button><Button
+                  onclick={()=>{void startAutopilot(m.intent?.script_id ?? '', () => (m.dismissed = true))}}><Sparkles class="size-3.5" />Finish the video for me</Button><Button
                   size="sm"
                   variant={m.intent.needs_storyboards ? 'default' : 'outline'}
                   class="rounded-full px-3"
-                  onclick={()=>{m.dismissed=true;void startKeyframes(m.intent?.script_id ?? '')}}>Make scene photos first</Button><FinishCost
+                  onclick={()=>{void startKeyframes(m.intent?.script_id ?? '', () => (m.dismissed = true))}}>Make scene photos first</Button><FinishCost
                     scriptId={m.intent.script_id} /><span
                     class="text-xs text-muted-foreground">Makes every missing scene video, joins them with captions and exports. Uses video credits (making scene photos first uses picture credits only).</span></div>
               </div>
@@ -1892,15 +2025,17 @@
               <div class="mt-2 flex flex-wrap items-center gap-2"><Button
                 size="sm"
                 class="rounded-full px-4"
-                onclick={()=>{m.dismissed=true;void startKeyframes(m.intent?.script_id ?? '')}}><Sparkles class="size-3.5" />Make all scene photos</Button><span
+                onclick={()=>{void startKeyframes(m.intent?.script_id ?? '', () => (m.dismissed = true))}}><Sparkles class="size-3.5" />Make all scene photos</Button><span
                   class="text-xs text-muted-foreground">Generates the opening photo for each scene so you can review framing before paying for video. Picture credits only.</span></div>
             {:else if !editing && m.intent?.action === 'render_scenes' && m.intent.scene_ids?.length && !m.dismissed}
               <ScenesCard
                 scenes={m.intent.scenes ?? []}
                 needsStoryboards={!!m.intent.needs_storyboards}
                 missingStoryboards={m.intent.missing_storyboard_scenes ?? []}
-                onMakePhotos={()=>{m.dismissed=true;void startVideos({scene_ids:m.intent?.scene_ids,keyframes_only:true,character_pictures:true})}}
-                onstart={()=>{m.dismissed=true;void startScenes(m.intent?.scene_ids ?? [])}} />
+                onMakePhotos={()=>{void startVideos({scene_ids:m.intent?.scene_ids,keyframes_only:true,character_pictures:true}, () => (m.dismissed = true))}}
+                onRecheck={() => void recheckStoryboards(m)}
+                rechecking={recheckingStoryboards}
+                onstart={()=>{void startScenes(m.intent?.scene_ids ?? [], () => (m.dismissed = true))}} />
             {:else if !editing && (m.intent?.action === 'check_video' || m.intent?.action === 'stop_waiting') && m.intent.job_id && !m.dismissed}
               <StuckVideo
                 jobId={m.intent.job_id}
@@ -1928,6 +2063,7 @@
                 auto={!!m.autoRun&&autoMode}
                 full={!!m.autoRun&&mode==='full'}
                 onautostart={()=>m.autoRun=false}
+                onbusy={v => (m.cardBusy = v)}
                 intent={m.intent}
  onbriefchange={brief=>{if(m.intent)m.intent={...m.intent,creation_brief:brief,idea:brief.idea}}}
  onreference={referenceSaved}
@@ -1937,7 +2073,7 @@
                 onop={(label, ctx) => handleOpStart(label, ctx, m)}
                 onsuggest={(text) => { input=text; focusComposer(); }}
               />
-              <IconTip icon={X} label="Dismiss proposal" class="self-start text-muted-foreground" onclick={()=>dismissProposal(m)} />
+              <IconTip icon={X} label="Dismiss proposal" tip={m.cardBusy ? 'Wait for running action before dismissing' : 'Dismiss proposal'} disabled={!!m.cardBusy} class="self-start text-muted-foreground" onclick={()=>dismissProposal(m)} />
             {:else if m.dismissed}<p
               class="text-xs text-muted-foreground">{m.briefSuperseded?'Earlier creative brief · updated below':'Proposal dismissed from this view.'}</p>{/if}
 {/snippet}
@@ -2115,18 +2251,41 @@
               class="mt-2"
               disabled={busy||repairingContext}
               onclick={()=>repairContext(m)}>{#if repairingContext}<LoaderCircle class="size-3.5 animate-spin motion-reduce:animate-none" />{:else}<Wrench class="size-3.5" />{/if}{repairingContext?'Repairing…':'Repair chat context'}</Button>{/if}
-            {#if m.storyStage==='awaiting_character_review'}<div class="space-y-2"><p
-              class="text-xs text-muted-foreground">{m.storyReady?'References ready. Continue to scene images.':'Replace missing or excluded images before continuing.'}</p><Button
+            {#if m.storyStage==='awaiting_character_review'}<div class="space-y-2">
+              {#if m.storyCheckError}
+                <p role="alert" class="text-xs text-destructive">Could not check references: {m.storyCheckError}</p>
+              {:else}
+                <p class="text-xs text-muted-foreground">{m.storyReady?'References ready. Continue to scene images.':'Fix missing or excluded references before continuing:'}</p>
+                {#if !m.storyReady && m.storyMissingRefs?.length}
+                  <div class="flex flex-wrap gap-1.5">
+                    {#each m.storyMissingRefs as ref (ref.href + ref.label)}
+                      <a href={ref.href} class="inline-flex items-center rounded-md border border-border px-2 py-0.5 text-xs hover:bg-accent">{ref.label}</a>
+                    {/each}
+                  </div>
+                {/if}
+              {/if}
+              <div class="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  disabled={!m.storyReady||continuingStory||busy||checkingStoryRefs}
+                  onclick={()=>continueStory(m)}>{#if continuingStory}<LoaderCircle class="size-3.5 animate-spin motion-reduce:animate-none" />{:else}<ArrowRight class="size-3.5" />{/if}{continuingStory?'Creating storyboard images…':'Continue storyboarding'}</Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={checkingStoryRefs||continuingStory}
+                  onclick={()=>refreshStoryApprovals()}>{checkingStoryRefs?'Checking…':'Recheck references'}</Button>
+              </div>
+            </div>{/if}
+            {#if m.retry&&!m.repairContext}<div class="mt-2 flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
                 size="sm"
-                disabled={!m.storyReady||continuingStory||busy}
-                onclick={()=>continueStory(m)}>{#if continuingStory}<LoaderCircle class="size-3.5 animate-spin motion-reduce:animate-none" />{:else}<ArrowRight class="size-3.5" />{/if}{continuingStory?'Creating storyboard images…':'Continue storyboarding'}</Button></div>{/if}
-            {#if m.retry&&!m.repairContext}<IconTip
-              icon={RotateCcw}
-              label="Edit and retry"
-              variant="outline"
-              class="mt-2 self-start"
-              disabled={busy}
-              onclick={()=>reusePrompt(m.retry??'')} />{/if}
+                disabled={busy}
+                onclick={()=>reusePrompt(m.retry??'')}><RotateCcw class="size-3.5" />Edit &amp; retry</Button>
+              {#if m.retryAction}
+                <a href={m.retryAction.href} class="text-xs underline underline-offset-4">{m.retryAction.label}</a>
+              {/if}
+            </div>{/if}
             <ActivityView events={messageActivity(m)} />
             {#if normalizeActivity(m.activity).some(e=>e.kind==='subagent'&&e.status==='done')}<Button
               variant="outline"
@@ -2164,7 +2323,11 @@
               </div>
             {/if}
             {#if m.editProposal}
-              <ChatEditProposal bind:proposal={m.editProposal} {editing} />
+              <ChatEditProposal
+                bind:proposal={m.editProposal}
+                {editing}
+                onretry={() => reusePrompt('Prepare an updated edit proposal matching my current timeline.')}
+              />
             {/if}
             {#if m.photos?.length}
               <div class="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">

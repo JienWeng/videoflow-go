@@ -52,28 +52,30 @@ type productionLine struct {
 	FromScript bool `json:"from_script,omitempty"`
 }
 type productionPlan struct {
-	Resolution         string             `json:"resolution"`
-	Lines              []productionLine   `json:"lines"`
-	ID                 string             `json:"id"`
-	SceneID            string             `json:"scene_id"`
-	UpdatedAt          time.Time          `json:"updated_at"`
-	Settings           productionSettings `json:"settings"`
-	Provider           string             `json:"provider"`
-	Model              string             `json:"model"`
-	AudioSupported     bool               `json:"audio_supported"`
-	Units              []renderUnit       `json:"units"`
-	Calls              int                `json:"calls"`
-	Reused             int                `json:"reused"`
-	GeneratedSeconds   int                `json:"generated_seconds"`
-	NewSeconds         int                `json:"new_seconds"`
-	EditedSeconds      int                `json:"edited_seconds"`
-	StoryboardReady    bool               `json:"storyboard_ready"`
-	StoryboardRequired bool               `json:"storyboard_required,omitempty"`
-	StoryboardMessage  string             `json:"storyboard_message,omitempty"`
-	ActiveStoryboardID string             `json:"active_storyboard_id,omitempty"`
-	ReferencesReady    bool               `json:"references_ready"`
-	Blocked            string             `json:"blocked,omitempty"`
-	BlockedReason      string             `json:"blocked_reason,omitempty"`
+	Resolution           string             `json:"resolution"`
+	Lines                []productionLine   `json:"lines"`
+	ID                   string             `json:"id"`
+	SceneID              string             `json:"scene_id"`
+	UpdatedAt            time.Time          `json:"updated_at"`
+	Settings             productionSettings `json:"settings"`
+	Provider             string             `json:"provider"`
+	Model                string             `json:"model"`
+	AudioSupported       bool               `json:"audio_supported"`
+	Units                []renderUnit       `json:"units"`
+	Calls                int                `json:"calls"`
+	Reused               int                `json:"reused"`
+	GeneratedSeconds     int                `json:"generated_seconds"`
+	NewSeconds           int                `json:"new_seconds"`
+	EditedSeconds        int                `json:"edited_seconds"`
+	StoryboardReady      bool               `json:"storyboard_ready"`
+	StoryboardRequired   bool               `json:"storyboard_required,omitempty"`
+	StoryboardMessage    string             `json:"storyboard_message,omitempty"`
+	ActiveStoryboardID   string             `json:"active_storyboard_id,omitempty"`
+	ReferencesReady      bool               `json:"references_ready"`
+	ReferenceLimit       int                `json:"reference_limit,omitempty"`
+	ReferenceBlockReason string             `json:"reference_block_reason,omitempty"`
+	Blocked              string             `json:"blocked,omitempty"`
+	BlockedReason        string             `json:"blocked_reason,omitempty"`
 	// VideoInput is how the clips get their pictures: "references" or "first_frame".
 	VideoInput        string `json:"video_input"`
 	ChainFromOutput   string `json:"chain_from_output,omitempty"`
@@ -94,7 +96,8 @@ type productionPlan struct {
 	SoundMode   string       `json:"sound_mode,omitempty"`
 	VoiceTracks []voiceTrack `json:"voice_tracks,omitempty"`
 	// voiceFirstBlock is what stops a voice-first plan, applied after the clip states.
-	voiceFirstBlock string
+	voiceFirstBlock       string
+	voiceFirstBlockReason string
 	// unchainedID holds the unchained plan hash when chaining from previous scene's output
 	// became available after the caller's plan preview, preventing a race 409.
 	unchainedID string
@@ -322,9 +325,9 @@ func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (
 	if err != nil {
 		return p, err
 	}
-	var endFrameBlocked string
+	var endFrameBlocked, endFrameReason string
 	if p.Settings.VideoInput != inputReferences && (p.Settings.EndTransition == "next_storyboard" || p.Settings.EndTransition == "asset") {
-		p.EndFrameAssetID, p.EndFrameURL, p.EndFrameLabel, endFrameBlocked = s.resolveEndFrame(scene, p.Settings, p.EndFrameSupported)
+		p.EndFrameAssetID, p.EndFrameURL, p.EndFrameLabel, endFrameBlocked, endFrameReason = s.resolveEndFrame(scene, p.Settings, p.EndFrameSupported)
 	}
 	durations := model.Durations
 	if p.EndFrameAssetID != "" && provider == "gemini" {
@@ -349,6 +352,8 @@ func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (
 	}
 	p.StoryboardReady = refs["storyboard_ready"] == true
 	p.ReferencesReady = refs["references_ready"] == true
+	p.ReferenceLimit, _ = refs["reference_limit"].(int)
+	p.ReferenceBlockReason, _ = refs["reference_block_reason"].(string)
 	p.ActiveStoryboardID, _ = refs["active_storyboard_id"].(string)
 	// The plan's identity holds what the clips are made from: the resolved picture mode is
 	// added below, never the owner's choice itself, so choosing first frame keeps clips.
@@ -493,9 +498,11 @@ func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (
 			}
 			if active && (r.Unit.Key == "" || !strings.HasPrefix(r.Unit.Key, p.ID+":")) {
 				p.Blocked = "Another or unresolved render is active for this scene. Check Videos before starting a different plan."
+				p.BlockedReason = "active_render"
 			}
 			if active && job.Status == models.StatusReconciliationRequired {
 				p.Blocked = uncertainRenderBlock
+				p.BlockedReason = "uncertain_render"
 			}
 		}
 		if u.JobID != "" {
@@ -535,15 +542,17 @@ func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (
 		}
 		p.Lines = append(p.Lines, productionLine{ID: id, Text: line.Text, Speaker: line.CharacterID, ShotID: assigned, FromScript: line.ShotID != "" && line.ShotID == assigned})
 		if p.Settings.AudioMode == "native" && len(p.Units) > 1 && !valid {
-			p.Blocked = "Assign each spoken line to a clip below before generating multiple clips with native dialogue."
-			p.BlockedReason = ""
+			p.Blocked = "Assign each spoken line to a clip above before generating multiple clips with native dialogue."
+			p.BlockedReason = "dialogue_unassigned"
 		}
 	}
 	if p.SoundMode == soundVoiceFirst && p.voiceFirstBlock == "" && p.VideoInput != inputReferences {
 		p.voiceFirstBlock = "Voice first sends the voice track with the scene's pictures: connect the characters' reference pictures to this scene first."
+		p.voiceFirstBlockReason = "voice_first_no_references"
 	}
 	if p.Blocked == "" && p.voiceFirstBlock != "" {
 		p.Blocked = p.voiceFirstBlock
+		p.BlockedReason = p.voiceFirstBlockReason
 	}
 	p.StoryboardRequired = p.VideoInput == inputFirstFrame && p.ChainFromOutput == "" && !p.StoryboardReady
 	if p.StoryboardRequired {
@@ -556,10 +565,11 @@ func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (
 	}
 	if p.VideoInput == inputReferences {
 		p.EndFrameAssetID, p.EndFrameURL, p.EndFrameLabel = "", "", ""
-		endFrameBlocked = ""
+		endFrameBlocked, endFrameReason = "", ""
 	}
 	if p.Blocked == "" && endFrameBlocked != "" {
 		p.Blocked = endFrameBlocked
+		p.BlockedReason = endFrameReason
 	}
 	p.VoiceSampleNotice = s.voiceSampleNotice(scene, p, model)
 	if len(p.Lines) > 0 {
@@ -638,10 +648,75 @@ func (s *Server) handleProductionPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	plan, err := s.sceneProductionPlan(r.Context(), scene)
 	if err != nil {
-		http.Error(w, err.Error(), 422)
-		return
+		if r.Method == "PUT" {
+			http.Error(w, err.Error(), 422)
+			return
+		}
+		plan = s.recoverableProductionPlan(r.Context(), scene, plan, err)
 	}
 	writeJSON(w, 200, plan)
+}
+
+func classifyProductionPlanError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "not configured") || strings.Contains(msg, "api key"):
+		return "missing_provider_key"
+	case strings.Contains(msg, "native audio"):
+		return "incompatible_audio"
+	case strings.Contains(msg, "reference pictures") || strings.Contains(msg, "first frame instead"):
+		return "incompatible_references"
+	case strings.Contains(msg, "resolution") || strings.Contains(msg, "size"):
+		return "incompatible_resolution"
+	case strings.Contains(msg, "shot timings total") || strings.Contains(msg, "shot") && strings.Contains(msg, "duration"):
+		return "shot_timing_mismatch"
+	case strings.Contains(msg, "plan or add shots"):
+		return "no_shots"
+	default:
+		return "invalid_plan"
+	}
+}
+
+// recoverableProductionPlan turns GET /scenes/{id}/production errors into an editable
+// plan payload so the UI never hides the dropdowns or controls required to fix the issue.
+func (s *Server) recoverableProductionPlan(ctx context.Context, scene *models.Scene, partial productionPlan, err error) productionPlan {
+	if partial.SceneID == "" && scene != nil {
+		partial = productionPlan{SceneID: scene.ID, UpdatedAt: scene.UpdatedAt, Settings: sceneProduction(scene), EditedSeconds: scene.Duration}
+	}
+	partial.Blocked = err.Error()
+	partial.BlockedReason = classifyProductionPlanError(err)
+	if partial.VideoInput == "" {
+		if partial.Settings.VideoInput == inputReferences {
+			partial.VideoInput = inputReferences
+		} else {
+			partial.VideoInput = inputFirstFrame
+		}
+	}
+	if partial.Resolution == "" {
+		partial.Resolution = "auto"
+	}
+	if partial.Units == nil {
+		partial.Units = []renderUnit{}
+	}
+	if partial.Lines == nil {
+		partial.Lines = []productionLine{}
+	}
+	if refs, refErr := s.sceneReferenceState(ctx, scene); refErr == nil {
+		partial.StoryboardReady = refs["storyboard_ready"] == true
+		partial.ReferencesReady = refs["references_ready"] == true
+		partial.ReferenceLimit, _ = refs["reference_limit"].(int)
+		partial.ReferenceBlockReason, _ = refs["reference_block_reason"].(string)
+		partial.ActiveStoryboardID, _ = refs["active_storyboard_id"].(string)
+	}
+	if partial.Provider != "" {
+		if check := s.keyCheckView(partial.Provider); check != nil && (check.State == providers.KeyNoCredit || check.State == providers.KeyRejected) {
+			partial.BlockedReason = string(check.State)
+		}
+	}
+	return partial
 }
 
 func alignChainedPlan(plan *productionPlan, confirmedID string) {
@@ -694,45 +769,45 @@ func (s *Server) nextStoryScene(scene *models.Scene) *models.Scene {
 	return &next
 }
 
-func (s *Server) resolveEndFrame(scene *models.Scene, settings productionSettings, supported bool) (id, url, label, blocked string) {
+func (s *Server) resolveEndFrame(scene *models.Scene, settings productionSettings, supported bool) (id, url, label, blocked, reason string) {
 	if !supported {
-		return "", "", "", "The chosen video model does not support ending-frame transitions; choose a model with first & last frame support or set Ending frame to Open."
+		return "", "", "", "The chosen video model does not support ending-frame transitions; choose a model with first & last frame support or set Ending frame to Open.", "end_frame_unsupported"
 	}
 	if scene == nil || scene.ProjectID == nil {
-		return "", "", "", ""
+		return "", "", "", "", ""
 	}
 	switch settings.EndTransition {
 	case "next_storyboard":
 		next := s.nextStoryScene(scene)
 		if next == nil {
-			return "", "", "", "There is no next scene to bridge into; set Ending frame to Open or pick a custom ending image."
+			return "", "", "", "There is no next scene to bridge into; set Ending frame to Open or pick a custom ending image.", "end_frame_missing"
 		}
 		boards, err := s.sceneStoryboardList(*scene.ProjectID, next.ID)
 		if err != nil {
-			return "", "", "", err.Error()
+			return "", "", "", err.Error(), "end_frame_missing"
 		}
 		board := latestSceneStoryboard(next, boards)
 		if board == nil {
-			return "", "", "", fmt.Sprintf("Generate or upload the opening image for “%s” first so this scene can transition seamlessly into it.", next.Title)
+			return "", "", "", fmt.Sprintf("Generate or upload the opening image for “%s” first so this scene can transition seamlessly into it.", next.Title), "end_frame_missing"
 		}
 		if _, err := s.imageURL(board); err != nil {
-			return "", "", "", fmt.Sprintf("The opening image for “%s” is unavailable on disk.", next.Title)
+			return "", "", "", fmt.Sprintf("The opening image for “%s” is unavailable on disk.", next.Title), "end_frame_missing"
 		}
-		return board.ID, "/" + board.FilePath, next.Title + " opening photo", ""
+		return board.ID, "/" + board.FilePath, next.Title + " opening photo", "", ""
 	case "asset":
 		asset, err := s.database.GetAsset(strings.TrimSpace(settings.EndFrameAssetID))
 		if err != nil || asset.ProjectID == nil || *asset.ProjectID != *scene.ProjectID || !imageAsset(asset.FilePath) {
-			return "", "", "", "Selected ending image was not found in this project."
+			return "", "", "", "Selected ending image was not found in this project.", "end_frame_missing"
 		}
 		if !models.ReferenceApproved(asset.MetadataJSON) {
-			return "", "", "", "Excluded images cannot be used as an ending frame; choose another image."
+			return "", "", "", "Excluded images cannot be used as an ending frame; choose another image.", "end_frame_missing"
 		}
 		if _, err := s.imageURL(asset); err != nil {
-			return "", "", "", "Selected ending image file is unavailable."
+			return "", "", "", "Selected ending image file is unavailable.", "end_frame_missing"
 		}
-		return asset.ID, "/" + asset.FilePath, asset.Name, ""
+		return asset.ID, "/" + asset.FilePath, asset.Name, "", ""
 	}
-	return "", "", "", ""
+	return "", "", "", "", ""
 }
 
 func (s *Server) voiceSampleNotice(scene *models.Scene, p productionPlan, model *providers.Model) string {

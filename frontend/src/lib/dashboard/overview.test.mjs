@@ -76,3 +76,37 @@ test('saved composition revisions appear in recent work with exact reopen links'
  assert.equal(overview.recent[0].kind,'Composition');
  assert.equal(overview.recent[0].href,'/?view=edit&revision=saved-revision');
 });
+
+test('render attention and recent links scope to a single scene_id or fall back to /render', () => {
+  const singleUncertain = makeOverview(snapshot({
+    jobs: [{ id: 'j1', scene_id: 'sc-1', status: 'reconciliation_required', created_at: '2026-11-12T09:50:00Z' }]
+  }), now);
+  assert.equal(singleUncertain.primary.href, '/render?scene_id=sc-1');
+
+  const multiUncertain = makeOverview(snapshot({
+    jobs: [
+      { id: 'j1', scene_id: 'sc-1', status: 'reconciliation_required', created_at: '2026-11-12T09:50:00Z' },
+      { id: 'j2', scene_id: 'sc-2', status: 'reconciliation_required', created_at: '2026-11-12T09:49:00Z' }
+    ]
+  }), now);
+  assert.equal(multiUncertain.primary.href, '/render');
+
+  const singleFailed = makeOverview(snapshot({
+    jobs: [{ id: 'jf', scene_id: 'sc-fail', status: 'failed', created_at: '2026-11-12T09:00:00Z' }]
+  }), now);
+  assert.equal(singleFailed.primary.href, '/render?scene_id=sc-fail');
+
+  const multiFailed = makeOverview(snapshot({
+    jobs: [
+      { id: 'jf1', scene_id: 'sc-1', status: 'failed', created_at: '2026-11-12T09:00:00Z' },
+      { id: 'jf2', scene_id: 'sc-2', status: 'failed', created_at: '2026-11-12T09:01:00Z' }
+    ]
+  }), now);
+  assert.equal(multiFailed.primary.href, '/render');
+
+  const activeRunning = makeOverview(snapshot({
+    jobs: [{ id: 'jr', scene_id: 'sc-run', status: 'running', created_at: '2026-11-12T09:55:00Z' }]
+  }), now);
+  assert.equal(activeRunning.primary.href, '/render?scene_id=sc-run');
+  assert.equal(activeRunning.recent[0].href, '/render?scene_id=sc-run');
+});

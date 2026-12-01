@@ -1,10 +1,11 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { errorMessage } from '../errors';
   // Characters and reference pictures the chosen conversation uses in its next prompts.
   import { get, put } from '$lib/api';
   import { Button } from '$lib/components/ui/button';
   import * as Dialog from '$lib/components/ui/dialog';
-  import type { Asset, Character } from '$lib/api-types';
+  import type { Asset, Character, DirectorSession } from '$lib/api-types';
   /** A conversation's chosen references (GET/PUT /director/sessions/{id}/selection). */
   type Selection = { character_ids?: string[]; asset_ids?: string[]; warnings?: string[] } | null;
   let { open = $bindable(false), session }: { open?: boolean; session: { id: string; title?: string; status?: string } } =
@@ -18,24 +19,38 @@
     busy = $state(false),
     error = $state(''),
     notice = $state(''),
-    warnings: string[] = $state([]);
+    warnings: string[] = $state([]),
+    liveStatus = $state('');
   const key = (cast: string[], media: string[]) => JSON.stringify([[...cast].sort(), [...media].sort()]);
   const dirty = $derived(!loading && key(characterIDs, assetIDs) !== saved);
-  const running = $derived(session.status === 'running');
+  const running = $derived((liveStatus || session.status) === 'running');
   let generation = 0;
+  async function refreshStatus(id: string) {
+    try {
+      const list = await get<DirectorSession[]>('/director/sessions');
+      const match = list.find(s => s.id === id);
+      if (match) liveStatus = match.status;
+    } catch {
+      /* keep last known status */
+    }
+  }
   async function load(id: string) {
     const current = ++generation;
     loading = true;
     error = '';
     notice = '';
     warnings = [];
+    liveStatus = session.status ?? '';
     try {
-      const [selection, cast, media] = await Promise.all([
+      const [selection, cast, media, sessionList] = await Promise.all([
         get<Selection>(`/director/sessions/${encodeURIComponent(id)}/selection`),
         get<Character[] | null>('/characters'),
-        get<Asset[] | null>('/assets')
+        get<Asset[] | null>('/assets'),
+        get<DirectorSession[]>('/director/sessions').catch(() => null)
       ]);
       if (current !== generation) return;
+      const match = sessionList?.find(s => s.id === id);
+      if (match) liveStatus = match.status;
       characters = cast ?? [];
       assets = media ?? [];
       characterIDs = selection?.character_ids ?? [];
@@ -50,6 +65,22 @@
   const sessionId = $derived(session.id);
   $effect(() => {
     if (open) void load(sessionId);
+  });
+  onMount(() => {
+    const onChanged = () => {
+      if (open) void refreshStatus(session.id);
+    };
+    const onTurnState = (e: Event) => {
+      const runningNow = (e as CustomEvent<{ running?: boolean }>).detail?.running;
+      if (typeof runningNow === 'boolean') liveStatus = runningNow ? 'running' : 'ready';
+      else if (open) void refreshStatus(session.id);
+    };
+    window.addEventListener('videoflow-session-changed', onChanged);
+    window.addEventListener('videoflow-turn-state', onTurnState);
+    return () => {
+      window.removeEventListener('videoflow-session-changed', onChanged);
+      window.removeEventListener('videoflow-turn-state', onTurnState);
+    };
   });
   async function save() {
     if (busy || loading) return;
@@ -110,7 +141,7 @@
               value={asset.id} /><span class="min-w-0 break-words">{asset.name||asset.id}</span></label>{/each}
           </fieldset>
         </div>
-        {#if running}<p class="text-sm text-muted-foreground">References can be changed after the current request finishes.</p>{/if}
+        {#if running}<div class="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground"><span>References can be changed after the current request finishes.</span><Button variant="outline" size="sm" onclick={()=>refreshStatus(session.id)}>Refresh status</Button></div>{/if}
         {#each warnings as warning}<p class="text-sm text-muted-foreground">{warning}</p>{/each}
         {#if notice}<p role="status" class="text-sm">{notice}</p>{/if}
       {/if}

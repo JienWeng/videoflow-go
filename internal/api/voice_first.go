@@ -349,6 +349,7 @@ func (s *Server) applyVoiceFirst(ctx context.Context, scene *models.Scene, p *pr
 				}
 			}
 			if best == 0 {
+				p.voiceFirstBlockReason = "voice_track_too_long"
 				p.voiceFirstBlock = fmt.Sprintf("The voice track of clip %d is %.1f seconds, longer than the longest clip the video model makes. Shorten its lines and make the voice tracks again.", i+1, t.Seconds)
 			} else {
 				u.Duration = best
@@ -358,9 +359,11 @@ func (s *Server) applyVoiceFirst(ctx context.Context, scene *models.Scene, p *pr
 	}
 	switch {
 	case takesVoice == 0:
+		p.voiceFirstBlockReason = "voice_first_unsupported"
 		p.voiceFirstBlock = voiceFirstServiceBlock
 	case missing > 0:
-		p.voiceFirstBlock = "Voice first: make this scene's voice tracks first (make_voice_tracks), listen to them, then make the clips."
+		p.voiceFirstBlockReason = "voice_tracks_missing"
+		p.voiceFirstBlock = "Voice first: generate and preview this scene's voice tracks first, then make the video clips."
 	}
 }
 

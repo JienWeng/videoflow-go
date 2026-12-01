@@ -204,6 +204,8 @@ export type SceneReferenceState = {
   missing_asset_ids: string[];
   missing_character_ids: string[];
   references_ready: boolean;
+  reference_limit?: number;
+  reference_block_reason?: 'too_many_references' | 'excluded_references' | 'missing_references' | string;
   storyboard_ready: boolean;
   active_storyboard_id: string;
   scene_input_revision: string;
@@ -266,6 +268,7 @@ export type OpResult = {
   decision?: unknown;
   /** Autopilot: what the run did, in words, and which clips it approved or left. */
   summary?: string;
+  voice_warning?: string;
   approval?: { approved: { label: string }[]; skipped: { label: string; reason: string }[] };
 };
 
@@ -379,7 +382,17 @@ export type StyleCatalog = {
 };
 
 /** A setup step that blocks generation (generationPrerequisites). */
-export type MissingPrerequisite = { route: string; setting: string; reason: string };
+export type MissingPrerequisite = {
+  route: string;
+  setting: string;
+  reason: string;
+  step?: number;
+  action?: string;
+  session_id?: string;
+  engine?: string;
+  provider?: string;
+  state?: string;
+};
 
 /** GET /videos/preflight */
 export type VideoPreflight = {
@@ -444,10 +457,27 @@ export type DirectorTurn = {
   created_at: string;
 };
 
+export type DirectorLogin = {
+  status: string;
+  url?: string;
+  code?: string;
+  needs_code?: boolean;
+  message?: string;
+  expires_at?: string;
+};
+
 /** GET /director/status */
 export type DirectorStatus = {
   all_text_local: boolean;
-  engines: { engine: string; installed: boolean; signed_in: boolean; method?: string; reason?: string }[];
+  engines: {
+    engine: string;
+    installed: boolean;
+    signed_in: boolean;
+    signed_out?: boolean;
+    method?: string;
+    reason?: string;
+    login?: DirectorLogin | null;
+  }[];
   voice_default?: string;
   host_requirement?: string;
 };
@@ -489,6 +519,7 @@ export type VideoService = {
   per_second: number;
   total: number;
   checked: string;
+  key_saved?: boolean;
   connected: boolean;
   usable: boolean;
   checked_at?: string;
@@ -676,8 +707,11 @@ export type ProductionPlan = {
   storyboard_message?: string;
   active_storyboard_id?: string;
   references_ready: boolean;
+  reference_limit?: number;
+  reference_block_reason?: 'too_many_references' | 'excluded_references' | 'missing_references' | string;
   blocked?: string;
-  blocked_reason?: 'no_credit' | 'rejected';
+  blocked_reason?: string;
+  sound_mode?: string;
   /** Whether the spoken lines can be said in each clip; absent when nothing is said. */
   speech?: SceneSpeech;
   video_input: string;
@@ -743,4 +777,15 @@ export type StageMap = {
   summary: string;
   next?: StageAction | null;
   stages: ProjectStage[];
+};
+
+/** GET /generation-requests */
+export type PendingGenerationRequest = {
+  key: string;
+  created_at: string;
+  label?: string;
+  method?: string;
+  path?: string;
+  project_id?: string;
+  project_name?: string;
 };

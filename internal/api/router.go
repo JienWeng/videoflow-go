@@ -198,19 +198,22 @@ var mediaProviderEnvKey = map[string]string{
 	"argolink": "ARGOLINK_API_KEY",
 }
 
-// missingKeys names the API keys the selected text, image and video services still need.
+// missingKeys names the API keys the selected image, reference and video services still need.
 func (s *Server) missingKeys() []string {
 	missing := []string{}
-	if _, err := s.routes().Client("openrouter"); err != nil {
-		missing = append(missing, "OPENROUTER_API_KEY")
-	}
 	seen := map[string]bool{}
-	for _, kind := range []string{"image", "video"} {
+	for _, kind := range []string{"image", "reference", "video"} {
 		provider, _ := s.routes().MediaSelection(kind)
-		if provider == "openrouter" || seen[provider] {
+		if provider == "" || seen[provider] {
 			continue
 		}
 		seen[provider] = true
+		if provider == "openrouter" {
+			if _, err := s.routes().Client("openrouter"); err != nil {
+				missing = append(missing, "OPENROUTER_API_KEY")
+			}
+			continue
+		}
 		if _, _, _, err := s.routes().Credentials(provider); err != nil {
 			if envKey := mediaProviderEnvKey[provider]; envKey != "" {
 				missing = append(missing, envKey)

@@ -354,6 +354,20 @@
       e.currentTarget.value = '';
     }}
   />
+  {#if pendingCount > 0}
+    <div
+      role="status"
+      class="mb-2 flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground"
+    >
+      <span class="flex min-w-0 items-center gap-2">
+        <LoaderCircle class="size-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none" />
+        <span class="truncate">
+          {pendingCount} background {pendingCount === 1 ? 'task' : 'tasks'} running — you can keep chatting
+        </span>
+      </span>
+      <a href="/render" class="shrink-0 font-medium text-foreground underline underline-offset-4">View progress</a>
+    </div>
+  {/if}
   <form
     class={dragging ? 'rounded-2xl outline-2 outline-dashed outline-ring' : ''}
     onsubmit={e => {
@@ -398,8 +412,10 @@
                 type="button"
                 size="icon-sm"
                 aria-label="Attach"
-                title="Attach a picture or video. You can also paste or drag one in."
-                disabled={busy || pendingCount > 0}
+                title={attaching > 0
+                  ? 'Wait for current file uploads to finish.'
+                  : 'Attach a picture or video. You can also paste or drag one in.'}
+                disabled={busy || attaching > 0}
               >
                 <Paperclip class="size-4" />
               </InputGroup.Button>
@@ -410,7 +426,9 @@
               <span class="grid">
                 <span>Picture or video</span>
                 <span class="text-xs text-muted-foreground">
-                  Show it to the assistant or build a scene around it. Paste and drag-and-drop work too.
+                  {editing
+                    ? 'Unavailable while editing a video — describe your edit in chat instead.'
+                    : 'Show it to the assistant or build a scene around it. Paste and drag-and-drop work too.'}
                 </span>
               </span>
             </DropdownMenu.Item>
@@ -507,7 +525,11 @@
               <DropdownMenu.RadioItem value="specialists" disabled={!specialistSupported}>
                 <span class="grid">
                   <span>Specialist review</span>
-                  <span class="text-xs text-muted-foreground">Get story and continuity feedback; changes nothing</span>
+                  <span class="text-xs text-muted-foreground">
+                    {specialistSupported
+                      ? 'Get story and continuity feedback; changes nothing'
+                      : 'Needs a connected AI session in AI setup below'}
+                  </span>
                 </span>
                 {#if !specialistSupported}
                   <span class="ml-auto text-xs text-muted-foreground">Unavailable</span>
@@ -547,7 +569,16 @@
             variant="default"
             class="ml-auto"
             aria-label="Send message"
-            disabled={busy || pendingCount > 0 || historyLoading || sessionRequired || !!historyError || !input.trim()}
+            title={attaching > 0
+              ? 'Wait for uploads to finish'
+              : sessionRequired
+                ? 'Start or select an AI session above first'
+                : historyError
+                  ? 'Reload conversation history above before sending'
+                  : !input.trim()
+                    ? 'Enter a message to send'
+                    : 'Send message'}
+            disabled={busy || attaching > 0 || historyLoading || sessionRequired || !!historyError || !input.trim()}
           >
             {#if busy}
               <LoaderCircle class="size-4 animate-spin motion-reduce:animate-none" />

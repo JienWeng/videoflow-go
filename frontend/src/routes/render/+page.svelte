@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { page } from '$app/state';
   import { errorMessage } from '$lib/errors';
   import { friendlyError } from '$lib/errors';
   import { editOutputHref } from '$lib/editor/links';
@@ -8,6 +9,7 @@
   import { subscribeJobs } from '$lib/sse';
   import VideoPreview from '$lib/components/VideoPreview.svelte';
   import SelfCheck from '$lib/selfcheck/SelfCheck.svelte';
+  import { needsAttention, readSelfCheck } from '$lib/selfcheck/selfcheck';
   import StuckVideo from '$lib/production/StuckVideo.svelte';
   import { serviceName } from '$lib/costs/services';
   import { Button } from '$lib/components/ui/button';
@@ -129,6 +131,7 @@
   // Approve all: every finished clip whose checks passed. The final video renders only
   // from approved clips; flagged or unfinished ones are listed, never approved.
   let approving = $state(false);
+  let approvingOutputId = $state('');
   async function approveAll() {
     approving = true;
     try {
@@ -142,6 +145,29 @@
     } finally {
       approving = false;
     }
+  }
+  async function approveClip(outId: string, includeFlagged: boolean) {
+    if (approvingOutputId) return;
+    approvingOutputId = outId;
+    try {
+      const r = await post<{ message: string; skipped: unknown[] }>('/clips/approve-all', {
+        output_ids: [outId],
+        include_flagged: includeFlagged
+      });
+      if (r.skipped?.length) toast.warning(r.message);
+      else toast.success(r.message || 'Clip approved.');
+      outputs = {};
+      await refresh();
+    } catch (e) {
+      toast.error(`Could not approve clip. ${errorMessage(e)}`);
+    } finally {
+      approvingOutputId = '';
+    }
+  }
+  function isStalled(iso: string | null): boolean {
+    if (!iso) return false;
+    const t = new Date(iso.endsWith('Z') ? iso : iso + 'Z').getTime();
+    return !Number.isNaN(t) && now - t > 180_000;
   }
 
   // Failed attempts are records, not queued work: clearing puts them away (free, nothing
@@ -274,12 +300,19 @@
     return out;
   });
 
+  const requestedSceneId = $derived(page.url.searchParams.get('scene_id') ?? '');
+  let appliedQueryScene = '';
   const selectedGroup = $derived(groups.find(g => g.sceneId === selectedId) ?? null);
 
-  // Keep selection valid as activity changes: default to first group, fall back
-  // when the selected scene's activity disappears.
+  // Keep selection valid as activity changes: honor ?scene_id= when present,
+  // otherwise default to first group.
   $effect(() => {
     if (!loaded) return;
+    if (requestedSceneId && requestedSceneId !== appliedQueryScene && groups.some(g => g.sceneId === requestedSceneId)) {
+      appliedQueryScene = requestedSceneId;
+      selectedId = requestedSceneId;
+      return;
+    }
     if (selectedId === '__edited__' && editedVideos.length) return;
     if (selectedId !== null && groups.some(g => g.sceneId === selectedId)) return;
     selectedId = groups.length ? groups[0].sceneId : editedVideos.length ? '__edited__' : null;
@@ -594,6 +627,8 @@
         {:else if selectedGroup}
           {#key selectedGroup.sceneId}
             {@const g = selectedGroup}
+            {@const uncertainJobs = g.jobs.filter(j => j.status === 'reconciliation_required')}
+            {@const historyJobs = g.jobs.filter(j => j.status !== 'reconciliation_required')}
             <div class="p-5">
               <!-- Header: scene title + at-a-glance counts -->
               <div class="flex flex-wrap items-center gap-2 mb-4">
@@ -630,8 +665,29 @@
                       <span class="ml-auto font-mono tabular-nums text-muted-foreground" title="Elapsed">
                         {elapsed(j.created_at)}
                       </span>
+                      {#if isStalled(j.created_at)}
+                        <div class="basis-full flex flex-wrap items-center gap-2 pt-1 text-[11px] text-muted-foreground">
+                          <span>Taking longer than usual — check provider status or refresh.</span>
+                          <Button type="button" variant="outline" size="sm" class="h-6 px-2 text-[11px]" onclick={() => void refresh()}>
+                            Refresh status
+                          </Button>
+                          <a href="/?view=studio" class="underline underline-offset-4 text-foreground">Ask assistant</a>
+                        </div>
+                      {/if}
                     </div>
                   {/each}
+                </div>
+              {/if}
+
+              <!-- Uncertain jobs are never collapsed behind history -->
+              {#if uncertainJobs.length}
+                <div class="mb-4 space-y-2 rounded-lg border border-amber-500/60 bg-amber-500/10 p-3">
+                  <div class="text-xs font-semibold text-amber-200">Needs a check before rendering again</div>
+                  <div class="divide-y divide-border/60">
+                    {#each uncertainJobs as j (j.id)}
+                      {@render jobRow(j)}
+                    {/each}
+                  </div>
                 </div>
               {/if}
 
@@ -639,6 +695,9 @@
               {#if sceneOutputs(g).length}
                 <div class="flex flex-wrap gap-4">
                   {#each sceneOutputs(g) as { job, out } (out.id)}
+                    {@const clipFlagged =
+                      needsAttention(readSelfCheck(out.qa_json, 'self_check')) ||
+                      needsAttention(readSelfCheck(out.qa_json, 'audio_check'))}
                     <div class="flex-none w-[320px] {out.selected ? 'rounded-lg ring-2 ring-primary ring-offset-2 ring-offset-background' : ''}">
                       <div class="relative">
                         <VideoPreview
@@ -669,10 +728,20 @@
                       </div>
 
                       <!-- Primary: open in the video editor (trim, captions, music, export) -->
-                      <div class="mt-2 flex gap-1.5">
+                      <div class="mt-2 flex flex-wrap gap-1.5">
                         <Button size="sm" class="flex-1" href={editOutputHref(out.id)} title="Trim, add captions and music, then export">
                           <Clapperboard class="size-3.5 mr-1.5" />Edit video
                         </Button>
+                        {#if !clipApproved(out.qa_json)}
+                          <Button
+                            size="sm"
+                            variant={clipFlagged ? 'outline' : 'secondary'}
+                            disabled={!!approvingOutputId}
+                            onclick={() => approveClip(out.id, clipFlagged)}
+                          >
+                            <CheckCheck class="size-3.5 mr-1" />{approvingOutputId === out.id ? 'Approving…' : clipFlagged ? 'Keep & approve' : 'Approve'}
+                          </Button>
+                        {/if}
                         {#if madeWithItsOwnSound(job, out)}
                           <Button
                             size="sm"
@@ -684,8 +753,8 @@
                           </Button>
                         {/if}
                       </div>
-                      <SelfCheck kind="clip" id={out.id} record={out.qa_json} compact />
-                      {#if madeWithItsOwnSound(job, out)}<SelfCheck kind="clip_audio" id={out.id} record={out.qa_json} compact />{/if}
+                      <SelfCheck kind="clip" id={out.id} record={out.qa_json} compact onchange={() => void refresh()} />
+                      {#if madeWithItsOwnSound(job, out)}<SelfCheck kind="clip_audio" id={out.id} record={out.qa_json} compact onchange={() => void refresh()} />{/if}
 
                       <!-- Download controls (raw vs captioned). Captioned shown
                            first when available. -->
@@ -735,32 +804,34 @@
 
               <!-- Compact failed/running jobs strip — collapsed behind "history (N)"
                    when there are more than 2 jobs. -->
-              <div class="mt-5 border-t border-border pt-3">
-                {#if g.jobs.length > 2}
-                  <Collapsible>
-                    <CollapsibleTrigger
-                      class="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground [&[data-state=open]>svg.chev]:rotate-180"
-                    >
-                      <History class="size-3" />
-                      Render history ({g.jobs.length})
-                      <ChevronDown class="chev size-3 transition-transform" />
-                    </CollapsibleTrigger>
-                    <CollapsibleContent>
-                      <div class="mt-1 divide-y divide-border/60">
-                        {#each g.jobs as j (j.id)}
-                          {@render jobRow(j)}
-                        {/each}
-                      </div>
-                    </CollapsibleContent>
-                  </Collapsible>
-                {:else}
-                  <div class="divide-y divide-border/60">
-                    {#each g.jobs as j (j.id)}
-                      {@render jobRow(j)}
-                    {/each}
-                  </div>
-                {/if}
-              </div>
+              {#if historyJobs.length}
+                <div class="mt-5 border-t border-border pt-3">
+                  {#if historyJobs.length > 2}
+                    <Collapsible>
+                      <CollapsibleTrigger
+                        class="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground [&[data-state=open]>svg.chev]:rotate-180"
+                      >
+                        <History class="size-3" />
+                        Render history ({historyJobs.length})
+                        <ChevronDown class="chev size-3 transition-transform" />
+                      </CollapsibleTrigger>
+                      <CollapsibleContent>
+                        <div class="mt-1 divide-y divide-border/60">
+                          {#each historyJobs as j (j.id)}
+                            {@render jobRow(j)}
+                          {/each}
+                        </div>
+                      </CollapsibleContent>
+                    </Collapsible>
+                  {:else}
+                    <div class="divide-y divide-border/60">
+                      {#each historyJobs as j (j.id)}
+                        {@render jobRow(j)}
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/if}
             </div>
           {/key}
         {:else}

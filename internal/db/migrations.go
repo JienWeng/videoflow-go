@@ -58,6 +58,9 @@ func (d *DB) migrateLegacySchema() error {
 		{"render_jobs", "provider_endpoint"},
 		{"director_sessions", "model"},
 		{"director_sessions", "effort"},
+		{"generation_requests", "method"},
+		{"generation_requests", "path"},
+		{"generation_requests", "project_id"},
 	} {
 		var present int
 		if err := d.conn.QueryRow(`SELECT count(*) FROM pragma_table_info('`+col.table+`') WHERE name=?`, col.name).Scan(&present); err != nil {

@@ -1,12 +1,19 @@
 <script lang="ts">
   import { errorMessage } from '$lib/errors';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { get, post } from '$lib/api';
   import { Button } from '$lib/components/ui/button';
   import { Check, Copy, ExternalLink, LoaderCircle } from '@lucide/svelte';
 
   type Login = { status: string; url?: string; code?: string; needs_code?: boolean; message?: string };
-  type Engine = { engine: string; installed: boolean; signed_in?: boolean; method?: string };
+  type Engine = {
+    engine: string;
+    installed: boolean;
+    signed_in?: boolean;
+    signed_out?: boolean;
+    method?: string;
+    login?: Login | null;
+  };
   /** An AI tool's sign-in state (GET /director/auth/{engine}). */
   type AuthState = { signed_in?: boolean; login?: Login | null };
   let { engines = [], highlight = '', onchange = () => {} }: { engines?: Engine[]; highlight?: string; onchange?: () => void } = $props();
@@ -34,11 +41,22 @@
         logins[engine] = state.login ?? null;
         if (state.signed_in || !active(state.login)) {
           clearInterval(timers[engine]);
+          delete timers[engine];
           if (state.signed_in) { logins[engine] = { status: 'complete', message: 'Connected.' }; onchange(); }
         }
       } catch { /* Keep polling; a restart shows up as a failed login. */ }
     }, 2000);
   }
+  $effect(() => {
+    const list = engines;
+    untrack(() => {
+      for (const item of list) {
+        if (item.signed_in || !active(item.login)) continue;
+        if (!active(logins[item.engine])) logins[item.engine] = item.login ?? null;
+        if (!timers[item.engine]) poll(item.engine);
+      }
+    });
+  });
   onDestroy(() => Object.values(timers).forEach(clearInterval));
 
   async function start(engine: string) {
@@ -61,8 +79,10 @@
   }
   async function cancel(engine: string) {
     clearInterval(timers[engine]);
+    delete timers[engine];
     try { await post(`/director/auth/${engine}/cancel`, {}); } catch { /* The login may already have ended. */ }
     logins[engine] = null;
+    onchange();
   }
   async function copy(text: string) {
     try { await navigator.clipboard.writeText(text); copied = text; setTimeout(() => copied = '', 2000); } catch { /* Code stays visible to type by hand. */ }
@@ -71,7 +91,7 @@
 
 <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
   {#each engines as item (item.engine)}
-    {@const login = logins[item.engine]}
+    {@const login = Object.prototype.hasOwnProperty.call(logins, item.engine) ? logins[item.engine] : (active(item.login) ? item.login : null)}
     <section
       class="rounded-lg border p-4 {highlight === item.engine && !item.signed_in ? 'border-primary' : 'border-border'}"
       aria-label={`${NAMES[item.engine] ?? item.engine} connection`}>
@@ -83,6 +103,8 @@
         {#if item.signed_in}<span
           class="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300"><Check
           class="size-3" />Connected</span>
+        {:else if item.signed_out && item.installed}<span
+          class="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-300">Signed out</span>
         {:else if item.installed}<span class="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">Not connected</span>{/if}
       </div>
 
@@ -133,6 +155,8 @@
       {:else}
         {#if item.signed_in}
           <p class="mt-3 text-sm text-muted-foreground">{item.method ? `Signed in with ${item.method}. ` : ''}Ready for story planning.</p>
+        {:else if item.signed_out}
+          <p class="mt-3 text-sm text-amber-800 dark:text-amber-300">Your previous sign-in expired or signed out. Connect again to resume using {NAMES[item.engine] ?? item.engine}.</p>
         {:else}
           <p class="mt-3 text-sm text-muted-foreground">Sign in once and VideoFlow remembers it, even after a restart. It takes about a minute.</p>
         {/if}

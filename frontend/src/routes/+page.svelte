@@ -388,11 +388,15 @@
   </header>
   {#if workspace==='studio'&&canvasRefreshPaused}<div
     role="status"
-    class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2 text-xs text-muted-foreground"><p>Your editing draft is kept. Save or discard it before refreshing the canvas.</p><Button
+    class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2 text-xs text-muted-foreground"><p>Your editing draft is kept. Save or discard it before refreshing the canvas.</p><div
+      class="flex flex-wrap items-center gap-2">{#if details?.hasUnsavedChanges()}<Button
+        variant="outline"
+        size="sm"
+        onclick={() => { tab = 'details'; assistantOpen = true; mobileView = 'workbench'; }}>Open draft</Button>{/if}<Button
       variant="ghost"
       size="sm"
       disabled={details?.hasUnsavedChanges()}
-      onclick={refreshStudio}>Refresh canvas</Button></div>{/if}
+      onclick={refreshStudio}>Refresh canvas</Button></div></div>{/if}
   {#if workspace==='edit'}<section class="min-h-0 flex-1 overflow-auto" aria-label="Video editing workspace"><EditingWorkspace/></section>{/if}
   {#if overviewMounted}<section
     aria-label="Project overview"

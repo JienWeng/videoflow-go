@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 type Replay struct {
@@ -34,24 +35,79 @@ func (d *DB) BeginRequest(key, fingerprint string) (*Replay, error) {
 	}
 	return nil, tx.Commit()
 }
+func (d *DB) SetRequestMeta(key, method, path, projectID string) error {
+	_, err := d.conn.Exec(`UPDATE generation_requests SET method=?,path=?,project_id=? WHERE request_key=?`, method, path, projectID, key)
+	return err
+}
+
 func (d *DB) FinishRequest(key string, status int, body []byte) error {
 	_, err := d.conn.Exec(`UPDATE generation_requests SET status=?,body=? WHERE request_key=?`, status, body, key)
 	return err
 }
 
+func describeGenerationRequest(method, path string) string {
+	switch {
+	case path == "/chat":
+		return "Chat message"
+	case path == "/chat/review":
+		return "Specialist review"
+	case path == "/ideas/develop":
+		return "Story idea expansion"
+	case path == "/videos/generate" || strings.HasPrefix(path, "/videos/generate/"):
+		return "Story generation"
+	case path == "/director/composition-plan":
+		return "AI video edit plan"
+	case path == "/style/reference":
+		return "Style analysis"
+	case path == "/compositions/localize":
+		return "Caption translation"
+	case path == "/render/from-shot":
+		return "Shot render"
+	case strings.HasPrefix(path, "/render-jobs/") && strings.HasSuffix(path, "/resubmit"):
+		return "Clip re-render"
+	case strings.Contains(path, "/storyboard"):
+		return "Scene image generation"
+	case strings.Contains(path, "/render"):
+		return "Scene video render"
+	case strings.Contains(path, "/shots"):
+		return "Shot planning"
+	case strings.HasPrefix(path, "/characters/"):
+		return "Character picture or bio generation"
+	case strings.HasPrefix(path, "/scenes/"):
+		return "Scene generation"
+	case method != "" && path != "":
+		return method + " " + path
+	default:
+		return "Interrupted generation request"
+	}
+}
+
 func (d *DB) PendingRequests() ([]map[string]string, error) {
-	rows, err := d.conn.Query(`SELECT request_key,created_at FROM generation_requests WHERE status=0 OR (status=202 AND EXISTS(SELECT 1 FROM ops WHERE id=json_extract(CAST(generation_requests.body AS TEXT),'$.op_id') AND status='reconciliation_required')) ORDER BY created_at`)
+	rows, err := d.conn.Query(`SELECT g.request_key,g.created_at,COALESCE(g.method,''),COALESCE(g.path,''),COALESCE(g.project_id,''),COALESCE(p.name,'') FROM generation_requests g LEFT JOIN projects p ON p.id=g.project_id WHERE g.status=0 OR (g.status=202 AND EXISTS(SELECT 1 FROM ops WHERE id=json_extract(CAST(g.body AS TEXT),'$.op_id') AND status='reconciliation_required')) ORDER BY g.created_at`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	result := []map[string]string{}
 	for rows.Next() {
-		var key, at string
-		if err = rows.Scan(&key, &at); err != nil {
+		var key, at, method, path, projectID, projectName string
+		if err = rows.Scan(&key, &at, &method, &path, &projectID, &projectName); err != nil {
 			return nil, err
 		}
-		result = append(result, map[string]string{"key": key, "created_at": at})
+		item := map[string]string{"key": key, "created_at": at, "label": describeGenerationRequest(method, path)}
+		if method != "" {
+			item["method"] = method
+		}
+		if path != "" {
+			item["path"] = path
+		}
+		if projectID != "" {
+			item["project_id"] = projectID
+		}
+		if projectName != "" {
+			item["project_name"] = projectName
+		}
+		result = append(result, item)
 	}
 	return result, rows.Err()
 }

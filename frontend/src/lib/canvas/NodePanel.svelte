@@ -97,8 +97,12 @@
   const markFormDirty = () => (formDirty = true);
   let saving = $state(false);
   let loadingRecord = $state(false),
-    recordError = $state('');
+    recordError = $state(''),
+    recordReload = $state(0);
   let recordToken = 0;
+  function retryRecord() {
+    recordReload += 1;
+  }
   let baseline = '';
   function remember() {
     untrack(() => {
@@ -149,6 +153,7 @@
 
   // Re-seed the form whenever the shown node changes.
   $effect(() => {
+    void recordReload;
     const d = (shown?.data ?? {}) as GraphNodeData;
     const token = ++recordToken;
     recordError = '';
@@ -743,7 +748,7 @@
             <span class="truncate">{currentAssetPath}</span>
           </div>
         </div>
-        {#if loadingRecord}<p role="status">Loading identity…</p>{:else if recordError}<p role="alert" class="text-destructive">{recordError}</p>{:else}
+        {#if loadingRecord}<p role="status">Loading identity…</p>{:else if recordError}<div role="alert" class="flex flex-wrap items-center gap-2 text-sm text-destructive"><span>{recordError}</span><Button size="sm" variant="outline" onclick={retryRecord}>Retry</Button></div>{:else}
           <div class="space-y-3"><Label for="np-asset-name">Asset name</Label><Input
             id="np-asset-name"
             bind:value={form.name}
@@ -789,7 +794,7 @@
         <RenderProgress id={shown.id} initialStatus={String(data.status??'pending')}/>
       {:else if kind === 'character'}
         <CharacterReferences characterId={shown!.id} disabled={formDirty||saving||loadingRecord||!!recordError} onchanged={onsaved}/>
-        {#if loadingRecord}<p role="status">Loading character…</p>{:else if recordError}<p role="alert" class="text-destructive">{recordError}</p>{:else}
+        {#if loadingRecord}<p role="status">Loading character…</p>{:else if recordError}<div role="alert" class="flex flex-wrap items-center gap-2 text-sm text-destructive"><span>{recordError}</span><Button size="sm" variant="outline" onclick={retryRecord}>Retry</Button></div>{:else}
           {#each CHARACTER_FIELDS as field}
             <div class="grid gap-1.5"><Label for={'np-character-'+field.key}>{field.label}</Label><Textarea
               id={'np-character-'+field.key}

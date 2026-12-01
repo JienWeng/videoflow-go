@@ -364,9 +364,9 @@ func loginFailure(output string) string {
 	case strings.Contains(text, "expired"):
 		return "The code expired. Start again."
 	case strings.Contains(text, "keyring") || strings.Contains(text, "secret service"):
-		return "The system keyring on the backend host could not store the sign-in. Unlock it or use the terminal command under Technical details."
+		return "The system keyring on the backend host could not store the sign-in. Unlock it or use the terminal command under Prefer the terminal?."
 	case strings.Contains(text, "network") || strings.Contains(text, "enotfound") || strings.Contains(text, "timed out"):
 		return "The backend could not reach the sign-in service. Check its internet connection."
 	}
-	return "Sign-in did not finish. Start again; if it keeps failing, use the terminal command under Technical details."
+	return "Sign-in did not finish. Start again; if it keeps failing, use the terminal command under Prefer the terminal?."
 }

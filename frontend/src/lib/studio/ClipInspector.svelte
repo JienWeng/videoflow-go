@@ -23,6 +23,7 @@
     onReplaceMedia,
     onUploadReplace,
     onReplaceClipVoice,
+    onDeselect,
     dimensions,
     applyAdvanced
   }: {
@@ -44,6 +45,7 @@
     onReplaceMedia?: (index: number, assetId: string) => void;
     onUploadReplace?: (index: number, file: File) => void;
     onReplaceClipVoice?: (clipId: string) => void;
+    onDeselect?: () => void;
     dimensions: (value: string) => void;
     applyAdvanced: () => void;
   } = $props();
@@ -56,6 +58,12 @@
 </script>
 
 <div class="min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
+  {#if selTrack && selIndex >= 0 && onDeselect}
+    <div class="flex items-center justify-between gap-2 border-b border-border/60 pb-2 text-xs">
+      <span class="text-muted-foreground">Press Esc or click empty track to deselect</span>
+      <Button size="sm" variant="ghost" class="h-7 shrink-0 px-2 text-xs" onclick={onDeselect}>Video settings</Button>
+    </div>
+  {/if}
   {#if selTrack === 'clips' && selIndex >= 0}
     <div>
       <p class="text-xs text-muted-foreground">Video clip</p>

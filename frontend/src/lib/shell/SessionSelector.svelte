@@ -163,7 +163,7 @@
               disabled={busy} />
             <Button size="sm" disabled={busy||!available} onclick={start}>{busy?'Starting…':'Start'}</Button>
           </div>
-          {#if !connected}<p
+          {#if !connected&&!error}<p
             class="text-xs text-muted-foreground">{available?'Not connected yet.':'Not available on this server.'} <a
             class="underline underline-offset-4" href="/settings#ai">Connect your AI</a></p>{/if}
         </div>
@@ -180,7 +180,7 @@
         window.dispatchEvent(new Event('videoflow-session-changed'));
       }} />
   </div>
-  {#if loaded&&!selected}
+  {#if loaded&&!selected&&!error}
     <div class="flex flex-wrap items-center gap-2">
       <select
         aria-label="New session engine"

@@ -57,14 +57,31 @@ func (s *Server) sceneReferenceState(ctx context.Context, scene *models.Scene) (
 	if _, snapshot, e := s.directorGenerationContext(guidedStoryContext(ctx, *scene.ProjectID, nil), scene.ProjectID, scene.ID, nil); e == nil {
 		current = snapshot.Revision
 	}
-	ready := len(missing) == 0 && len(missingCharacters) == 0 && len(references) <= 8
+	const referenceLimit = 8
+	hasMissing := len(missing) > 0 || len(missingCharacters) > 0
+	hasExcludedOrUnavailable := false
+	overLimit := len(references) > referenceLimit
+	ready := !hasMissing && !overLimit
 	for i := range references {
 		a := &references[i]
 		if !models.ReferenceApproved(a.MetadataJSON) {
+			hasExcludedOrUnavailable = true
 			ready = false
 		}
 		if _, e := s.imageURL(a); e != nil {
+			hasExcludedOrUnavailable = true
 			ready = false
+		}
+	}
+	referenceBlockReason := ""
+	if !ready {
+		switch {
+		case overLimit:
+			referenceBlockReason = "too_many_references"
+		case hasExcludedOrUnavailable && !hasMissing:
+			referenceBlockReason = "excluded_references"
+		default:
+			referenceBlockReason = "missing_references"
 		}
 	}
 	inputRevision, e := s.sceneInputRevision(scene)
@@ -100,7 +117,7 @@ func (s *Server) sceneReferenceState(ctx context.Context, scene *models.Scene) (
 			break
 		}
 	}
-	return map[string]any{"scene_id": scene.ID, "title": scene.Title, "updated_at": scene.UpdatedAt, "asset_ids": s.sceneBoundAssets(scene), "references": references, "storyboards": boards, "missing_asset_ids": missing, "missing_character_ids": missingCharacters, "references_ready": ready, "storyboard_ready": boardReady, "active_storyboard_id": activeBoard, "scene_input_revision": inputRevision, "context_revision": current}, nil
+	return map[string]any{"scene_id": scene.ID, "title": scene.Title, "updated_at": scene.UpdatedAt, "asset_ids": s.sceneBoundAssets(scene), "references": references, "storyboards": boards, "missing_asset_ids": missing, "missing_character_ids": missingCharacters, "references_ready": ready, "reference_limit": referenceLimit, "reference_block_reason": referenceBlockReason, "storyboard_ready": boardReady, "active_storyboard_id": activeBoard, "scene_input_revision": inputRevision, "context_revision": current}, nil
 }
 
 // latestSceneStoryboard returns the scene's most recently selected non-rejected storyboard
