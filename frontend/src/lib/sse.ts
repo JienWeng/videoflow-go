@@ -2,10 +2,15 @@ import { API_BASE } from '$lib/api';
 
 /** Any event from /events: render-job events carry job_id, background-op events carry op_id. */
 export type StreamEvent = {
+  type?: string;
   job_id?: string;
   op_id?: string;
   kind?: string;
   status?: string;
+  stage?: string;
+  phase?: string;
+  step?: number;
+  total_steps?: number;
   scene_id?: string;
   output_id?: string;
   error?: string;

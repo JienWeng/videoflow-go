@@ -135,6 +135,54 @@ func (s *Server) referenceModePictures(scene *models.Scene, settings productionS
 	return s.referencePictures(scene, nil, model.ReferenceImages)
 }
 
+// activeSceneCharacterRefs counts distinct cast characters whose reference pictures
+// are actually used in the scene (present in shots or spoken dialogue when shots exist,
+// otherwise all distinct character references).
+func (s *Server) activeSceneCharacterRefs(scene *models.Scene, pictures []referencePicture) int {
+	shots, err := s.database.ListShots(scene.ID)
+	active := map[string]bool{}
+	if err != nil || len(shots) == 0 {
+		for _, p := range pictures {
+			if p.Kind == "character" && p.CharacterID != "" {
+				active[p.CharacterID] = true
+			}
+		}
+		return len(active)
+	}
+	shotPrompts := ""
+	for _, sh := range shots {
+		shotPrompts += " " + strings.ToLower(sh.Prompt)
+	}
+	speakers := map[string]bool{}
+	for _, line := range sceneSpokenLines(scene) {
+		if strings.TrimSpace(line.Text) != "" && line.CharacterID != "" {
+			speakers[line.CharacterID] = true
+		}
+	}
+	for _, p := range pictures {
+		if p.Kind != "character" || p.CharacterID == "" {
+			continue
+		}
+		if speakers[p.CharacterID] || (p.Name != "" && strings.Contains(shotPrompts, strings.ToLower(p.Name))) {
+			active[p.CharacterID] = true
+		}
+	}
+	return len(active)
+}
+
+// autoPreferReferences selects reference_to_video mode automatically on unchained
+// multi-character scenes when the model supports reference pictures, so the model
+// distinguishes each character by their dedicated reference sheet.
+func (s *Server) autoPreferReferences(scene *models.Scene, pictures []referencePicture) bool {
+	if len(pictures) == 0 {
+		return false
+	}
+	if prev := s.previousStoryScene(scene); prev != nil && s.shouldChainFromPrevious(prev, scene) {
+		return false
+	}
+	return s.activeSceneCharacterRefs(scene, pictures) >= 2
+}
+
 // sceneUsesReferences reports whether a render of the scene right now would send its
 // connected pictures as references. Such a scene's clips never use a storyboard picture,
 // so none is made for it and nothing waits on one. It is the render plan's own answer;
@@ -149,11 +197,12 @@ func (s *Server) sceneUsesReferences(ctx context.Context, scene *models.Scene) b
 		return false
 	}
 	settings := sceneProduction(scene)
-	voiceFirst := scene.ProjectID != nil && s.soundMode(*scene.ProjectID) == soundVoiceFirst
-	if settings.VideoInput != inputReferences && !voiceFirst {
+	pics := s.referenceModePictures(scene, settings, model)
+	if len(pics) == 0 {
 		return false
 	}
-	return len(s.referenceModePictures(scene, settings, model)) > 0
+	voiceFirst := scene.ProjectID != nil && s.soundMode(*scene.ProjectID) == soundVoiceFirst
+	return settings.VideoInput == inputReferences || voiceFirst || (settings.VideoInput == "" && s.autoPreferReferences(scene, pics))
 }
 
 // clipReferences reads the pictures a frozen clip request is sent with.

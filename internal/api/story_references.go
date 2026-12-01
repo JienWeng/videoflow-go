@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -82,7 +83,24 @@ func (s *Server) generateCharacterSheet(ctx context.Context, c *models.Character
 	}
 	// The Seedance guides ask for one face close-up and one full-body view of a character,
 	// not a board of many angles, which the video model can read as several people.
-	prompt := fmt.Sprintf("Character reference sheet of %s with exactly two views of the same character side by side on a plain, light, uncluttered background (never three views or turnaround rows). Left panel: a tight, sharp head-and-shoulders face close-up only (cropped at the shoulders, no torso or legs), facing the camera, neutral expression, even lighting. Right panel: one full-body front view in a neutral standing pose, the entire character visible from head to feet/paws, including ears and tail, with margins and no cropped limbs. Face, proportions, clothing, colors and identifying features are identical in both views. No third view, no side or back views, no story action, no extra characters, no text or labels. Adapt to the actual species and anatomy; do not invent limbs. Appearance: %s. Description: %s. Visual rules: %s", c.Name, c.Appearance, c.Description, c.VisualRulesJSON)
+	prompt := fmt.Sprintf(
+		"Character reference sheet of %s with exactly two views of the same character side by side on a plain, neutral, uncluttered studio backdrop (never three views or turnaround rows). Left panel: a tight, sharp head-and-shoulders face close-up only (cropped at the shoulders, no torso or legs), facing the camera, clear expression, even studio lighting. Right panel: one full-body front view in a balanced standing pose, the entire character visible from head to feet/paws, including headgear, weapon holster if worn on body, ears and tail, with margins and no cropped limbs. Face, hair/headgear, silhouette, proportions, clothing, colors and signature accents are identical in both views. No third view, no side or back views, no story action, no extra characters, no text or labels or watermarks. Adapt to the actual species and anatomy; do not invent limbs.",
+		c.Name,
+	)
+	if app := strings.TrimSpace(c.Appearance); app != "" {
+		prompt += "\nAppearance: " + app
+	}
+	if desc := strings.TrimSpace(c.Description); desc != "" {
+		prompt += "\nDescription: " + desc
+	}
+	if rules := strings.TrimSpace(string(c.VisualRulesJSON)); rules != "" && rules != "[]" && rules != "{}" && rules != "null" {
+		prompt += "\nVisual rules: " + rules
+	}
+	if coCast := s.sceneSiblingCharacters(*c.ProjectID, c.ID); len(coCast) > 0 {
+		if contrast := otherCastContrast(coCast, c.ID); contrast != "" {
+			prompt += fmt.Sprintf("\nVisual distinction from sibling cast (keep %s immediately recognizable and never confuse their face, silhouette, headgear, or signature colors with these other characters): %s", c.Name, contrast)
+		}
+	}
 	if style != "" {
 		prompt += "\nVisual style: " + style
 	}
@@ -109,6 +127,71 @@ func (s *Server) generateCharacterSheet(ctx context.Context, c *models.Character
 		return nil, err
 	}
 	return s.database.GetCharacter(c.ID)
+}
+
+func (s *Server) sceneSiblingCharacters(projectID, charID string) []models.Character {
+	scenes, err := s.database.ListScenes(projectID)
+	if err != nil || len(scenes) == 0 {
+		return nil
+	}
+	coIDs := map[string]bool{}
+	for _, sc := range scenes {
+		cast := models.IDList(sc.CharacterIDsJSON)
+		hasSelf := false
+		for _, id := range cast {
+			if id == charID {
+				hasSelf = true
+				break
+			}
+		}
+		if !hasSelf {
+			continue
+		}
+		for _, id := range cast {
+			if id != charID {
+				coIDs[id] = true
+			}
+		}
+	}
+	if len(coIDs) == 0 {
+		return nil
+	}
+	all, err := s.database.ListCharacters(projectID)
+	if err != nil {
+		return nil
+	}
+	out := []models.Character{}
+	for _, ch := range all {
+		if coIDs[ch.ID] {
+			out = append(out, ch)
+		}
+	}
+	return out
+}
+
+func otherCastContrast(chars []models.Character, selfID string) string {
+	parts := []string{}
+	for _, other := range chars {
+		if other.ID == selfID || strings.TrimSpace(other.Name) == "" {
+			continue
+		}
+		summary := strings.TrimSpace(other.Appearance)
+		if summary == "" {
+			summary = strings.TrimSpace(other.Description)
+		}
+		if len([]rune(summary)) > 90 {
+			summary = string([]rune(summary)[:90]) + "…"
+		}
+		if summary != "" {
+			parts = append(parts, fmt.Sprintf("%s (%s)", other.Name, summary))
+		} else {
+			parts = append(parts, other.Name)
+		}
+		if len(parts) == 6 {
+			break
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 func (s *Server) storyCharacterReferences(ctx context.Context, project string, cast []string, style string) ([]string, bool, error) {
@@ -168,6 +251,9 @@ func (s *Server) storyCharacterReferences(ctx context.Context, project string, c
 func (s *Server) storyboardStory(ctx context.Context, scenes []models.Scene, skipChained bool) (int, error) {
 	made := 0
 	for i := range scenes {
+		if err := ctx.Err(); err != nil {
+			return made, err
+		}
 		scene := &scenes[i]
 		var cast []string
 		if err := json.Unmarshal(scene.CharacterIDsJSON, &cast); err != nil {
@@ -351,28 +437,40 @@ func (s *Server) handleContinueStory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	binding, _ := r.Context().Value(directorBindingKey{}).(directorBinding)
+	workCtx, cancel := context.WithTimeout(s.ctx, 45*time.Minute)
+	unregister := s.registerOpCancel(op.ID, cancel)
 	s.tasks.Add(1)
 	go func() {
 		defer s.tasks.Done()
 		defer func() { <-s.operationSlots }()
-		workCtx, cancel := context.WithTimeout(s.ctx, 45*time.Minute)
+		defer unregister()
 		defer cancel()
 		workCtx = context.WithValue(workCtx, directorBindingKey{}, binding)
 		workCtx = state.Brief.context(guidedStoryContext(workCtx, project, state.Cast))
 		workCtx = context.WithValue(workCtx, mediaRoutesKey{}, state.Routes)
 		made, e := s.storyboardStory(workCtx, scenes, state.Brief.FirstImageOnly)
 		if e != nil {
+			if errors.Is(e, context.Canceled) || errors.Is(workCtx.Err(), context.Canceled) {
+				state.Status = models.StatusCanceled
+				raw, _ := json.Marshal(state)
+				message := "Stopped by user. Everything created so far was saved."
+				_ = s.database.UpdateOp(op.ID, models.StatusCanceled, raw, &message)
+				s.broker.Publish(map[string]any{"type": "op_done", "op_id": op.ID, "kind": op.Kind, "status": models.StatusCanceled, "error": &message})
+				return
+			}
 			state.Status = models.StatusFailed
 			raw, _ := json.Marshal(state)
 			message := e.Error()
-			s.database.UpdateOp(op.ID, models.StatusFailed, raw, &message)
+			_ = s.database.UpdateOp(op.ID, models.StatusFailed, raw, &message)
+			s.broker.Publish(map[string]any{"type": "op_done", "op_id": op.ID, "kind": op.Kind, "status": models.StatusFailed, "error": &message})
 			return
 		}
 		state.Stages = append(state.Stages, "visuals")
 		state.StoryboardsMade = &made
 		state.Status = "ready_to_render"
 		raw, _ := json.Marshal(state)
-		s.database.UpdateOp(op.ID, "succeeded", raw, nil)
+		_ = s.database.UpdateOp(op.ID, "succeeded", raw, nil)
+		s.broker.Publish(map[string]any{"type": "op_done", "op_id": op.ID, "kind": op.Kind, "status": models.StatusSucceeded})
 	}()
 	writeJSON(w, 202, map[string]any{"op_id": op.ID, "status": models.StatusRunning, "character_references": true})
 }

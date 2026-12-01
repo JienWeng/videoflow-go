@@ -40,11 +40,17 @@ func Sections(c Clip) []string {
 	if c.timed() {
 		series = "2.5"
 	}
-	frame := "first-frame"
-	if len(c.References) > 0 {
-		frame = "references"
+	names := []string{"index"}
+	if c.omni() && len(c.References) > 0 {
+		// Omni describes reference images naturally (omni-visual) and rejects Seedance @Image tags.
+		names = append(names, "shots-"+series, "action", "camera")
+	} else {
+		frame := "first-frame"
+		if len(c.References) > 0 {
+			frame = "references"
+		}
+		names = append(names, "bindings", frame, "shots-"+series, "action", "camera")
 	}
-	names := []string{"index", "bindings", frame, "shots-" + series, "action", "camera"}
 	if c.omni() {
 		names = append(names, "omni-visual")
 	}
@@ -66,10 +72,6 @@ func (c Clip) speaks() bool {
 		}
 	}
 	return false
-}
-
-func (c Clip) chineseModel() bool {
-	return strings.Contains(strings.ToLower(c.Family), "seedance")
 }
 
 func (c Clip) taskInstruction() string {
@@ -150,7 +152,18 @@ func Brief(c Clip) (system, facts string) {
 	if len(c.References) > 0 {
 		pictures := []map[string]any{}
 		for i, ref := range c.References {
-			pictures = append(pictures, map[string]any{"tag": Tag(i), "shows": ref.Kind, "name": ref.Name, "reference_sheet": ref.Sheet})
+			if c.omni() {
+				pictures = append(pictures, map[string]any{
+					"image_index":     i + 1,
+					"order":           ordinal(i),
+					"shows":           ref.Kind,
+					"name":            ref.Name,
+					"reference_sheet": ref.Sheet,
+					"binding_rule":    fmt.Sprintf("describe naturally as the %s reference image and name it %s; never use @Image tags", ordinal(i), ref.Name),
+				})
+			} else {
+				pictures = append(pictures, map[string]any{"tag": Tag(i), "shows": ref.Kind, "name": ref.Name, "reference_sheet": ref.Sheet})
+			}
 		}
 		delete(doc, "first_frame")
 		doc["reference_pictures"] = pictures
@@ -215,6 +228,8 @@ func Brief(c Clip) (system, facts string) {
 var (
 	// imageTagsRe finds mentions of numbered pictures ("@Image 2", "@image2", "Image 2").
 	imageTagsRe = regexp.MustCompile(`(?i)@?\bimage ?([0-9]+)\b`)
+	// atImageTagRe specifically catches @Image N tags which Gemini Omni should never receive.
+	atImageTagRe = regexp.MustCompile(`(?i)@image ?([0-9]+)\b`)
 	// audioTagsRe finds mentions of numbered voice recordings ("@Audio 1").
 	audioTagsRe = regexp.MustCompile(`(?i)@audio ?([0-9]+)\b`)
 	// shotLabelsRe finds numbered English ("Shot 1") or Chinese ("镜头1", "分镜 1") shot headers.
@@ -273,13 +288,24 @@ func Check(c Clip, prompt string) error {
 	if hasTag(shotLabelsRe, prompt, len(c.Shots)+1) {
 		return fmt.Errorf("prompt has more shots than the scene")
 	}
-	for i := range c.References {
-		if !hasTag(imageTagsRe, prompt, i+1) {
-			return fmt.Errorf("reference picture %s is never named", Tag(i))
+	if c.omni() {
+		if atImageTagRe.MatchString(prompt) {
+			return fmt.Errorf("Gemini Omni prompts should describe reference images naturally instead of using @Image tags")
 		}
-	}
-	if hasTag(imageTagsRe, prompt, len(c.References)+1) {
-		return fmt.Errorf("prompt names a picture past the %d that are sent", len(c.References))
+		for _, ref := range c.References {
+			if name := strings.TrimSpace(ref.Name); name != "" && !strings.Contains(lower, strings.ToLower(name)) {
+				return fmt.Errorf("reference %s %q is never named", ref.Kind, ref.Name)
+			}
+		}
+	} else {
+		for i := range c.References {
+			if !hasTag(imageTagsRe, prompt, i+1) {
+				return fmt.Errorf("reference picture %s is never named", Tag(i))
+			}
+		}
+		if hasTag(imageTagsRe, prompt, len(c.References)+1) {
+			return fmt.Errorf("prompt names a picture past the %d that are sent", len(c.References))
+		}
 	}
 	for i := range c.Voices {
 		if !hasTag(audioTagsRe, prompt, i+1) {

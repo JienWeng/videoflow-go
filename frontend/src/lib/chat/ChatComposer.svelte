@@ -8,6 +8,7 @@
   import * as InputGroup from '$lib/components/ui/input-group';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
+  import Check from '@lucide/svelte/icons/check';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import Eraser from '@lucide/svelte/icons/eraser';
   import Hand from '@lucide/svelte/icons/hand';
@@ -69,6 +70,7 @@
     referenceURL = $bindable(''),
     referenceOpen = $bindable(false),
     mode,
+    checkpoints = true,
     attaching,
     attachError,
     editing,
@@ -76,6 +78,7 @@
     isEmpty,
     busy,
     pendingCount,
+    stoppingOps = false,
     historyLoading,
     sessionRequired,
     historyError,
@@ -101,6 +104,8 @@
     oncomposerPaste,
     oncomposerDrop,
     onsetMode,
+    oncheckpointsChange,
+    onstopRunning,
     onsend,
     onstopPlanning
   }: {
@@ -112,6 +117,7 @@
     referenceURL: string;
     referenceOpen: boolean;
     mode: ChatMode;
+    checkpoints?: boolean;
     attaching: number;
     attachError: string;
     editing: boolean;
@@ -119,6 +125,7 @@
     isEmpty: boolean;
     busy: boolean;
     pendingCount: number;
+    stoppingOps?: boolean;
     historyLoading: boolean;
     sessionRequired: boolean;
     historyError: string;
@@ -144,6 +151,8 @@
     oncomposerPaste: (e: ClipboardEvent) => void;
     oncomposerDrop: (e: DragEvent) => void;
     onsetMode: (mode: ChatMode) => void;
+    oncheckpointsChange?: (enabled: boolean) => void;
+    onstopRunning?: () => void | Promise<void>;
     onsend: () => void | Promise<void>;
     onstopPlanning: () => void | Promise<void>;
   } = $props();
@@ -365,7 +374,22 @@
           {pendingCount} background {pendingCount === 1 ? 'task' : 'tasks'} running — you can keep chatting
         </span>
       </span>
-      <a href="/render" class="shrink-0 font-medium text-foreground underline underline-offset-4">View progress</a>
+      <span class="flex shrink-0 items-center gap-2">
+        {#if onstopRunning}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            class="h-6 rounded-full px-2 text-[11px]"
+            disabled={stoppingOps}
+            onclick={() => void onstopRunning()}
+          >
+            <Square class="size-2.5 fill-current" />
+            {stoppingOps ? 'Stopping…' : 'Stop'}
+          </Button>
+        {/if}
+        <a href="/render" class="font-medium text-foreground underline underline-offset-4">View progress</a>
+      </span>
     </div>
   {/if}
   <form
@@ -494,6 +518,26 @@
                   </DropdownMenu.RadioItem>
                 {/each}
               </DropdownMenu.RadioGroup>
+              {#if oncheckpointsChange}
+                <DropdownMenu.Separator />
+                <DropdownMenu.Item
+                  role="menuitemcheckbox"
+                  aria-checked={checkpoints}
+                  closeOnSelect={false}
+                  onclick={() => oncheckpointsChange?.(!checkpoints)}
+                  class="items-start py-2"
+                >
+                  <span class="flex w-full items-start gap-2">
+                    <span class="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border border-border {checkpoints ? 'bg-primary text-primary-foreground border-primary' : ''}">
+                      {#if checkpoints}<Check class="size-3" />{/if}
+                    </span>
+                    <span class="grid gap-0.5">
+                      <span class="font-medium">Confirm between stages</span>
+                      <span class="text-xs leading-snug text-muted-foreground">Pause after reference images &amp; photos and before export so you can inspect or interrupt</span>
+                    </span>
+                  </span>
+                </DropdownMenu.Item>
+              {/if}
             </DropdownMenu.Content>
           </DropdownMenu.Root>
         {/if}

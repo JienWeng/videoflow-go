@@ -7,7 +7,7 @@ import type { OpResult, OpStarted } from '$lib/api-types';
 export type Op<R = OpResult> = {
   id: string;
   kind: string;
-  status: 'running' | 'succeeded' | 'failed' | 'reconciliation_required';
+  status: 'running' | 'succeeded' | 'failed' | 'canceled' | 'reconciliation_required';
   scene_id?: string | null;
   output_id?: string | null;
   project_id?: string | null;
@@ -16,6 +16,11 @@ export type Op<R = OpResult> = {
   created_at?: string;
   updated_at?: string;
 };
+
+/** Request interruption/cancellation of a running background operation. */
+export async function cancelOp(opId: string): Promise<{ op_id: string; status: string; canceled: boolean; already_finished?: boolean }> {
+  return post(`/ops/${encodeURIComponent(opId)}/cancel`, {});
+}
 
 type OpHandlers<R> = {
   /** The op was accepted and is running. */
@@ -65,6 +70,7 @@ export async function runBackgroundOp<R = OpResult>(
     cleanup();
     const callback = op.status === 'succeeded' ? onDone : onFail;
     if (op.status === 'succeeded') toast.success(`${label} done`);
+    else if (op.status === 'canceled') toast.info(`${label} stopped`);
     else toast.error(op.error || `${label} failed`);
     void Promise.resolve()
       .then(() => callback?.(op))

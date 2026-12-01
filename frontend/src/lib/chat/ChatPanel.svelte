@@ -63,6 +63,17 @@
       localStorage.setItem('videoflow.chat.mode', next);
     } catch {}
   }
+  let checkpoints = $state<boolean>(true);
+  try {
+    const savedCheckpoints = localStorage.getItem('videoflow.chat.checkpoints');
+    if (savedCheckpoints === '0' || savedCheckpoints === 'false') checkpoints = false;
+  } catch {}
+  function setCheckpoints(next: boolean) {
+    checkpoints = next;
+    try {
+      localStorage.setItem('videoflow.chat.checkpoints', next ? '1' : '0');
+    } catch {}
+  }
   // Make scene videos hands-free on the server: finish a story (render every scene, join,
   // caption and export) or make the videos of chosen scenes side by side.
   // character_pictures: Full auto first makes the missing reference pictures of the scenes' cast.
@@ -72,13 +83,128 @@
     scene_ids?: string[];
     videos_only?: boolean;
     keyframes_only?: boolean;
+    join_only?: boolean;
     character_pictures?: boolean;
+    reference_assets?: boolean;
+    confirm_visuals?: boolean;
+    confirm_export?: boolean;
   };
+  let stoppingOps = $state(false);
+  async function stopAutopilotOp(m: Msg) {
+    const id = m.autopilotOp;
+    if (!id || m.cancellingOp) return;
+    m.cancellingOp = true;
+    m.text = 'Stopping run cleanly and saving completed work…';
+    try {
+      await cancelOp(id);
+    } catch (e) {
+      m.cancellingOp = false;
+      m.warnings = [...(m.warnings ?? []), `Could not stop run: ${errorMessage(e)}`];
+    }
+  }
+  async function stopRunningOps() {
+    if (stoppingOps) return;
+    const targets = messages.filter(m => m.op?.status === 'running' && (m.autopilotOp || m.op?.id));
+    if (!targets.length) return;
+    stoppingOps = true;
+    try {
+      for (const m of targets) {
+        const id = m.autopilotOp || m.op?.id;
+        if (!id) continue;
+        if (m.autopilotOp) {
+          await stopAutopilotOp(m);
+        } else {
+          await cancelOp(id);
+        }
+      }
+    } finally {
+      stoppingOps = false;
+    }
+  }
+  function confirmCheckpointRun(m: Msg) {
+    if (m.checkpointConfirmed || !m.run) return;
+    m.checkpointConfirmed = true;
+    if (m.checkpoint === 'visuals_ready') {
+      void startVideos({
+        ...m.run,
+        confirm_visuals: false,
+        confirm_export: m.run.videos_only ? false : checkpoints
+      });
+      return;
+    }
+    if (m.checkpoint === 'clips_ready' && m.run.script_id) {
+      void startVideos({
+        script_id: m.run.script_id,
+        join_only: true
+      });
+    }
+  }
   async function applyAutopilotOutcome(m: Msg, op: Op) {
     const rj = op.result_json ?? {};
+    m.cancellingOp = false;
     m.activity = stripStaleAutopilotActivity(m.activity);
+    if (rj.history) {
+      m.opProgress = {
+        phase: rj.phase ?? m.opProgress?.phase,
+        step: rj.step ?? m.opProgress?.step,
+        total_steps: rj.total_steps ?? m.opProgress?.total_steps,
+        stage: rj.stage ?? m.opProgress?.stage,
+        history: rj.history
+      };
+    }
+    if (Array.isArray(rj.photos) && rj.photos.length) m.photos = rj.photos;
+    if (Array.isArray(rj.references) && rj.references.length) m.references = rj.references;
+    if (Array.isArray(rj.clips) && rj.clips.length) m.clips = rj.clips;
     if (typeof rj.voice_warning === 'string' && rj.voice_warning) {
       m.warnings = [...(m.warnings ?? []).filter(w => w !== rj.voice_warning), rj.voice_warning];
+    }
+    if (op.status === 'canceled') {
+      if (m.op) {
+        m.op.status = 'done';
+        m.op.detail = 'Stopped by user';
+      }
+      m.text = rj.summary ?? op.error ?? 'Stopped by user. Everything already created was saved.';
+      m.chips = [
+        { label: 'View Story', href: '/?view=story' },
+        { label: 'Review Assets', href: '/library?tab=media' }
+      ];
+      if (m.run && !messages.some(x => x.role === 'assistant' && x.text === 'Edit anything above, or resume when ready.')) {
+        messages.push({
+          role: 'assistant',
+          text: 'Edit anything above, or resume when ready.',
+          intent: m.run.keyframes_only && m.run.script_id
+            ? { action: 'generate_storyboards', script_id: m.run.script_id }
+            : m.run.videos_only
+              ? {
+                  action: 'render_scenes',
+                  scene_ids: m.run.scene_ids,
+                  scenes: (m.run.scene_ids ?? []).map(id => ({ id, title: '' }))
+                }
+              : { action: 'finish_video', script_id: m.run.script_id }
+        });
+      }
+      await onmutate?.();
+      void refreshChips();
+      return;
+    }
+    if (op.status === 'succeeded' && rj.awaiting_confirmation) {
+      if (m.op) m.op.status = 'done';
+      m.checkpoint = rj.checkpoint ?? (rj.phase === 'confirm_export' ? 'clips_ready' : 'visuals_ready');
+      m.checkpointConfirmed = false;
+      m.text = rj.summary ?? 'Stage complete. Inspect the results below and confirm to continue.';
+      m.chips =
+        m.checkpoint === 'clips_ready'
+          ? [
+              { label: 'Edit video', href: `/?view=edit&script_id=${encodeURIComponent(rj.script_id ?? '')}` },
+              { label: 'All videos', href: '/render' }
+            ]
+          : [
+              { label: 'Review in Story', href: '/?view=story' },
+              { label: 'Review Library', href: '/library?tab=media' }
+            ];
+      await onmutate?.();
+      void refreshChips();
+      return;
     }
     if (rj.needs_review) {
       // Full auto's clip check flagged something: nothing is re-made by itself; ask.
@@ -176,30 +302,66 @@
     const id = m.autopilotOp;
     if (!id) return;
     const generation = conversationGeneration;
-    for (let i = 0; i < 900; i++) {
-      if (generation !== conversationGeneration) return;
-      let op: Op;
-      try {
-        op = await get<Op>('/ops/' + encodeURIComponent(id));
-      } catch {
-        await new Promise(r => setTimeout(r, 5000));
-        continue;
+    let wakeup: (() => void) | null = null;
+    const unsubscribe = subscribeJobs(ev => {
+      if (ev.op_id !== id || generation !== conversationGeneration) return;
+      if (ev.stage || ev.phase || ev.step) {
+        m.opProgress = {
+          phase: ev.phase ?? m.opProgress?.phase,
+          step: ev.step ?? m.opProgress?.step,
+          total_steps: ev.total_steps ?? m.opProgress?.total_steps,
+          stage: ev.stage ?? m.opProgress?.stage,
+          history: m.opProgress?.history
+        };
+        if (ev.stage) m.text = ev.stage + '…';
       }
-      if (generation !== conversationGeneration) return;
-      const rj = op.result_json ?? {};
-      if (op.status !== 'running') {
-        await applyAutopilotOutcome(m, op);
-        return;
+      wakeup?.();
+    });
+    try {
+      for (let i = 0; i < 900; i++) {
+        if (generation !== conversationGeneration) return;
+        let op: Op;
+        try {
+          op = await get<Op>('/ops/' + encodeURIComponent(id));
+        } catch {
+          await new Promise<void>(r => {
+            wakeup = r;
+            setTimeout(r, 3000);
+          });
+          wakeup = null;
+          continue;
+        }
+        if (generation !== conversationGeneration) return;
+        const rj = op.result_json ?? {};
+        if (op.status !== 'running') {
+          await applyAutopilotOutcome(m, op);
+          return;
+        }
+        if (rj.stage || rj.phase || rj.step || rj.history) {
+          m.opProgress = {
+            phase: rj.phase ?? m.opProgress?.phase,
+            step: rj.step ?? m.opProgress?.step,
+            total_steps: rj.total_steps ?? m.opProgress?.total_steps,
+            stage: rj.stage ?? m.opProgress?.stage,
+            history: rj.history ?? m.opProgress?.history
+          };
+        }
+        if (rj.stage) m.text = rj.stage + '…';
+        await new Promise<void>(r => {
+          wakeup = r;
+          setTimeout(r, 3000);
+        });
+        wakeup = null;
       }
-      if (rj.stage) m.text = rj.stage + '…';
-      await new Promise(r => setTimeout(r, 5000));
+      if (m.op) m.op.status = 'done';
+      m.text = 'Still working in the background. You can keep chatting, or ask me how the videos are doing in a minute.';
+      m.chips = [
+        { label: 'Check status', send: 'Check how my video run is doing right now.' },
+        { label: 'Open My videos', href: '/render' }
+      ];
+    } finally {
+      unsubscribe();
     }
-    if (m.op) m.op.status = 'done';
-    m.text = 'Still working in the background. You can keep chatting, or ask me how the videos are doing in a minute.';
-    m.chips = [
-      { label: 'Check status', send: 'Check how my video run is doing right now.' },
-      { label: 'Open My videos', href: '/render' }
-    ];
   }
   async function reconcileAutopilotOps() {
     const generation = conversationGeneration;
@@ -227,6 +389,15 @@
         m.autopilotOp = op.id;
         if (op.status === 'running') {
           m.op = { id: op.id, label, status: 'running' };
+          if (op.result_json) {
+            m.opProgress = {
+              phase: op.result_json.phase,
+              step: op.result_json.step,
+              total_steps: op.result_json.total_steps,
+              stage: op.result_json.stage,
+              history: op.result_json.history
+            };
+          }
           if (op.result_json?.stage) m.text = op.result_json.stage + '…';
           void watchAutopilot(m);
         } else {
@@ -245,7 +416,18 @@
           role: 'assistant',
           text: (latest.result_json?.stage ?? 'Working on your video') + '…',
           autopilotOp: latest.id,
-          op: { id: latest.id, label, status: 'running' }
+          op: { id: latest.id, label, status: 'running' },
+          ...(latest.result_json
+            ? {
+                opProgress: {
+                  phase: latest.result_json.phase,
+                  step: latest.result_json.step,
+                  total_steps: latest.result_json.total_steps,
+                  stage: latest.result_json.stage,
+                  history: latest.result_json.history
+                }
+              }
+            : {})
         });
         void watchAutopilot(messages[messages.length - 1]);
       }
@@ -256,41 +438,76 @@
   async function startVideos(run: VideoRun, onAccepted?: () => void) {
     const key = run.keyframes_only
       ? 'photos:' + (run.script_id ?? (run.scene_ids ?? []).join(','))
-      : run.videos_only
-        ? 'scenes:' + (run.scene_ids ?? []).join(',')
-        : 'story:' + run.script_id;
+      : run.join_only
+        ? 'join:' + run.script_id
+        : run.videos_only
+          ? 'scenes:' + (run.scene_ids ?? []).join(',')
+          : 'story:' + run.script_id;
     if (messages.some(m => m.autopilotScript === key && m.op?.status === 'running')) return;
     onAccepted?.();
+    const shouldConfirmVisuals =
+      !run.join_only &&
+      !run.keyframes_only &&
+      (run.confirm_visuals !== undefined ? run.confirm_visuals : checkpoints && mode === 'full');
+    const shouldConfirmExport =
+      !run.join_only &&
+      !run.keyframes_only &&
+      !run.videos_only &&
+      (run.confirm_export !== undefined ? run.confirm_export : checkpoints);
+    const prepareRefs =
+      !!run.keyframes_only || shouldConfirmVisuals || !!run.character_pictures || (!run.join_only && mode === 'full');
+    const effectiveRun: VideoRun = {
+      ...run,
+      ...(prepareRefs ? { character_pictures: true, reference_assets: true } : {}),
+      ...(shouldConfirmVisuals ? { confirm_visuals: true } : {}),
+      ...(shouldConfirmExport ? { confirm_export: true } : {}),
+      ...(mode === 'full' ? { character_pictures: true, reference_assets: true } : {})
+    };
     const m: Msg = run.keyframes_only
       ? {
           role: 'assistant',
-          text: 'Starting: making opening photos for every scene (no video credits)…',
-          op: { id: randomId(), label: 'Making scene photos', status: 'running' },
+          text: 'Starting: preparing cast & location reference images and opening scene photos (no video credits)…',
+          op: { id: randomId(), label: 'Preparing visuals & references', status: 'running' },
           autopilotScript: key,
-          run
+          run: effectiveRun
         }
-      : run.videos_only
+      : run.join_only
         ? {
             role: 'assistant',
-            text: 'Starting: making the scene videos side by side…',
-            op: { id: randomId(), label: 'Making scene videos', status: 'running' },
+            text: 'Starting: joining approved clips, adding captions, and exporting final video…',
+            op: { id: randomId(), label: 'Exporting final video', status: 'running' },
             autopilotScript: key,
-            run
+            run: effectiveRun
           }
-        : {
-            role: 'assistant',
-            text: 'Starting: making the video for every scene…',
-            op: { id: randomId(), label: 'Finishing your video', status: 'running' },
-            autopilotScript: key,
-            run
-          };
+        : shouldConfirmVisuals
+          ? {
+              role: 'assistant',
+              text: 'Step 1: preparing & auditing reference images and scene visuals before video rendering…',
+              op: { id: randomId(), label: 'Preparing visuals for confirmation', status: 'running' },
+              autopilotScript: key,
+              run: effectiveRun
+            }
+          : run.videos_only
+            ? {
+                role: 'assistant',
+                text: 'Starting: making the scene videos side by side…',
+                op: { id: randomId(), label: 'Making scene videos', status: 'running' },
+                autopilotScript: key,
+                run: effectiveRun
+              }
+            : {
+                role: 'assistant',
+                text: 'Starting: making the video for every scene…',
+                op: { id: randomId(), label: 'Finishing your video', status: 'running' },
+                autopilotScript: key,
+                run: effectiveRun
+              };
     messages.push(m);
     const live = messages[messages.length - 1];
     try {
       const started = await post<OpStarted>('/autopilot/finish?background=true', {
-        ...run,
-        ...(run.keyframes_only ? { character_pictures: true } : {}),
-        ...(mode === 'full' ? { character_pictures: true, full_auto: true } : {})
+        ...effectiveRun,
+        ...(mode === 'full' ? { full_auto: true } : {})
       });
       live.autopilotOp = started.op_id;
       void watchAutopilot(live);
@@ -487,7 +704,7 @@
   } from './resume';
   import type { DecisionAnswer, ProjectDecision } from './types';
   import { subscribeJobs } from '$lib/sse';
-  import { runBackgroundOp } from '$lib/ops';
+  import { cancelOp, runBackgroundOp } from '$lib/ops';
   import { workflowNext, storyReferencesApproved, hasPendingSceneReferences } from './workflow';
   import { protectDraft } from '$lib/protect-draft';
   import { onMount, tick } from 'svelte';
@@ -526,6 +743,8 @@
   import CornerDownLeft from '@lucide/svelte/icons/corner-down-left';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import Sparkles from '@lucide/svelte/icons/sparkles';
+  import Square from '@lucide/svelte/icons/square';
+  import Check from '@lucide/svelte/icons/check';
   import IconTip from './IconTip.svelte';
 
   /**
@@ -558,6 +777,12 @@
     autopilotScript?: string;
     video?: string;
     photos?: { scene_id: string; title: string; asset_id?: string; file_path?: string }[];
+    references?: { asset_id: string; name: string; kind: string; file_path: string; character_id?: string; scene_ids?: string[] }[];
+    clips?: { scene_id: string; title: string; output_id?: string; video_path?: string }[];
+    checkpoint?: string;
+    checkpointConfirmed?: boolean;
+    opProgress?: { phase?: string; step?: number; total_steps?: number; stage?: string; history?: { phase?: string; stage: string; step?: number; at?: string }[] };
+    cancellingOp?: boolean;
     /** A video run stopped on a scene the video service never answered about. */
     stuck?: { job_id: string; scene_id?: string; service: string; message: string };
     /** Pictures or clips Full auto's self-check flagged. */
@@ -766,6 +991,11 @@
       run,
       video,
       photos,
+      references,
+      clips,
+      checkpoint,
+      checkpointConfirmed,
+      opProgress,
       stuck,
       selfChecks,
       thumbs,
@@ -795,6 +1025,11 @@
       run,
       video,
       photos,
+      references,
+      clips,
+      checkpoint,
+      checkpointConfirmed,
+      opProgress,
       stuck,
       selfChecks,
       thumbs,
@@ -2349,6 +2584,44 @@
               {/if}
             </div>{/if}
             <ActivityView events={messageActivity(m)} />
+            {#if m.op?.status === 'running' && m.autopilotOp}
+              <div class="mt-2 rounded-lg border border-border bg-muted/30 p-2.5 text-xs space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <LoaderCircle class="size-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none" />
+                    <span class="font-medium">
+                      {#if m.opProgress?.step && m.opProgress?.total_steps}
+                        Step {m.opProgress.step} of {m.opProgress.total_steps} ·
+                      {/if}
+                      {m.op.label}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    class="h-7 rounded-full px-2.5 text-xs"
+                    disabled={!!m.cancellingOp}
+                    onclick={() => void stopAutopilotOp(m)}
+                  >
+                    <Square class="size-3 fill-current" />
+                    {m.cancellingOp ? 'Stopping…' : 'Interrupt'}
+                  </Button>
+                </div>
+                {#if m.opProgress?.history?.length}
+                  <details class="text-[11px] text-muted-foreground">
+                    <summary class="cursor-pointer select-none hover:text-foreground">
+                      Progress log ({m.opProgress.history.length} step{m.opProgress.history.length === 1 ? '' : 's'})
+                    </summary>
+                    <ul class="mt-1 space-y-0.5 pl-3 list-disc">
+                      {#each m.opProgress.history as entry, hi (hi)}
+                        <li>{entry.stage}</li>
+                      {/each}
+                    </ul>
+                  </details>
+                {/if}
+              </div>
+            {/if}
             {#if normalizeActivity(m.activity).some(e=>e.kind==='subagent'&&e.status==='done')}<Button
               variant="outline"
               size="sm"
@@ -2391,6 +2664,32 @@
                 onretry={() => reusePrompt('Prepare an updated edit proposal matching my current timeline.')}
               />
             {/if}
+            {#if m.references?.length}
+              <div class="mt-2 space-y-1.5">
+                <p class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Reference images</p>
+                <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {#each m.references as refItem (refItem.asset_id)}
+                    <a
+                      href={refItem.character_id ? `/characters` : `/library?tab=media`}
+                      class="overflow-hidden rounded-md border border-border bg-muted/20 hover:border-foreground/50"
+                    >
+                      {#if refItem.file_path && mediaUrl(refItem.file_path)}
+                        <img
+                          src={thumbUrl(refItem.file_path, 280) ?? mediaUrl(refItem.file_path) ?? ''}
+                          alt={refItem.name}
+                          loading="lazy"
+                          class="aspect-square w-full object-cover"
+                        />
+                      {/if}
+                      <div class="px-2 py-1">
+                        <p class="truncate text-xs font-medium">{refItem.name}</p>
+                        <p class="truncate text-[10px] capitalize text-muted-foreground">{refItem.kind}</p>
+                      </div>
+                    </a>
+                  {/each}
+                </div>
+              </div>
+            {/if}
             {#if m.photos?.length}
               <div class="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
                 {#each m.photos as p (p.scene_id)}
@@ -2404,6 +2703,24 @@
                     <p class="truncate px-2 py-1 text-xs">{p.title}</p>
                   </a>
                 {/each}
+              </div>
+            {/if}
+            {#if m.checkpoint && !m.checkpointConfirmed}
+              <div class="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 p-2.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  class="rounded-full px-3.5"
+                  onclick={() => confirmCheckpointRun(m)}
+                >
+                  <Check class="size-3.5" />
+                  {m.checkpoint === 'clips_ready' ? 'Confirm & export final video' : 'Confirm & render videos'}
+                </Button>
+                <span class="text-xs text-muted-foreground">
+                  {m.checkpoint === 'clips_ready'
+                    ? 'Inspect scene clips above or in All videos before exporting.'
+                    : 'Inspect cast & location reference images above, then confirm to render video.'}
+                </span>
               </div>
             {/if}
             {#if m.video}
@@ -2478,6 +2795,7 @@
     bind:referenceURL
     bind:referenceOpen
     {mode}
+    {checkpoints}
     {attaching}
     {attachError}
     editing={!!editing}
@@ -2485,6 +2803,7 @@
     {isEmpty}
     {busy}
     pendingCount={pendingOps.length}
+    {stoppingOps}
     {historyLoading}
     {sessionRequired}
     {historyError}
@@ -2511,6 +2830,8 @@
     oncomposerPaste={onComposerPaste}
     oncomposerDrop={onComposerDrop}
     onsetMode={setMode}
+    oncheckpointsChange={setCheckpoints}
+    onstopRunning={stopRunningOps}
     onsend={send}
     onstopPlanning={stopPlanning}
   />

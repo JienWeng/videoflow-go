@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -284,8 +285,8 @@ func selfCheckCorrection(change string) string {
 }
 
 // autopilotPictureTargets are the pictures the run's videos are made from: the cast's
-// generated character sheets and each scene's current storyboard. Uploaded pictures
-// are the user's own and are never checked automatically.
+// generated character sheets, bound location/prop references, and each scene's current
+// storyboard. Uploaded pictures are the user's own and are never checked automatically.
 func (a *autopilotRunner) autopilotPictureTargets(ctx context.Context) []*selfCheckTarget {
 	targets, seen := []*selfCheckTarget{}, map[string]bool{}
 	for _, scene := range a.scenes {
@@ -303,6 +304,24 @@ func (a *autopilotRunner) autopilotPictureTargets(ctx context.Context) []*selfCh
 					seen[ref] = true
 					targets = append(targets, t)
 				}
+			}
+		}
+	}
+	for i := range a.scenes {
+		for _, refID := range a.s.sceneBoundAssets(&a.scenes[i]) {
+			if seen[refID] {
+				continue
+			}
+			asset, err := a.s.database.GetAsset(refID)
+			if err != nil || asset.Type == "storyboard" || asset.Type == "character_reference" || asset.Type == "output_video" {
+				continue
+			}
+			if (asset.Type != "prop" && !isLocationType(asset.Type)) || !models.ReferenceApproved(asset.MetadataJSON) || isUploadedAsset(asset.MetadataJSON) {
+				continue
+			}
+			if t, err := a.s.referenceAssetTarget(a.project, refID); err == nil {
+				seen[refID] = true
+				targets = append(targets, t)
 			}
 		}
 	}
@@ -333,10 +352,13 @@ func (a *autopilotRunner) checkPictures(ctx context.Context) (any, error) {
 	}
 	flagged := []selfCheckFlag{}
 	for _, t := range a.autopilotPictureTargets(ctx) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if err := a.sameProject(); err != nil {
 			return nil, err
 		}
-		a.stage("Checking " + t.Label)
+		a.setPhase("check_pictures", 4, "Checking "+t.Label)
 		record, _, err := a.s.runSelfCheck(ctx, t, selfCheckOptions{})
 		if err != nil {
 			continue // a check that cannot run never holds the video back
@@ -346,10 +368,16 @@ func (a *autopilotRunner) checkPictures(ctx context.Context) (any, error) {
 			a.stage("Making " + t.Label + " again with the check's fix")
 			retried, err := selfCheckRemakePicture(a.s, ctx, t, record.Result.Retry.Change)
 			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
 				f := newSelfCheckFlag(t, record)
 				f.Problem = "couldn't make it again: " + err.Error()
 				flagged = append(flagged, f)
 				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 			a.stage("Checking the new " + retried.Label)
 			again, _, err := a.s.runSelfCheck(ctx, retried, selfCheckOptions{Attempt: 2})
@@ -421,8 +449,97 @@ func (s *Server) retryPicture(ctx context.Context, t *selfCheckTarget, change st
 			return nil, err
 		}
 		return s.scenePictureTarget(t.ProjectID, assets[0].ID)
+	case selfCheckReferenceAsset:
+		oldAsset, err := s.database.GetAsset(t.ID)
+		if err != nil || oldAsset.ProjectID == nil || *oldAsset.ProjectID != t.ProjectID {
+			return nil, fmt.Errorf("the reference picture is gone")
+		}
+		style := s.stylePrompt(&t.ProjectID)
+		prompt := productionAssetPrompt(oldAsset.Type, oldAsset.Description) + selfCheckCorrection(change) + "\nVisual style: " + style
+		generated, err := s.generateAssets(guidedStoryContext(ctx, t.ProjectID, nil), &t.ProjectID, nil, "", oldAsset.Name, oldAsset.Type, prompt, "1:1", nil)
+		if err != nil {
+			return nil, err
+		}
+		if len(generated) == 0 {
+			return nil, fmt.Errorf("no new reference picture was made")
+		}
+		replacement := &generated[0]
+		replacement.Description = oldAsset.Description
+		if err = s.database.UpdateAsset(replacement); err != nil {
+			return nil, err
+		}
+		s.replaceSceneAssetRef(t.ProjectID, oldAsset.ID, replacement.ID)
+		return s.referenceAssetTarget(t.ProjectID, replacement.ID)
 	}
 	return nil, fmt.Errorf("only pictures are made again automatically")
+}
+
+func (s *Server) replaceSceneAssetRef(projectID, oldID, newID string) {
+	if oldAsset, err := s.database.GetAsset(oldID); err == nil {
+		var meta map[string]any
+		if json.Unmarshal(oldAsset.MetadataJSON, &meta) != nil || meta == nil {
+			meta = map[string]any{}
+		}
+		meta["consistency_review"] = "rejected"
+		meta["replaced_by_asset_id"] = newID
+		if raw, e := json.Marshal(meta); e == nil {
+			_ = s.database.UpdateAssetReview(projectID, oldID, oldAsset.UpdatedAt, raw)
+		}
+	}
+	scenes, err := s.database.ListScenes(projectID)
+	if err != nil {
+		return
+	}
+	replaceIDs := func(ids []string) ([]string, bool) {
+		changed, hasNew := false, false
+		for _, id := range ids {
+			if id == newID {
+				hasNew = true
+			}
+		}
+		out := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if id == oldID {
+				changed = true
+				if !hasNew {
+					out = append(out, newID)
+					hasNew = true
+				}
+				continue
+			}
+			out = append(out, id)
+		}
+		return out, changed
+	}
+	for i := range scenes {
+		sc := &scenes[i]
+		updated := false
+		if nextAssets, changed := replaceIDs(models.IDList(sc.AssetIDsJSON)); changed {
+			sc.AssetIDsJSON, _ = json.Marshal(nextAssets)
+			updated = true
+		}
+		var doc map[string]json.RawMessage
+		if json.Unmarshal(sc.SceneJSON, &doc) == nil && doc != nil {
+			if rawStory, ok := doc["story_asset_ids"]; ok {
+				if nextStory, changed := replaceIDs(models.IDList(rawStory)); changed {
+					doc["story_asset_ids"], _ = json.Marshal(nextStory)
+					sc.SceneJSON, _ = json.Marshal(doc)
+					updated = true
+				}
+			}
+		}
+		if updated {
+			_ = s.database.UpdateScene(sc)
+		}
+		if shots, e := s.database.ListShots(sc.ID); e == nil {
+			for j := range shots {
+				if nextShotAssets, changed := replaceIDs(models.IDList(shots[j].AssetIDsJSON)); changed {
+					shots[j].AssetIDsJSON, _ = json.Marshal(nextShotAssets)
+					_ = s.database.UpdateShot(&shots[j])
+				}
+			}
+		}
+	}
 }
 
 // checkClips is Full auto's clip check once the videos are made: every clip the
@@ -438,9 +555,15 @@ func (a *autopilotRunner) checkClips(ctx context.Context) []selfCheckFlag {
 	current := currentSceneClipJobs(jobs)
 	flagged := []selfCheckFlag{}
 	for _, scene := range a.scenes {
+		if ctx.Err() != nil {
+			return flagged
+		}
 		for _, job := range current[scene.ID] {
 			outs, _ := a.s.database.ListOutputsForJob(job.ID) // an unreadable clip is not checked
 			for _, out := range outs {
+				if ctx.Err() != nil {
+					return flagged
+				}
 				t, err := a.s.clipTarget(a.project, out.ID)
 				if err != nil {
 					continue
@@ -524,6 +647,8 @@ func (s *Server) flaggedPictures(projectID string, chars []models.Character, sce
 		kind := selfCheckScenePicture
 		if a.Type == "character_reference" {
 			kind = selfCheckCharacterSheet
+		} else if a.Type == "prop" || isLocationType(a.Type) {
+			kind = selfCheckReferenceAsset
 		}
 		out = append(out, selfCheckFlag{Kind: kind, ID: a.ID, Label: label, SceneID: sceneOf[a.ID], Verdict: record.Result.Verdict, Score: record.Result.Score, Issues: record.Result.Issues, Change: record.Result.Retry.Change, Suggestion: record.Result.Suggestion, Attempt: record.Attempt})
 		if len(out) == 8 {

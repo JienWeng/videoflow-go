@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -113,11 +114,13 @@ func (s *Server) handleGenerateVideo(w http.ResponseWriter, r *http.Request) {
 		characterReferences: []string{}, storyAssets: []string{}, assetDecisions: []plannedAsset{},
 	}
 	binding := r.Context().Value(directorBindingKey{})
+	ctx, cancel := context.WithTimeout(s.ctx, 45*time.Minute)
+	unregister := s.registerOpCancel(op.ID, cancel)
 	s.tasks.Add(1)
 	go func() {
 		defer s.tasks.Done()
 		defer func() { <-s.operationSlots }()
-		ctx, cancel := context.WithTimeout(s.ctx, 45*time.Minute)
+		defer unregister()
 		defer cancel()
 		if binding != nil {
 			ctx = context.WithValue(ctx, directorBindingKey{}, binding)
@@ -125,6 +128,10 @@ func (s *Server) handleGenerateVideo(w http.ResponseWriter, r *http.Request) {
 		ctx = guidedStoryContext(ctx, project, brief.CharacterIDs)
 		ctx = context.WithValue(brief.context(ctx), mediaRoutesKey{}, routes)
 		if err := run.run(ctx); err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+				run.cancel()
+				return
+			}
 			run.fail(err)
 		}
 	}()
@@ -152,20 +159,32 @@ type videoGeneration struct {
 }
 
 func (g *videoGeneration) run(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	script, scenes, err := g.writeStory(ctx)
 	if err != nil {
 		return err
 	}
 	g.record("story")
 	g.record("scenes")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err = g.writeShots(ctx, scenes); err != nil {
 		return err
 	}
 	g.record("shots")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err = g.makeStoryAssets(ctx, scenes); err != nil {
 		return err
 	}
 	g.record("assets")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var approved bool
 	g.characterReferences, approved, err = g.s.storyCharacterReferences(ctx, g.project, g.cast, g.brief.Style)
 	if err != nil {
@@ -174,6 +193,9 @@ func (g *videoGeneration) run(ctx context.Context) error {
 	g.record("characters")
 	if !approved {
 		return fmt.Errorf("story references are unavailable or excluded")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	storyboardsMade, err := g.s.storyboardStory(ctx, scenes, g.brief.FirstImageOnly)
 	if err != nil {
@@ -186,7 +208,15 @@ func (g *videoGeneration) run(ctx context.Context) error {
 func (g *videoGeneration) fail(err error) {
 	message := err.Error()
 	raw, _ := json.Marshal(map[string]any{"stages": g.stages, "brief": g.brief, "created_character_ids": g.createdCharacters, "script_id": g.savedScriptID, "scene_ids": g.savedSceneIDs, "project_id": g.project, "cast_character_ids": g.cast, "character_reference_ids": g.characterReferences, "story_asset_ids": g.storyAssets, "story_assets": g.assetDecisions, "automatic_assets": true, "character_references": true, "media_routes": g.routes})
-	g.s.database.UpdateOp(g.op.ID, models.StatusFailed, raw, &message)
+	_ = g.s.database.UpdateOp(g.op.ID, models.StatusFailed, raw, &message)
+	g.s.broker.Publish(map[string]any{"type": "op_done", "op_id": g.op.ID, "kind": g.op.Kind, "status": models.StatusFailed, "error": &message})
+}
+
+func (g *videoGeneration) cancel() {
+	message := "Stopped by user. Everything created so far was saved."
+	raw, _ := json.Marshal(map[string]any{"stage": "Stopped by user", "interrupted": true, "stages": g.stages, "brief": g.brief, "created_character_ids": g.createdCharacters, "script_id": g.savedScriptID, "scene_ids": g.savedSceneIDs, "project_id": g.project, "cast_character_ids": g.cast, "character_reference_ids": g.characterReferences, "story_asset_ids": g.storyAssets, "story_assets": g.assetDecisions, "automatic_assets": true, "character_references": true, "media_routes": g.routes})
+	_ = g.s.database.UpdateOp(g.op.ID, models.StatusCanceled, raw, &message)
+	g.s.broker.Publish(map[string]any{"type": "op_done", "op_id": g.op.ID, "kind": g.op.Kind, "status": models.StatusCanceled, "error": &message})
 }
 
 func (g *videoGeneration) record(stage string) {
@@ -241,6 +271,9 @@ func (g *videoGeneration) writeShots(ctx context.Context, scenes []models.Scene)
 
 func (s *Server) generateShotsForScenes(ctx context.Context, project string, scenes []models.Scene) error {
 	for i := range scenes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		scene := &scenes[i]
 		localBrief := sceneBrief(scene)
 		sceneCtx := localBrief.context(guidedStoryContext(ctx, project, localBrief.CharacterIDs))
@@ -276,6 +309,9 @@ func (g *videoGeneration) makeStoryAssets(ctx context.Context, scenes []models.S
 		pinnedLocations[id] = true
 	}
 	for i := range scenes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		scene := &scenes[i]
 		plan, planErr := g.s.planAssets(ctx, scene, g.brief.Style, 3)
 		if planErr != nil {

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"mime"
@@ -21,6 +22,15 @@ import (
 	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
 )
+
+// registerOpCancel tracks a background operation's CancelFunc so POST /ops/{id}/cancel can interrupt it.
+func (s *Server) registerOpCancel(opID string, cancel context.CancelFunc) func() {
+	if opID == "" || cancel == nil {
+		return func() {}
+	}
+	s.opCancels.Store(opID, cancel)
+	return func() { s.opCancels.Delete(opID) }
+}
 
 // operation preserves the existing synchronous/background API contract and records failures.
 func (s *Server) operation(w http.ResponseWriter, r *http.Request, op *models.Op, work func(context.Context) (any, error)) {
@@ -45,22 +55,36 @@ func (s *Server) operation(w http.ResponseWriter, r *http.Request, op *models.Op
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	ctx, cancel := context.WithTimeout(s.ctx, 45*time.Minute)
+	if binding := r.Context().Value(directorBindingKey{}); binding != nil {
+		ctx = context.WithValue(ctx, directorBindingKey{}, binding)
+	}
+	unregister := s.registerOpCancel(op.ID, cancel)
 	s.tasks.Add(1)
 	go func() {
 		defer s.tasks.Done()
 		defer func() { <-s.operationSlots }()
-		ctx, cancel := context.WithTimeout(s.ctx, 45*time.Minute)
-		if binding := r.Context().Value(directorBindingKey{}); binding != nil {
-			ctx = context.WithValue(ctx, directorBindingKey{}, binding)
-		}
+		defer unregister()
 		defer cancel()
 		result, err := work(ctx)
 		status := models.StatusSucceeded
 		var errorText *string
 		if err != nil {
-			status = models.StatusFailed
-			message := err.Error()
-			errorText = &message
+			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+				status = models.StatusCanceled
+				if result == nil {
+					result = map[string]any{"stage": "Stopped by user", "interrupted": true}
+				}
+				message := strings.TrimSpace(err.Error())
+				if message == "" || message == context.Canceled.Error() {
+					message = "Stopped by user. Everything completed so far was saved."
+				}
+				errorText = &message
+			} else {
+				status = models.StatusFailed
+				message := err.Error()
+				errorText = &message
+			}
 		}
 		raw, _ := json.Marshal(result)
 		if err := s.database.UpdateOp(op.ID, status, raw, errorText); err != nil {
@@ -338,6 +362,52 @@ func (s *Server) handleGetOp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, op)
+}
+
+// handleCancelOp interrupts a running background operation cleanly so the user can pause,
+// edit, or abort between orchestration stages while keeping completed work.
+func (s *Server) handleCancelOp(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	op, err := s.database.GetOp(id)
+	if err != nil {
+		http.Error(w, "op not found", http.StatusNotFound)
+		return
+	}
+	if op.Status != models.StatusRunning {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"op_id":            op.ID,
+			"status":           op.Status,
+			"canceled":         op.Status == models.StatusCanceled,
+			"already_finished": true,
+		})
+		return
+	}
+	if fn, ok := s.opCancels.Load(op.ID); ok {
+		s.broker.Publish(map[string]any{
+			"type":   "op_progress",
+			"op_id":  op.ID,
+			"kind":   op.Kind,
+			"status": models.StatusRunning,
+			"stage":  "Stopping…",
+			"phase":  "stopping",
+		})
+		fn.(context.CancelFunc)()
+		writeJSON(w, http.StatusOK, map[string]any{"op_id": op.ID, "status": "canceling", "canceled": true})
+		return
+	}
+	// Orphaned running row (for instance after a server restart): mark canceled cleanly.
+	s.autopilotMu.Lock()
+	for runKey, runOpID := range s.autopilotOps {
+		if runOpID == op.ID {
+			delete(s.autopilotOps, runKey)
+		}
+	}
+	s.autopilotMu.Unlock()
+	msg := "Stopped by user."
+	raw, _ := json.Marshal(map[string]any{"stage": "Stopped by user", "interrupted": true})
+	_ = s.database.UpdateOp(op.ID, models.StatusCanceled, raw, &msg)
+	s.broker.Publish(map[string]any{"type": "op_done", "op_id": op.ID, "kind": op.Kind, "status": models.StatusCanceled, "scene_id": op.SceneID, "output_id": op.OutputID, "error": &msg})
+	writeJSON(w, http.StatusOK, map[string]any{"op_id": op.ID, "status": models.StatusCanceled, "canceled": true})
 }
 
 func (s *Server) handleListOps(w http.ResponseWriter, r *http.Request) {

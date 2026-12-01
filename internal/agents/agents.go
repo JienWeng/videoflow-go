@@ -157,6 +157,21 @@ Create character profiles only for additional actors the story actually needs. R
 	return "\nDo not create character profiles: characters must be empty. Scene character_ids and spoken_lines.character_id may use only the selected cast's exact IDs, or an empty narrator ID."
 }
 
+func scriptVisualLanguageRule(language string) string {
+	if speech.Code(language) != "zh" {
+		return ""
+	}
+	return `
+Visual language: Because the story language is Chinese, write the episode title, episode summary, each scene's title and summary, and any newly created character's description, appearance, and personality in vivid, cinematic Simplified Chinese (简体中文) with concrete costumes, props, lighting, and atmosphere. Keep JSON keys in English, keep new character keys short ASCII, and keep any existing saved character names verbatim.`
+}
+
+func shotVisualLanguageRule(language string) string {
+	if speech.Code(language) != "zh" {
+		return ""
+	}
+	return "\n- Visual language: Write each shot's prompt in vivid, cinematic Simplified Chinese (简体中文) (keeping every cast member's exact saved Name verbatim so visual reference matching works cleanly). Keep camera and movement in clean standard terms."
+}
+
 func (a *AgentEngine) GenerateScript(ctx context.Context, idea string, sceneCount int, targetDuration int, aspectRatio string) (*ScriptDraft, error) {
 	if sceneCount <= 0 {
 		sceneCount = 3
@@ -168,10 +183,11 @@ func (a *AgentEngine) GenerateScript(ctx context.Context, idea string, sceneCoun
 		aspectRatio = "9:16"
 	}
 
+	lang := a.dialogueLanguage(ctx)
 	system := fmt.Sprintf(`You are a scriptwriter. Break down the story idea into exactly %d structured scenes.
 Total target duration is %d seconds. Aspect ratio is %s.
 Return a title, overall summary, and the list of scenes. For spoken dialogue/narration include spoken_lines with stable unique utterance id, character_id from the selected cast (empty for narrator), language, exact text, and visible indicating on-screen dialogue. Silent scenes have no spoken lines. Never use visual descriptions as spoken text.
-%s%s`, sceneCount, targetDuration, aspectRatio, ScriptSpeechRules(a.dialogueLanguage(ctx)), characterRulesPrompt(ctx))
+%s%s%s`, sceneCount, targetDuration, aspectRatio, ScriptSpeechRules(lang), characterRulesPrompt(ctx), scriptVisualLanguageRule(lang))
 
 	prompt := fmt.Sprintf("Idea: %s", idea)
 
@@ -243,13 +259,14 @@ func (a *AgentEngine) InsertScenes(ctx context.Context, req InsertScenesRequest)
 		aspectRatio = "16:9"
 	}
 
+	lang := a.dialogueLanguage(ctx)
 	system := fmt.Sprintf(`You are a scriptwriter inserting %d new scene(s) into an existing episode at: %s.
 Return ONLY the %d newly inserted scene(s) in "scenes" in playback order — NEVER repeat, rewrite, or include the existing scenes.
 Set title to the episode title and summary to the updated arc summary.
 Total duration across the new scene(s) should be around %d seconds (each scene between 4 and 12 seconds), with aspect_ratio %s.
 Keep full continuity (characters, POV, props, tone, language, and narrative bridge) with the scenes immediately before and after the insertion point.
 For spoken dialogue/narration include spoken_lines with stable unique utterance id, character_id from the selected cast (empty for narrator), language, exact text, and visible indicating on-screen dialogue. Silent scenes have no spoken lines. Never use visual descriptions as spoken text.
-%s%s`, count, req.InsertAfterLabel, count, targetDuration, aspectRatio, ScriptSpeechRules(a.dialogueLanguage(ctx)), characterRulesPrompt(ctx))
+%s%s%s`, count, req.InsertAfterLabel, count, targetDuration, aspectRatio, ScriptSpeechRules(lang), characterRulesPrompt(ctx), scriptVisualLanguageRule(lang))
 
 	existingJSON, _ := json.Marshal(req.ExistingScenes)
 	castJSON, _ := json.Marshal(req.ExistingCast)
@@ -422,7 +439,7 @@ func (a *AgentEngine) GenerateShots(ctx context.Context, title, summary string, 
 	if duration <= 0 {
 		return nil, fmt.Errorf("scene duration must be positive")
 	}
-	system := fmt.Sprintf("You are a cinematographer. Break down the scene into %d to %d detailed camera shots (angles, movements, and visual prompts for video generation AI). Return shots in playback order with shot_order numbered from 1. Each shot must include a nonempty visual prompt. Use positive whole-second shot durations totaling exactly %d seconds.\n- For scenes of 4 seconds or longer, keep each shot at least 2 seconds whenever possible so movement and camera moves flow smoothly with natural follow-through instead of jarring 1-second micro-cuts.\n%s", min(2, duration), min(4, duration), duration, seedance.ShotRules)
+	system := fmt.Sprintf("You are a cinematographer. Break down the scene into %d to %d detailed camera shots (angles, movements, and visual prompts for video generation AI). Return shots in playback order with shot_order numbered from 1. Each shot must include a nonempty visual prompt. Use positive whole-second shot durations totaling exactly %d seconds.\n- For scenes of 4 seconds or longer, keep each shot at least 2 seconds whenever possible so movement and camera moves flow smoothly with natural follow-through instead of jarring 1-second micro-cuts.\n%s%s", min(2, duration), min(4, duration), duration, seedance.ShotRules, shotVisualLanguageRule(a.dialogueLanguage(ctx)))
 	prompt := fmt.Sprintf("Scene Title: %s\nSummary: %s\nTotal Duration: %d seconds", title, summary, duration)
 	if len(lines) > 0 {
 		system += "\n- Spoken lines: the scene's lines are given with how many seconds each takes to say. Put each line in exactly one shot, in the given order, by listing its id in that shot's spoken_line_ids. Show the speaker of a character's line on screen in that shot. Give a shot with lines at least the seconds its lines take plus a breath (about 0.4 s between lines); never put more speech in a shot than its seconds hold. Never place a spoken line in a 1-second final shot, and ensure the final shot reserves at least 1.0-1.5 seconds of non-speaking visual follow-through and settle after the last spoken line ends (or end with a 1-2 second silent settle shot)."

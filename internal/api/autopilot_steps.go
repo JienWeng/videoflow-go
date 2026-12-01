@@ -173,7 +173,7 @@ func (s *Server) lastClipFrame(ctx context.Context, videoPath string) string {
 
 // makeKeyframes is Full auto's or keyframes-only's scene photo step, before the picture check and any clip.
 func (a *autopilotRunner) makeKeyframes(ctx context.Context, adopted map[string][]string) error {
-	if (!a.body.FullAuto && !a.body.KeyframesOnly) || a.body.JoinOnly {
+	if (!a.body.FullAuto && !a.body.KeyframesOnly && !a.body.ConfirmVisuals) || a.body.JoinOnly {
 		return nil
 	}
 	inRun := map[string]bool{}
@@ -211,6 +211,9 @@ func (a *autopilotRunner) makeKeyframes(ctx context.Context, adopted map[string]
 		return nil
 	}
 	for n, i := range needs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := a.sameProject(); err != nil {
 			return err
 		}
@@ -231,8 +234,11 @@ func (a *autopilotRunner) makeKeyframes(ctx context.Context, adopted map[string]
 		if previous != "" {
 			text += fmt.Sprintf(", continuing from “%s”", previous)
 		}
-		a.stage(text)
+		a.setPhase("keyframes", 3, text)
 		if _, err := autopilotKeyframeMaker(a.s, ctx, scene, frame, note); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return fmt.Errorf("couldn't make the keyframe for “%s”: %w. The keyframes already made are kept; ask me again to carry on, and no video was paid for", scene.Title, err)
 		}
 		a.notes.keyframesMade++
@@ -261,9 +267,9 @@ func pluralS(n int) string {
 
 // autopilotNotes collect what the run did, for its closing summary.
 type autopilotNotes struct {
-	keyframesMade, keyframesReused, referenceScenes int
-	approval                                        *clipApprovalReport
-	voiceWarning                                    string
+	keyframesMade, keyframesReused, referenceScenes, referenceAssetsMade int
+	approval                                                             *clipApprovalReport
+	voiceWarning                                                         string
 }
 
 // approveRunClips approves every clip of the run's scenes that passed its checks.

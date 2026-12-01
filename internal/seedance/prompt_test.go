@@ -418,3 +418,121 @@ func TestTailBufferFlowsIntoPromptsWithinBudgets(t *testing.T) {
 		t.Fatalf("Omni brief missing end buffer guidance: sys=%s facts=%s", sysOmni, factsOmni)
 	}
 }
+
+func TestOmniReferencePicturesUseNaturalBindings(t *testing.T) {
+	c := Clip{
+		Family:     "gemini-omni-1.2-flash",
+		Style:      "Dark mythological live-action fantasy",
+		Summary:    "Sun Wukong clashes with Erlang Shen above the heavenly clouds",
+		Language:   "Mandarin",
+		Audio:      Native,
+		TailBuffer: 1.0,
+		References: []Reference{
+			{Kind: "character", Name: "Sun Wukong", Sheet: true},
+			{Kind: "character", Name: "Erlang Shen", Sheet: true},
+			{Kind: "place", Name: "Southern Heaven Gate"},
+		},
+		Cast: []Character{
+			{Name: "Sun Wukong", Look: "Golden armor and red cape"},
+			{Name: "Erlang Shen", Look: "Silver armor with third eye"},
+		},
+		Shots: []Shot{
+			{Seconds: 4, Framing: "low angle", Move: "aerial tracking", Action: "Sun Wukong charges at Erlang Shen at the Southern Heaven Gate"},
+			{Seconds: 4, Framing: "medium shot", Move: "slow push-in", Action: "Sun Wukong steadies his golden staff"},
+		},
+		Lines: []Line{
+			{Speaker: "Sun Wukong", Text: "看招！", Language: "Mandarin", Shot: 1, At: 0.4, Until: 1.5},
+		},
+	}
+
+	composed := Compose(c)
+	for _, want := range []string{
+		"The first reference image is a character reference sheet showing the single character Sun Wukong",
+		"The second reference image is a character reference sheet showing the single character Erlang Shen",
+		"The third reference image shows the location Southern Heaven Gate",
+	} {
+		if !strings.Contains(composed, want) {
+			t.Fatalf("Omni Compose missing %q:\n%s", want, composed)
+		}
+	}
+	if strings.Contains(composed, "@Image") {
+		t.Fatalf("Omni Compose must not contain @Image tags:\n%s", composed)
+	}
+	if err := Check(c, composed); err != nil {
+		t.Fatalf("Check rejected Omni reference Compose: %v\n%s", err, composed)
+	}
+
+	if err := Check(c, composed+" @Image 1"); err == nil {
+		t.Fatal("Check accepted @Image tag in Omni prompt")
+	}
+	if err := Check(c, strings.ReplaceAll(composed, "Erlang Shen", "Warrior")); err == nil {
+		t.Fatal("Check accepted Omni prompt missing second character name")
+	}
+
+	sys, facts := Brief(c)
+	if len(sys) > 12000 {
+		t.Fatalf("Omni reference system prompt too long: %d", len(sys))
+	}
+	if strings.Contains(sys, "## Reference pictures") || strings.Contains(facts, `"@Image 1"`) {
+		t.Fatalf("Omni Brief leaked Seedance @Image instructions:\nsys=%s\nfacts=%s", sys, facts)
+	}
+	if !strings.Contains(sys, "first reference image") || !strings.Contains(facts, `"order": "first"`) {
+		t.Fatalf("Omni Brief missing natural reference ordering guidance:\nsys=%s\nfacts=%s", sys, facts)
+	}
+}
+
+func TestChineseComposeFallbackForChineseSeedanceClips(t *testing.T) {
+	c2 := Clip{
+		Family:     "seedance-2.0",
+		Style:      "暗黑东方神话电影级质感",
+		Summary:    "孙悟空与二郎神在南天门云海激战",
+		Tone:       "悲壮凌厉",
+		Language:   "Mandarin",
+		Audio:      Native,
+		TailBuffer: 1.0,
+		References: []Reference{
+			{Kind: "character", Name: "孙悟空", Sheet: true},
+			{Kind: "place", Name: "南天门"},
+		},
+		Voices: []string{"孙悟空"},
+		Cast: []Character{
+			{Name: "孙悟空", Look: "披金甲赤焰披风的齐天大圣", Voice: "清亮桀骜"},
+		},
+		Shots: []Shot{
+			{Seconds: 4, Framing: "低机位仰拍", Move: "凌空高速跟拍", Action: "孙悟空手持金箍棒踏云冲锋"},
+			{Seconds: 4, Framing: "中景", Move: "推进", Action: "孙悟空收势立于云海"},
+		},
+		Lines: []Line{
+			{Speaker: "孙悟空", Text: "看俺老孙这一棒！", Shot: 1},
+		},
+	}
+
+	prompt2 := Compose(c2)
+	for _, want := range []string{"将 @Image 1 中的人物定义为孙悟空", "@Image 2 为场景南天门参考图", "@Audio 1", "镜头1：", "镜头2：", "孙悟空说：{看俺老孙这一棒！}", "无背景音乐", "无字幕"} {
+		if !strings.Contains(prompt2, want) {
+			t.Fatalf("Seedance 2.0 Chinese Compose missing %q:\n%s", want, prompt2)
+		}
+	}
+	if err := Check(c2, prompt2); err != nil {
+		t.Fatalf("Check rejected Chinese Seedance 2.0 Compose: %v\n%s", err, prompt2)
+	}
+
+	c25 := c2
+	c25.Family = "seedance-2.5"
+	prompt25 := Compose(c25)
+	for _, want := range []string{"镜头1 (0-4s)：", "镜头2 (4-8s)：", `孙悟空台词（清亮桀骜，悲壮凌厉）："看俺老孙这一棒！"`} {
+		if !strings.Contains(prompt25, want) {
+			t.Fatalf("Seedance 2.5 Chinese Compose missing %q:\n%s", want, prompt25)
+		}
+	}
+	if err := Check(c25, prompt25); err != nil {
+		t.Fatalf("Check rejected Chinese Seedance 2.5 Compose: %v\n%s", err, prompt25)
+	}
+
+	cSilent := c2
+	cSilent.Audio = Silent
+	promptSilent := Compose(cSilent)
+	if !strings.Contains(promptSilent, "无音频，纯画面。") || Check(cSilent, promptSilent) != nil {
+		t.Fatalf("Chinese silent Compose invalid:\n%s", promptSilent)
+	}
+}

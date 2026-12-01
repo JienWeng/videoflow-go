@@ -14,7 +14,8 @@
     Captions,
     Palette,
     Film,
-    RefreshCw
+    RefreshCw,
+    Square
   } from '@lucide/svelte';
   import { Badge } from '$lib/components/ui/badge';
   import { activity, type ActivityItem } from '$lib/activity.svelte';
@@ -60,6 +61,21 @@
   let open = $state(false);
   let root: HTMLDivElement | undefined = $state();
   let pendingRequests = $state<PendingGenerationRequest[]>([]);
+  let stoppingIds = $state<Record<string, boolean>>({});
+
+  async function stopItem(id: string) {
+    if (stoppingIds[id]) return;
+    stoppingIds = { ...stoppingIds, [id]: true };
+    try {
+      await activity.cancel(id);
+    } catch {
+      /* refresh shows updated state */
+    } finally {
+      const next = { ...stoppingIds };
+      delete next[id];
+      stoppingIds = next;
+    }
+  }
 
   async function refreshPending() {
     try {
@@ -75,6 +91,12 @@
   });
 
   const LABELS: Record<string, string> = {
+    autopilot: 'Autopilot',
+    video_generation: 'Story pipeline',
+    character_references: 'Cast sheets',
+    character_reference: 'Cast sheet',
+    image_generation: 'Image',
+    self_check: 'Quality check',
     storyboard: 'Storyboard',
     assets: 'Assets',
     asset_tweak: 'Tweak image',
@@ -87,6 +109,12 @@
 
   // Map kinds to lucide icon components
   const KIND_ICONS: Record<string, typeof History> = {
+    autopilot: Film,
+    video_generation: Film,
+    character_references: Images,
+    character_reference: Images,
+    image_generation: ImagePlus,
+    self_check: RefreshCw,
     storyboard: Images,
     assets: ImagePlus,
     asset_tweak: Images,
@@ -221,7 +249,25 @@
                     <Badge class="text-[10px] px-1.5 py-0">done</Badge>
                   {/if}
                 </span>
+                {#if isRunning(item) && item.kind !== 'render'}
+                  <button
+                    type="button"
+                    disabled={!!stoppingIds[item.id]}
+                    onclick={() => void stopItem(item.id)}
+                    aria-label="Stop {label(item)}"
+                    title="Stop operation"
+                    class="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent disabled:opacity-50"
+                  >
+                    <Square class="size-2.5 fill-current" />
+                    {stoppingIds[item.id] ? 'Stopping' : 'Stop'}
+                  </button>
+                {/if}
               </div>
+              {#if isRunning(item) && item.stage}
+                <div class="mt-0.5 pl-5 text-[11px] text-muted-foreground truncate" title={item.stage}>
+                  {item.stage}
+                </div>
+              {/if}
               {#if item.scene_id || item.output_id}
                 <div class="mt-0.5 pl-5 text-[10px] text-muted-foreground font-mono truncate">
                   {item.scene_id ?? item.output_id}

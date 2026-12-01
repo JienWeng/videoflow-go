@@ -427,12 +427,15 @@ func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (
 					madeFromRefs = madeFromRefs || strings.HasPrefix(key, refID+":")
 				}
 			}
-			// Photo-first default saves video cost and lets users inspect scene photos first.
-			// Use reference mode only when requested, in voice_first mode, or when keeping
-			// existing completed reference-mode renders.
+			// Photo-first default saves video cost on single-character scenes, while
+			// unchained multi-character scenes automatically prefer references mode so
+			// the video model sees every character sheet explicitly. Explicit overrides,
+			// voice_first, and existing completed renders are always preserved.
+			multiCharAuto := p.Settings.VideoInput == "" && !madeFromFrames && s.autoPreferReferences(scene, pictures)
 			useRefs := p.Settings.VideoInput == inputReferences ||
 				(p.Settings.VideoInput == "" && p.SoundMode == soundVoiceFirst) ||
-				(p.Settings.VideoInput == "" && madeFromRefs && !madeFromFrames)
+				(p.Settings.VideoInput == "" && madeFromRefs && !madeFromFrames) ||
+				multiCharAuto
 			if useRefs {
 				p.VideoInput, p.Pictures, p.ID = inputReferences, pictures, refID
 			}
