@@ -1281,7 +1281,8 @@ func (a *autopilotRunner) aiEditOnce(ctx context.Context, revision string) (stri
 		return revision, map[string]any{"status": "skipped", "reason": err.Error()}
 	}
 	a.stage("The AI editor is improving the look and sound")
-	result, err := a.s.runAIEdit(ctx, a.project, a.body.ScriptID, "", aiEditRequest{Revision: revision, AutoAccept: true})
+	steerNote := strings.TrimSpace(a.currentSteer().Note)
+	result, err := a.s.runAIEdit(ctx, a.project, a.body.ScriptID, "", aiEditRequest{Revision: revision, AutoAccept: true, Instruction: steerNote})
 	note := map[string]any{"status": result.Status, "base_revision": revision, "summary": result.Summary, "reasons": result.Reasons}
 	if result.Diff != nil {
 		note["changes"] = result.Diff.Lines

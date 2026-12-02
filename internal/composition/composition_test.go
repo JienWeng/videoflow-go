@@ -94,7 +94,7 @@ func TestRoundedClipLengthStillSaves(t *testing.T) {
 	}
 }
 func TestRejectsTraversalAndUnsupportedSpeed(t *testing.T) {
-	m := Manifest{Version: 1, Width: 640, Height: 360, FPS: 24, Duration: 2, Clips: []Clip{{ID: "x", AssetID: "a", Duration: 2, Speed: 2}}}
+	m := Manifest{Version: 1, Width: 640, Height: 360, FPS: 24, Duration: 2, Clips: []Clip{{ID: "x", AssetID: "a", Duration: 2, Speed: 3}}}
 	if _, err := Save(t.TempDir(), "../escape", m, nil); err == nil {
 		t.Fatal("traversal accepted")
 	}
@@ -195,9 +195,54 @@ func TestClipEndingAMillisecondPastTheLengthSavesButFarPastIsExplained(t *testin
 		t.Fatalf("a clip far past the end should be refused with a clear reason, got %v", err)
 	}
 	speed := near
-	speed.Audio = []Clip{{ID: "v", AssetID: "asset-1", Duration: 2, OriginalDuration: 2, Speed: 2}}
-	if _, err = Save(root, "project", speed, sources); err == nil || !strings.Contains(err.Error(), "only normal speed") {
-		t.Fatalf("a speed other than 1 should say so, got %v", err)
+	speed.Audio = []Clip{{ID: "v", AssetID: "asset-1", Duration: 2, OriginalDuration: 6, Speed: 2.5}}
+	if _, err = Save(root, "project", speed, sources); err == nil || !strings.Contains(err.Error(), "must be between 0.5 and 2.0") {
+		t.Fatalf("an out-of-range speed should say so, got %v", err)
+	}
+}
+
+func TestSpeedPlaybackRateTransitionsAndLegacyHashInvariance(t *testing.T) {
+	root := t.TempDir()
+	clipPath := filepath.Join(root, "clip.mp4")
+	os.WriteFile(clipPath, []byte("mp4bytes"), 0600)
+	sources := map[string]string{"a1": clipPath}
+
+	legacy := Manifest{
+		Version:  1,
+		Width:    720,
+		Height:   1280,
+		FPS:      24,
+		Duration: 4,
+		Clips:    []Clip{{ID: "c1", AssetID: "a1", Start: 0, Duration: 4, OriginalDuration: 4, Speed: 1}},
+	}
+	rev1, err := Save(root, "legacy", legacy, sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyHTML := Document(Manifest{Version: 1, Width: 720, Height: 1280, FPS: 24, Duration: 4, Clips: []Clip{{ID: "c1", Path: "assets/test.mp4", Duration: 4, Speed: 1}}})
+	if strings.Contains(legacyHTML, "data-playback-rate") || strings.Contains(legacyHTML, "vf-crossfade") || strings.Contains(legacyHTML, "vf-fade-black") {
+		t.Fatalf("legacy Document should emit no playback rate or transition styles: %s", legacyHTML)
+	}
+	if rev2, err := Save(root, "legacy", legacy, sources); err != nil || rev1 != rev2 {
+		t.Fatalf("legacy revision hash changed: %s vs %s (%v)", rev1, rev2, err)
+	}
+
+	styled := Manifest{
+		Version:  1,
+		Width:    720,
+		Height:   1280,
+		FPS:      24,
+		Duration: 2,
+		Clips:    []Clip{{ID: "c1", AssetID: "a1", Start: 0, Duration: 2, OriginalDuration: 4, Speed: 1.5, Transition: "crossfade", TransitionDuration: 0.4}},
+	}
+	revStyled, err := Save(root, "styled", styled, sources)
+	if err != nil {
+		t.Fatalf("styled Save failed: %v", err)
+	}
+	loaded, _ := Load(root, "styled", revStyled)
+	html := Document(loaded)
+	if !strings.Contains(html, `data-playback-rate="1.5"`) || !strings.Contains(html, `vf-crossfade`) {
+		t.Fatalf("expected playback rate and crossfade CSS in Document HTML: %s", html)
 	}
 }
 
