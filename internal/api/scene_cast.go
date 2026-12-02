@@ -39,7 +39,21 @@ func (s *Server) setSceneCast(scene *models.Scene, ids []string) error {
 	if len(ids) == 0 {
 		scene.CharacterIDsJSON = json.RawMessage(`[]`)
 	}
-	scene.AssetIDsJSON = json.RawMessage(`[]`)
+	preserved := []string{}
+	for _, assetID := range models.IDList(scene.AssetIDsJSON) {
+		a, err := s.database.GetAsset(assetID)
+		if err != nil || a.ProjectID == nil || *a.ProjectID != *scene.ProjectID {
+			continue
+		}
+		if a.Type == "storyboard" {
+			continue
+		}
+		preserved = append(preserved, a.ID)
+	}
+	scene.AssetIDsJSON, _ = json.Marshal(preserved)
+	if len(preserved) == 0 {
+		scene.AssetIDsJSON = json.RawMessage(`[]`)
+	}
 	return nil
 }
 func (s *Server) changeSceneCast(sceneID, characterID string, add bool) (*models.Scene, error) {

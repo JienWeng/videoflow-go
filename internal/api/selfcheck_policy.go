@@ -223,6 +223,105 @@ func currentSceneClipJobs(jobs []models.RenderJob) map[string][]models.RenderJob
 	return out
 }
 
+func preferredOutput(outs []models.RenderOutput) *models.RenderOutput {
+	for i := range outs {
+		if outs[i].Selected {
+			return &outs[i]
+		}
+	}
+	if len(outs) > 0 {
+		return &outs[0]
+	}
+	return nil
+}
+
+// selectedSceneClipJobs returns each scene's chosen render jobs, honoring any take
+// marked selected via POST /outputs/{id}/select before falling back to newest complete plan.
+func (s *Server) selectedSceneClipJobs(jobs []models.RenderJob) map[string][]models.RenderJob {
+	jobIDs := make([]string, 0, len(jobs))
+	for _, j := range jobs {
+		if _, _, _, ok := scenePlanUnit(j); ok {
+			jobIDs = append(jobIDs, j.ID)
+		}
+	}
+	byJob, _ := s.database.ListOutputsByJobIDs(jobIDs)
+	hasSelected := func(jobID string) bool {
+		for _, o := range byJob[jobID] {
+			if o.Selected {
+				return true
+			}
+		}
+		return false
+	}
+	type group struct {
+		scene  string
+		count  int
+		units  map[int]models.RenderJob
+		single bool
+	}
+	groups := map[string]*group{}
+	for _, job := range jobs {
+		plan, unit, single, ok := scenePlanUnit(job)
+		if !ok {
+			continue
+		}
+		if single {
+			groups["job:"+job.ID] = &group{scene: *job.SceneID, count: 1, units: map[int]models.RenderJob{0: job}, single: true}
+			continue
+		}
+		key := *job.SceneID + ":" + plan
+		g := groups[key]
+		if g == nil {
+			g = &group{scene: *job.SceneID, count: unit.Count, units: map[int]models.RenderJob{}}
+			groups[key] = g
+		}
+		if g.count == unit.Count {
+			old, ok := g.units[unit.Index]
+			if !ok || (hasSelected(job.ID) && !hasSelected(old.ID)) || (hasSelected(job.ID) == hasSelected(old.ID) && job.UpdatedAt.After(old.UpdatedAt)) {
+				g.units[unit.Index] = job
+			}
+		}
+	}
+	newest := map[string]*group{}
+	groupHasSelected := func(g *group) bool {
+		for _, j := range g.units {
+			if hasSelected(j.ID) {
+				return true
+			}
+		}
+		return false
+	}
+	newestAt := func(g *group) (latest models.RenderJob) {
+		for _, j := range g.units {
+			if j.UpdatedAt.After(latest.UpdatedAt) {
+				latest = j
+			}
+		}
+		return latest
+	}
+	for _, g := range groups {
+		if len(g.units) != g.count {
+			continue
+		}
+		best := newest[g.scene]
+		if best == nil {
+			newest[g.scene] = g
+			continue
+		}
+		gSel, bSel := groupHasSelected(g), groupHasSelected(best)
+		if (gSel && !bSel) || (gSel == bSel && newestAt(g).UpdatedAt.After(newestAt(best).UpdatedAt)) {
+			newest[g.scene] = g
+		}
+	}
+	out := map[string][]models.RenderJob{}
+	for scene, g := range newest {
+		for i := 0; i < g.count; i++ {
+			out[scene] = append(out[scene], g.units[i])
+		}
+	}
+	return out
+}
+
 // stageClip is one clip the project currently uses, with its last checks.
 type stageClip struct {
 	SceneID, SceneTitle, OutputID string
@@ -233,14 +332,14 @@ type stageClip struct {
 	Kept, AudioKept bool
 }
 
-// stageClips lists the clips of each scene's newest finished video, in scene order.
+// stageClips lists the clips of each scene's active video, in scene order.
 func (s *Server) stageClips(scenes []stageScene, jobs []models.RenderJob, decisions []db.ProjectDecision) []stageClip {
-	current := currentSceneClipJobs(jobs)
+	current := s.selectedSceneClipJobs(jobs)
 	clips := []stageClip{}
 	for _, sc := range scenes {
 		for _, job := range current[sc.ID] {
 			outs, _ := s.database.ListOutputsForJob(job.ID) // an unreadable clip has no check to show
-			for _, out := range outs {
+			if out := preferredOutput(outs); out != nil {
 				c := stageClip{SceneID: sc.ID, SceneTitle: sc.Title, OutputID: out.ID, Check: storedSelfCheck(out.QAJSON), Audio: storedAudioCheck(out.QAJSON)}
 				kept := clipKeptInLog(decisions, out.ID)
 				c.Kept = kept || c.Check != nil && c.Check.AcceptedAt != nil
@@ -552,7 +651,7 @@ func (a *autopilotRunner) checkClips(ctx context.Context) []selfCheckFlag {
 	visualCheck := a.s.selfCheckMode() != "off"
 	jobs, _ := a.s.database.ListRenderJobs(a.project)     // no jobs means no clips to check
 	decisions, _ := a.s.database.ListDecisions(a.project) // an unreadable log keeps nothing
-	current := currentSceneClipJobs(jobs)
+	current := a.s.selectedSceneClipJobs(jobs)
 	flagged := []selfCheckFlag{}
 	for _, scene := range a.scenes {
 		if ctx.Err() != nil {
@@ -560,7 +659,7 @@ func (a *autopilotRunner) checkClips(ctx context.Context) []selfCheckFlag {
 		}
 		for _, job := range current[scene.ID] {
 			outs, _ := a.s.database.ListOutputsForJob(job.ID) // an unreadable clip is not checked
-			for _, out := range outs {
+			if out := preferredOutput(outs); out != nil {
 				if ctx.Err() != nil {
 					return flagged
 				}

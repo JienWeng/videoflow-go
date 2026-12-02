@@ -155,7 +155,7 @@ func (s *Server) handleReplaceAssetFile(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "asset not found", http.StatusNotFound)
 		return
 	}
-	value, _ := s.referenceLocks.LoadOrStore("asset-tweak:"+asset.ID, make(chan struct{}, 1))
+	value, _ := s.referenceLocks.LoadOrStore("asset-version:"+asset.ID, make(chan struct{}, 1))
 	lock := value.(chan struct{})
 	select {
 	case lock <- struct{}{}:
@@ -163,6 +163,9 @@ func (s *Server) handleReplaceAssetFile(w http.ResponseWriter, r *http.Request) 
 	default:
 		http.Error(w, "an image update for this asset is already running", http.StatusConflict)
 		return
+	}
+	if snap, serr := json.Marshal(asset); serr == nil {
+		_, _ = s.database.CreateRevision("asset", asset.ID, snap)
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 50<<20)
 	if err := r.ParseMultipartForm(50 << 20); err != nil {

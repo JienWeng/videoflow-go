@@ -189,7 +189,7 @@ func (s *Server) approveClips(project string, body approveClipsRequest, by strin
 			}
 		}
 		sort.SliceStable(scenes, func(i, j int) bool { return scenes[i].SceneOrder < scenes[j].SceneOrder })
-		current := currentSceneClipJobs(jobs)
+		current := s.selectedSceneClipJobs(jobs)
 		for _, sc := range scenes {
 			if len(current[sc.ID]) == 0 {
 				reason := "no finished clip yet"
@@ -204,8 +204,8 @@ func (s *Server) approveClips(project string, body approveClipsRequest, by strin
 			for i := range current[sc.ID] {
 				job := current[sc.ID][i]
 				outs, _ := s.database.ListOutputsForJob(job.ID) // an unreadable clip is not approved
-				for _, out := range outs {
-					candidates = append(candidates, candidate{&job, out})
+				if out := preferredOutput(outs); out != nil {
+					candidates = append(candidates, candidate{&job, *out})
 				}
 			}
 		}

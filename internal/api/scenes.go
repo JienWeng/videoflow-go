@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"videoflow-go/internal/models"
 
@@ -32,9 +33,14 @@ func (s *Server) handleListScenes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetScene(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
 	id := chi.URLParam(r, "id")
 	scene, err := s.database.GetScene(id)
-	if err != nil {
+	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
 		http.Error(w, "scene not found", http.StatusNotFound)
 		return
 	}
@@ -67,9 +73,14 @@ func (s *Server) handleCreateScene(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateScene(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
 	id := chi.URLParam(r, "id")
 	scene, err := s.database.GetScene(id)
-	if err != nil {
+	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
 		http.Error(w, "scene not found", http.StatusNotFound)
 		return
 	}
@@ -77,16 +88,48 @@ func (s *Server) handleUpdateScene(w http.ResponseWriter, r *http.Request) {
 	previousCast := string(scene.CharacterIDsJSON)
 	previousProject := scene.ProjectID
 	previousUpdated := scene.UpdatedAt
-	// Snapshot revision before update
+	previousSceneJSON := append([]byte(nil), scene.SceneJSON...)
+
+	var meta struct {
+		ExpectedUpdatedAt *time.Time      `json:"expected_updated_at"`
+		SceneJSON         json.RawMessage `json:"scene_json"`
+	}
+	var rawPatch map[string]json.RawMessage
+	if err := decodeJSON(w, r, &rawPatch, 0); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	patchBytes, _ := json.Marshal(rawPatch)
+	_ = json.Unmarshal(patchBytes, &meta)
+	if meta.ExpectedUpdatedAt != nil && !scene.UpdatedAt.Equal(*meta.ExpectedUpdatedAt) {
+		http.Error(w, "scene changed; reload before retrying", http.StatusConflict)
+		return
+	}
+
+	// Snapshot revision before update.
 	oldSnap, _ := json.Marshal(scene)
 	if _, err := s.database.CreateRevision("scene", id, oldSnap); err != nil {
 		http.Error(w, "cannot save scene revision", 500)
 		return
 	}
 
-	if err := decodeJSON(w, r, scene, 0); err != nil {
+	if err := json.Unmarshal(patchBytes, scene); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
+	}
+	// Merge scene_json keys so partial patches don't wipe spoken_lines, production, or generation_brief.
+	if len(meta.SceneJSON) > 0 && string(meta.SceneJSON) != "null" {
+		var existingDoc, incomingDoc map[string]json.RawMessage
+		_ = json.Unmarshal(previousSceneJSON, &existingDoc)
+		if json.Unmarshal(meta.SceneJSON, &incomingDoc) == nil && incomingDoc != nil {
+			if existingDoc == nil {
+				existingDoc = map[string]json.RawMessage{}
+			}
+			for k, v := range incomingDoc {
+				existingDoc[k] = v
+			}
+			scene.SceneJSON, _ = json.Marshal(existingDoc)
+		}
 	}
 	scene.ID = id
 	scene.ProjectID = previousProject
@@ -106,16 +149,40 @@ func (s *Server) handleUpdateScene(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.broker.Publish(map[string]any{"type": "scene_updated", "scene_id": scene.ID, "project_id": projectID})
 	writeJSON(w, http.StatusOK, scene)
 }
 
 func (s *Server) handleDeleteScene(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
 	id := chi.URLParam(r, "id")
+	scene, err := s.database.GetScene(id)
+	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
+		http.Error(w, "scene not found", http.StatusNotFound)
+		return
+	}
+	jobs, _ := s.database.ListRenderJobs(projectID)
+	cancelActive := r.URL.Query().Get("cancel_active") == "1" || r.URL.Query().Get("cancel_active") == "true"
+	for _, j := range jobs {
+		if j.SceneID != nil && *j.SceneID == id && j.Active() {
+			if !cancelActive {
+				http.Error(w, "a video render is still running for this scene; cancel it first or retry with cancel_active=1", http.StatusConflict)
+				return
+			}
+			s.cancelRenderJobBestEffort(j.ID)
+		}
+	}
 	shots, _ := s.database.ListShots(id)
 	if err := s.database.DeleteScene(id); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.compactSceneOrders(projectID)
+	s.broker.Publish(map[string]any{"type": "scene_deleted", "scene_id": id, "project_id": projectID})
 	writeJSON(w, http.StatusOK, map[string]interface{}{"deleted": id, "shots_deleted": len(shots)})
 }
 
@@ -153,9 +220,14 @@ func (s *Server) handleReorderScenes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRefineScene(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
 	sceneID := chi.URLParam(r, "id")
 	scene, err := s.database.GetScene(sceneID)
-	if err != nil {
+	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
 		http.Error(w, "scene not found", http.StatusNotFound)
 		return
 	}
@@ -169,11 +241,39 @@ func (s *Server) handleRefineScene(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "instruction is required", 400)
 		return
 	}
-	var result struct {
-		Title   string `json:"title"`
-		Summary string `json:"summary"`
+	oldSnap, _ := json.Marshal(scene)
+	_, _ = s.database.CreateRevision("scene", sceneID, oldSnap)
+
+	shots, _ := s.database.ListShots(sceneID)
+	lines := sceneSpokenLines(scene)
+	names := s.speakerNames(projectID)
+	var ctxBuf strings.Builder
+	fmt.Fprintf(&ctxBuf, "Title: %s\nSummary: %s\nDuration: %ds\nAspectRatio: %s\nStyle: %s\n", scene.Title, scene.Summary, scene.Duration, scene.AspectRatio, s.sceneVisualStyle(scene))
+	if len(shots) > 0 {
+		ctxBuf.WriteString("Shots:\n")
+		for _, sh := range shots {
+			fmt.Fprintf(&ctxBuf, "- Shot %d (%ds): %s\n", sh.ShotOrder+1, sh.Duration, sh.Prompt)
+		}
 	}
-	if err = s.agentJSON(r.Context(), "refine_agent", "Refine the scene according to the instruction. Return title and summary; preserve the scene's intent.", fmt.Sprintf("Title: %s\nSummary: %s\nInstruction: %s", scene.Title, scene.Summary, body.Instruction), nil, &result); err != nil {
+	if len(lines) > 0 {
+		ctxBuf.WriteString("Spoken lines:\n")
+		for _, l := range lines {
+			sp := names[l.CharacterID]
+			if sp == "" {
+				sp = "Narrator"
+			}
+			fmt.Fprintf(&ctxBuf, "- %s: %s\n", sp, l.Text)
+		}
+	}
+	fmt.Fprintf(&ctxBuf, "Instruction: %s", body.Instruction)
+
+	var result struct {
+		Title       string `json:"title"`
+		Summary     string `json:"summary"`
+		Duration    int    `json:"duration,omitempty"`
+		AspectRatio string `json:"aspect_ratio,omitempty"`
+	}
+	if err = s.agentJSON(r.Context(), "refine_agent", "Refine the scene according to the instruction using the full shot/dialogue context. Return title and summary (plus optional duration in seconds or aspect_ratio if explicitly requested to change).", ctxBuf.String(), nil, &result); err != nil {
 		http.Error(w, err.Error(), 502)
 		return
 	}
@@ -183,6 +283,12 @@ func (s *Server) handleRefineScene(w http.ResponseWriter, r *http.Request) {
 	}
 	scene.Title = result.Title
 	scene.Summary = result.Summary
+	if result.Duration >= 4 && result.Duration <= 60 {
+		scene.Duration = result.Duration
+	}
+	if result.AspectRatio == "16:9" || result.AspectRatio == "9:16" || result.AspectRatio == "1:1" {
+		scene.AspectRatio = result.AspectRatio
+	}
 	if err = s.database.UpdateScene(scene); err != nil {
 		http.Error(w, err.Error(), 500)
 		return
@@ -480,6 +586,9 @@ func (s *Server) handleConversationalize(w http.ResponseWriter, r *http.Request)
 			}
 			scene.Summary = result.Summary
 			if !body.Preview {
+				if oldSnap, err := json.Marshal(scene); err == nil {
+					_, _ = s.database.CreateRevision("scene", scene.ID, oldSnap)
+				}
 				if err = s.database.UpdateScene(scene); err != nil {
 					return nil, err
 				}
@@ -489,12 +598,13 @@ func (s *Server) handleConversationalize(w http.ResponseWriter, r *http.Request)
 				if err != nil {
 					return nil, err
 				}
+				replacement := make([]models.Shot, 0, len(drafts))
 				for _, draft := range drafts {
 					camera, movement := draft.Camera, draft.Movement
-					shot := &models.Shot{SceneID: scene.ID, ShotOrder: draft.Order, Duration: draft.Duration, Prompt: draft.Prompt, Camera: &camera, Movement: &movement}
-					if err = s.database.CreateShot(shot); err != nil {
-						return nil, err
-					}
+					replacement = append(replacement, models.Shot{SceneID: scene.ID, ShotOrder: draft.Order, Duration: draft.Duration, Prompt: draft.Prompt, Camera: &camera, Movement: &movement})
+				}
+				if err = s.database.ReplaceSceneShots(scene, replacement); err != nil {
+					return nil, err
 				}
 			}
 			updated = append(updated, *scene)
@@ -537,6 +647,43 @@ func (s *Server) handleListScripts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, scripts)
 }
 
+func (s *Server) handleCreateScript(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
+	var body struct {
+		Title   string `json:"title"`
+		Idea    string `json:"idea"`
+		Summary string `json:"summary"`
+	}
+	if err := decodeJSON(w, r, &body, 32768); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	title := strings.TrimSpace(body.Title)
+	if title == "" {
+		title = "Untitled Episode"
+	}
+	if len(title) > 200 {
+		http.Error(w, "title must be 200 characters or fewer", http.StatusBadRequest)
+		return
+	}
+	sc := &models.Script{
+		ProjectID: &projectID,
+		Title:     title,
+		Idea:      strings.TrimSpace(body.Idea),
+		Summary:   strings.TrimSpace(body.Summary),
+		DraftJSON: []byte("{}"),
+	}
+	if err := s.database.CreateScript(sc); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusCreated, sc)
+}
+
 func (s *Server) handleUpdateScript(w http.ResponseWriter, r *http.Request) {
 	projectID, err := s.activeProjectID(r.Context())
 	if err != nil {
@@ -544,18 +691,34 @@ func (s *Server) handleUpdateScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Title string `json:"title"`
+		Title     *string         `json:"title"`
+		Idea      *string         `json:"idea"`
+		Summary   *string         `json:"summary"`
+		DraftJSON json.RawMessage `json:"draft_json"`
 	}
-	if err := decodeJSON(w, r, &body, 4096); err != nil {
+	if err := decodeJSON(w, r, &body, 65536); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	title := strings.TrimSpace(body.Title)
-	if title == "" || len(title) > 200 {
-		http.Error(w, "title must be 1 to 200 characters", http.StatusBadRequest)
+	if body.Title != nil {
+		t := strings.TrimSpace(*body.Title)
+		if t == "" || len(t) > 200 {
+			http.Error(w, "title must be 1 to 200 characters", http.StatusBadRequest)
+			return
+		}
+		body.Title = &t
+	}
+	if body.Title == nil && body.Idea == nil && body.Summary == nil && len(body.DraftJSON) == 0 {
+		http.Error(w, "nothing to update", http.StatusBadRequest)
 		return
 	}
-	updated, err := s.database.UpdateScriptTitle(projectID, chi.URLParam(r, "id"), title)
+	id := chi.URLParam(r, "id")
+	if cur, getErr := s.database.GetScript(id); getErr == nil && cur.ProjectID != nil && *cur.ProjectID == projectID {
+		if snap, err := json.Marshal(cur); err == nil {
+			_, _ = s.database.CreateRevision("script", id, snap)
+		}
+	}
+	updated, err := s.database.UpdateScript(projectID, id, body.Title, body.Idea, body.Summary, body.DraftJSON)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			http.Error(w, "story not found", http.StatusNotFound)

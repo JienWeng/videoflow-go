@@ -61,23 +61,81 @@ func (s *Server) handleUpdateStyle(w http.ResponseWriter, r *http.Request) {
 		fallback := defaultStyleGuide(projectID)
 		current = &fallback
 	}
-	style := *current
+	type stylePatch struct {
+		ID                string  `json:"id"`
+		ProjectID         *string `json:"project_id"`
+		Name              string  `json:"name"`
+		StylePrompt       string  `json:"style_prompt"`
+		Palette           string  `json:"palette"`
+		Lighting          string  `json:"lighting"`
+		Audience          string  `json:"audience"`
+		Tone              string  `json:"tone"`
+		PropagateToScenes bool    `json:"propagate_to_scenes"`
+	}
+	body := stylePatch{
+		ID:          current.ID,
+		ProjectID:   current.ProjectID,
+		Name:        current.Name,
+		StylePrompt: current.StylePrompt,
+		Palette:     current.Palette,
+		Lighting:    current.Lighting,
+		Audience:    current.Audience,
+		Tone:        current.Tone,
+	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&style); err != nil {
+	if err := decoder.Decode(&body); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	if style.ProjectID != nil && *style.ProjectID != projectID {
+	if body.ProjectID != nil && *body.ProjectID != projectID {
 		http.Error(w, "project changed; reload before saving its style", 409)
 		return
 	}
+	if snap, err := json.Marshal(current); err == nil {
+		_, _ = s.database.CreateRevision("style", projectID, snap)
+	}
+	style := *current
+	style.ID = body.ID
 	style.ProjectID = &projectID
+	style.Name = body.Name
+	style.StylePrompt = body.StylePrompt
+	style.Palette = body.Palette
+	style.Lighting = body.Lighting
+	style.Audience = body.Audience
+	style.Tone = body.Tone
 	if err := s.database.UpsertStyleGuide(&style); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if body.PropagateToScenes {
+		s.propagateStyleToScenes(projectID, styleDirection(&style))
+	}
+	s.broker.Publish(map[string]any{"type": "style_updated", "project_id": projectID})
 	writeJSON(w, http.StatusOK, style)
+}
+
+func (s *Server) propagateStyleToScenes(projectID, stylePrompt string) {
+	scenes, err := s.database.ListScenes(projectID)
+	if err != nil {
+		return
+	}
+	for i := range scenes {
+		sc := &scenes[i]
+		b := sceneBrief(sc)
+		b.Style = stylePrompt
+		b.CreativePreset = nil
+		b.PresetID = "project-style"
+		b.StyleFingerprint = ""
+		var doc map[string]json.RawMessage
+		_ = json.Unmarshal(sc.SceneJSON, &doc)
+		if doc == nil {
+			doc = map[string]json.RawMessage{}
+		}
+		doc["generation_brief"], _ = json.Marshal(b)
+		sc.SceneJSON, _ = json.Marshal(doc)
+		_ = s.database.UpdateScene(sc)
+	}
 }
 
 func (s *Server) handleIngestStyle(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +160,16 @@ func (s *Server) handleIngestStyle(w http.ResponseWriter, r *http.Request) {
 					ids = append(ids, asset.ID)
 					if len(ids) == 4 {
 						break
+					}
+				}
+			}
+			if len(ids) == 0 {
+				for _, asset := range assets {
+					if imageAsset(asset.FilePath) && asset.Type != "storyboard" {
+						ids = append(ids, asset.ID)
+						if len(ids) == 4 {
+							break
+						}
 					}
 				}
 			}

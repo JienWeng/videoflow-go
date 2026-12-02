@@ -38,12 +38,13 @@ func (s *Server) handleRegenerateAsset(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "asset not found", 404)
 		return
 	}
-	if source.Type != "prop" && source.Type != "location" {
+	if source.Type != "prop" && source.Type != "location" && source.Type != "background" {
 		http.Error(w, "regenerate character references from the character, and storyboards from their scene studio", 400)
 		return
 	}
 	var body struct {
-		Expected time.Time `json:"expected_updated_at"`
+		Expected        time.Time `json:"expected_updated_at"`
+		ReplaceInScenes bool      `json:"replace_in_scenes"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) != nil || !body.Expected.Equal(source.UpdatedAt) {
 		http.Error(w, "asset changed; reopen it before generating a new version", 409)
@@ -84,7 +85,8 @@ func (s *Server) handleRegenerateAsset(w http.ResponseWriter, r *http.Request) {
 		}
 		locks, _ := json.Marshal(identity["locked_traits"])
 		prompt := source.Description + "\nGenerate a new version of the same " + source.Type + ". Preserve its identity and these locked traits: " + string(locks)
-		assets, e := s.generateAssets(ctx, &project, nil, "", source.Name, source.Type, prompt, "1:1", references)
+		aspect := s.imageAspectString(source.FilePath)
+		assets, e := s.generateAssets(ctx, &project, nil, "", source.Name, source.Type, prompt, aspect, references)
 		if e != nil {
 			return nil, e
 		}
@@ -111,6 +113,9 @@ func (s *Server) handleRegenerateAsset(w http.ResponseWriter, r *http.Request) {
 				return nil, e
 			}
 			ids = append(ids, a.ID)
+		}
+		if body.ReplaceInScenes && len(ids) > 0 {
+			s.replaceSceneAssetRef(project, source.ID, ids[0])
 		}
 		return map[string]any{"source_asset_id": source.ID, "asset_ids": ids, "assets": assets}, nil
 	})
@@ -174,7 +179,7 @@ func (s *Server) handleTweakAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.operation(w, r, &models.Op{Kind: "asset_tweak", ProjectID: &project}, func(ctx context.Context) (any, error) {
-		value, _ := s.referenceLocks.LoadOrStore("asset-tweak:"+source.ID, make(chan struct{}, 1))
+		value, _ := s.referenceLocks.LoadOrStore("asset-version:"+source.ID, make(chan struct{}, 1))
 		lock := value.(chan struct{})
 		select {
 		case lock <- struct{}{}:
@@ -185,6 +190,9 @@ func (s *Server) handleTweakAsset(w http.ResponseWriter, r *http.Request) {
 		current, e := s.database.GetAsset(source.ID)
 		if e != nil || current.ProjectID == nil || *current.ProjectID != project {
 			return nil, fmt.Errorf("asset not found")
+		}
+		if snap, serr := json.Marshal(current); serr == nil {
+			_, _ = s.database.CreateRevision("asset", current.ID, snap)
 		}
 		srcURL, e := s.imageURL(current)
 		if e != nil {

@@ -214,10 +214,12 @@ Return a title, overall summary, and the list of scenes. For spoken dialogue/nar
 }
 
 type InsertSceneSummary struct {
-	Order    int    `json:"order"`
-	Title    string `json:"title"`
-	Summary  string `json:"summary"`
-	Duration int    `json:"duration"`
+	Order       int      `json:"order"`
+	Title       string   `json:"title"`
+	Summary     string   `json:"summary"`
+	Duration    int      `json:"duration"`
+	Shots       []string `json:"shots,omitempty"`
+	SpokenLines []string `json:"spoken_lines,omitempty"`
 }
 
 type InsertCastSummary struct {
@@ -526,31 +528,56 @@ type ChatIntentResponse struct {
 	AssetType     string         `json:"asset_type,omitempty"`
 	Reply         string         `json:"reply"`
 	Action        string         `json:"action"` // canonical action-card action, or none
-	SceneCount    int            `json:"scene_count,omitempty"`
-	SceneID       string         `json:"scene_id,omitempty"`
-	AfterSceneID  string         `json:"after_scene_id,omitempty"`
-	ShotID        string         `json:"shot_id,omitempty"`
-	ShotIDs       []string       `json:"shot_ids,omitempty"`
-	CharacterID   string         `json:"character_id,omitempty"`
+	// Steps allows planning up to 8 ordered compound steps for multi-part user requests.
+	Steps        []ChatActionStep `json:"steps,omitempty"`
+	SceneCount   int              `json:"scene_count,omitempty"`
+	SceneID      string           `json:"scene_id,omitempty"`
+	AfterSceneID string           `json:"after_scene_id,omitempty"`
+	AfterShotID  string           `json:"after_shot_id,omitempty"`
+	ShotID       string           `json:"shot_id,omitempty"`
+	ShotIDs      []string         `json:"shot_ids,omitempty"`
+	MergeIDs     []string         `json:"merge_ids,omitempty"`
+	CharacterID  string           `json:"character_id,omitempty"`
 	// CharacterIDs names the characters generate_character_references draws; empty means
 	// every character without a reference picture.
-	CharacterIDs []string `json:"character_ids,omitempty"`
-	AssetID      string   `json:"asset_id,omitempty"`
-	OutputID     string   `json:"output_id,omitempty"`
-	ScriptID     string   `json:"script_id,omitempty"`
-	Operation    string   `json:"operation,omitempty"`
-	EditorPanel  string   `json:"editor_panel,omitempty"`
+	CharacterIDs        []string `json:"character_ids,omitempty"`
+	AssetID             string   `json:"asset_id,omitempty"`
+	OutputID            string   `json:"output_id,omitempty"`
+	ScriptID            string   `json:"script_id,omitempty"`
+	EpisodeTitle        string   `json:"episode_title,omitempty"`
+	OpID                string   `json:"op_id,omitempty"`
+	RevisionID          string   `json:"revision_id,omitempty"`
+	BatchID             string   `json:"batch_id,omitempty"`
+	Operation           string   `json:"operation,omitempty"`
+	EditorPanel         string   `json:"editor_panel,omitempty"`
+	TargetDuration      int      `json:"target_duration,omitempty"`
+	TargetLanguage      string   `json:"target_language,omitempty"`
+	CompositionRevision string   `json:"composition_revision,omitempty"`
+	AllowSpeechEdits    *bool    `json:"allow_speech_edits,omitempty"`
+	SteeringNote        string   `json:"steering_note,omitempty"`
+	PauseAfterStage     *bool    `json:"pause_after_stage,omitempty"`
+	SkipSceneIDs        []string `json:"skip_scene_ids,omitempty"`
+	SkipSteps           []string `json:"skip_steps,omitempty"`
 	// UserLanguage is the ISO 639-1 code of the language the user writes in.
-	UserLanguage     string            `json:"user_language,omitempty"`
-	CharacterChanges *CharacterChanges `json:"character_changes,omitempty"`
-	AssetChanges     *AssetChanges     `json:"asset_changes,omitempty"`
-	ShotDetails      *ShotDetails      `json:"shot_details,omitempty"`
+	UserLanguage      string              `json:"user_language,omitempty"`
+	CharacterChanges  *CharacterChanges   `json:"character_changes,omitempty"`
+	AssetChanges      *AssetChanges       `json:"asset_changes,omitempty"`
+	AssetReview       *AssetReviewChanges `json:"asset_review,omitempty"`
+	SceneChanges      *SceneChanges       `json:"scene_changes,omitempty"`
+	ProductionChanges *ProductionChanges  `json:"production_changes,omitempty"`
+	ShotChanges       *ShotChanges        `json:"shot_changes,omitempty"`
+	SpokenLinesOp     *SpokenLinesOp      `json:"spoken_lines_op,omitempty"`
+	VoiceChanges      *VoiceChanges       `json:"voice_changes,omitempty"`
+	StyleChanges      *StyleChanges       `json:"style_changes,omitempty"`
+	SettingsChanges   *SettingsChanges    `json:"settings_changes,omitempty"`
+	BrandChanges      *BrandChanges       `json:"brand_changes,omitempty"`
+	ShotDetails       *ShotDetails        `json:"shot_details,omitempty"`
 	// EpisodeNumber names the episode a finish_video or render_scenes request is about (0 = newest).
 	EpisodeNumber int `json:"episode_number,omitempty"`
 	// SceneIDs names the scenes render_scenes makes; empty means every scene of the
 	// episode that has no video yet.
 	SceneIDs []string `json:"scene_ids,omitempty"`
-	// JobID is the waiting video request check_video or stop_waiting settles.
+	// JobID is the waiting video request check_video, stop_waiting, or cancel_render_job settles.
 	JobID string `json:"job_id,omitempty"`
 	// SwitchTo names the video service switch_video_service moves to: an id from
 	// video_service.can_switch_to, or "cheapest".
@@ -574,6 +601,59 @@ type ChatIntentResponse struct {
 	// UI is an optional small A2UI interface (basic-catalog components) for a question,
 	// choice or comparison. The server checks it against an allowlist (internal/api/a2ui_catalog.go).
 	UI json.RawMessage `json:"ui,omitempty"`
+}
+
+// ChatActionStep is one ordered step in a compound multi-step plan (steps[]).
+// Earlier newly created entities can be referenced in later steps using "$step_0.id".
+type ChatActionStep struct {
+	Action              string              `json:"action"`
+	Summary             string              `json:"summary,omitempty"`
+	SceneID             string              `json:"scene_id,omitempty"`
+	AfterSceneID        string              `json:"after_scene_id,omitempty"`
+	AfterShotID         string              `json:"after_shot_id,omitempty"`
+	SceneIDs            []string            `json:"scene_ids,omitempty"`
+	ShotID              string              `json:"shot_id,omitempty"`
+	ShotIDs             []string            `json:"shot_ids,omitempty"`
+	MergeIDs            []string            `json:"merge_ids,omitempty"`
+	CharacterID         string              `json:"character_id,omitempty"`
+	CharacterIDs        []string            `json:"character_ids,omitempty"`
+	AssetID             string              `json:"asset_id,omitempty"`
+	AssetType           string              `json:"asset_type,omitempty"`
+	OutputID            string              `json:"output_id,omitempty"`
+	ScriptID            string              `json:"script_id,omitempty"`
+	EpisodeNumber       int                 `json:"episode_number,omitempty"`
+	EpisodeTitle        string              `json:"episode_title,omitempty"`
+	SceneCount          int                 `json:"scene_count,omitempty"`
+	Operation           string              `json:"operation,omitempty"`
+	JobID               string              `json:"job_id,omitempty"`
+	OpID                string              `json:"op_id,omitempty"`
+	RevisionID          string              `json:"revision_id,omitempty"`
+	SwitchTo            string              `json:"switch_to,omitempty"`
+	SoundMode           string              `json:"sound_mode,omitempty"`
+	Music               string              `json:"music,omitempty"`
+	EditorPanel         string              `json:"editor_panel,omitempty"`
+	TargetDuration      int                 `json:"target_duration,omitempty"`
+	TargetLanguage      string              `json:"target_language,omitempty"`
+	CompositionRevision string              `json:"composition_revision,omitempty"`
+	AllowSpeechEdits    *bool               `json:"allow_speech_edits,omitempty"`
+	SteeringNote        string              `json:"steering_note,omitempty"`
+	PauseAfterStage     *bool               `json:"pause_after_stage,omitempty"`
+	SkipSceneIDs        []string            `json:"skip_scene_ids,omitempty"`
+	SkipSteps           []string            `json:"skip_steps,omitempty"`
+	Instruction         string              `json:"instruction,omitempty"`
+	EditCurrent         *bool               `json:"edit_current,omitempty"`
+	CharacterChanges    *CharacterChanges   `json:"character_changes,omitempty"`
+	AssetChanges        *AssetChanges       `json:"asset_changes,omitempty"`
+	AssetReview         *AssetReviewChanges `json:"asset_review,omitempty"`
+	SceneChanges        *SceneChanges       `json:"scene_changes,omitempty"`
+	ProductionChanges   *ProductionChanges  `json:"production_changes,omitempty"`
+	ShotChanges         *ShotChanges        `json:"shot_changes,omitempty"`
+	SpokenLinesOp       *SpokenLinesOp      `json:"spoken_lines_op,omitempty"`
+	VoiceChanges        *VoiceChanges       `json:"voice_changes,omitempty"`
+	StyleChanges        *StyleChanges       `json:"style_changes,omitempty"`
+	SettingsChanges     *SettingsChanges    `json:"settings_changes,omitempty"`
+	BrandChanges        *BrandChanges       `json:"brand_changes,omitempty"`
+	ShotDetails         *ShotDetails        `json:"shot_details,omitempty"`
 }
 
 // ChatDecision is the planner's ask-or-decide choice for one turn.
@@ -607,10 +687,114 @@ type RememberItem struct {
 
 // CharacterChanges is the full rewritten text of each saved character field the user wants changed.
 type CharacterChanges struct {
+	Name              string   `json:"name,omitempty"`
+	Appearance        string   `json:"appearance,omitempty"`
+	Description       string   `json:"description,omitempty"`
+	Personality       string   `json:"personality,omitempty"`
+	VisualRules       []string `json:"visual_rules,omitempty"`
+	VoiceRules        []string `json:"voice_rules,omitempty"`
+	SampleDialogue    string   `json:"sample_dialogue,omitempty"`
+	ReferenceAssetIDs []string `json:"reference_asset_ids,omitempty"`
+}
+
+// SceneChanges holds direct metadata and brief edits for update_scene.
+type SceneChanges struct {
+	Title            string `json:"title,omitempty"`
+	Summary          string `json:"summary,omitempty"`
+	Duration         int    `json:"duration,omitempty"`
+	AspectRatio      string `json:"aspect_ratio,omitempty"`
+	ScriptID         string `json:"script_id,omitempty"`
+	Resolution       string `json:"resolution,omitempty"`
+	Language         string `json:"language,omitempty"`
+	ConversationMode string `json:"conversation_mode,omitempty"`
+	StylePresetID    string `json:"style_preset_id,omitempty"`
+	StylePrompt      string `json:"style_prompt,omitempty"`
+}
+
+// ProductionChanges holds per-scene production controls for update_scene_production.
+type ProductionChanges struct {
+	VideoInput      string            `json:"video_input,omitempty"`    // "first_frame" | "references" | ""
+	Transition      string            `json:"transition,omitempty"`     // "auto" | "last_frame" | "storyboard"
+	EndTransition   string            `json:"end_transition,omitempty"` // "open" | "next_storyboard" | "asset"
+	EndFrameAssetID string            `json:"end_frame_asset_id,omitempty"`
+	AudioMode       string            `json:"audio_mode,omitempty"` // "native" | "silent"
+	Strategy        string            `json:"strategy,omitempty"`   // "auto" | "shots"
+	MusicPrompt     string            `json:"music_prompt,omitempty"`
+	DialogueShots   map[string]string `json:"dialogue_shots,omitempty"`
+}
+
+// ShotChanges holds direct shot field edits for update_shot.
+type ShotChanges struct {
+	Prompt            string `json:"prompt,omitempty"`
+	Duration          int    `json:"duration,omitempty"`
+	Camera            string `json:"camera,omitempty"`
+	Movement          string `json:"movement,omitempty"`
+	SyncSceneDuration *bool  `json:"sync_scene_duration,omitempty"`
+}
+
+// SpokenLineInput represents one line item for update_spoken_lines.
+type SpokenLineInput struct {
+	ID          string   `json:"id,omitempty"`
+	CharacterID string   `json:"character_id,omitempty"`
+	Language    string   `json:"language,omitempty"`
+	Text        string   `json:"text,omitempty"`
+	Visible     *bool    `json:"visible,omitempty"`
+	ShotID      string   `json:"shot_id,omitempty"`
+	StartHint   *float64 `json:"start_hint,omitempty"`
+}
+
+// SpokenLinesOp modifies spoken dialogue lines on a scene without losing unrelated lines.
+type SpokenLinesOp struct {
+	Mode    string            `json:"mode"` // "replace" | "add" | "update" | "delete" | "reorder" | "fit_duration"
+	Lines   []SpokenLineInput `json:"lines,omitempty"`
+	LineIDs []string          `json:"line_ids,omitempty"`
+}
+
+// VoiceChanges assigns character voices or toggles project voice preferences.
+type VoiceChanges struct {
+	CharacterID     string `json:"character_id,omitempty"`
+	Provider        string `json:"provider,omitempty"`
+	Model           string `json:"model,omitempty"`
+	VoiceID         string `json:"voice_id,omitempty"`
+	Approved        *bool  `json:"approved,omitempty"`
+	VoiceAutoLock   *bool  `json:"voice_auto_lock,omitempty"`
+	PrimaryProvider string `json:"primary_provider,omitempty"`
+}
+
+// StyleChanges edits the project StyleGuide and optionally propagates to scenes.
+type StyleChanges struct {
+	Name              string `json:"name,omitempty"`
+	StylePrompt       string `json:"style_prompt,omitempty"`
+	Palette           string `json:"palette,omitempty"`
+	Lighting          string `json:"lighting,omitempty"`
+	Audience          string `json:"audience,omitempty"`
+	Tone              string `json:"tone,omitempty"`
+	PropagateToScenes *bool  `json:"propagate_to_scenes,omitempty"`
+}
+
+// SettingsChanges edits project/app generation defaults and self-check mode.
+type SettingsChanges struct {
+	SelfCheckMode        string `json:"self_check_mode,omitempty"` // "balanced" | "strict" | "off"
+	DefaultAspectRatio   string `json:"default_aspect_ratio,omitempty"`
+	DefaultSceneDuration int    `json:"default_scene_duration,omitempty"`
+	DialogueLanguage     string `json:"dialogue_language,omitempty"`
+	ImageProvider        string `json:"image_provider,omitempty"`
+	ImageModel           string `json:"image_model,omitempty"`
+}
+
+// AssetReviewChanges holds review state, locked traits, and replacement flags for review_asset/update_asset/regenerate_asset.
+type AssetReviewChanges struct {
+	Status          string            `json:"status,omitempty"` // "approved" | "rejected" | "ready"
+	LockedTraits    map[string]string `json:"locked_traits,omitempty"`
+	ReplaceInScenes *bool             `json:"replace_in_scenes,omitempty"`
+}
+
+// BrandChanges updates studio branding defaults.
+type BrandChanges struct {
 	Name        string `json:"name,omitempty"`
-	Appearance  string `json:"appearance,omitempty"`
-	Description string `json:"description,omitempty"`
-	Personality string `json:"personality,omitempty"`
+	Color       string `json:"color,omitempty"`
+	Font        string `json:"font,omitempty"`
+	LogoAssetID string `json:"logo_asset_id,omitempty"`
 }
 
 // AssetChanges holds editable metadata fields for update_asset.

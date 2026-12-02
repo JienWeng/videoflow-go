@@ -100,11 +100,13 @@ func withContinuityFrame(ctx context.Context, refs []string) []string {
 // the scene's current clip when it has one, else its keyframe. "" when it has neither.
 func (s *Server) previousScenePicture(ctx context.Context, scene *models.Scene) (string, bool) {
 	jobs, _ := s.database.ListRenderJobs(*scene.ProjectID) // no jobs: fall back to the keyframe
-	if current := currentSceneClipJobs(jobs)[scene.ID]; len(current) > 0 {
+	if current := s.selectedSceneClipJobs(jobs)[scene.ID]; len(current) > 0 {
 		last := current[len(current)-1]
 		if outs, _ := s.database.ListOutputsForJob(last.ID); len(outs) > 0 {
-			if frame := s.lastClipFrame(ctx, outs[len(outs)-1].VideoPath); frame != "" {
-				return frame, true
+			if chosen := preferredOutput(outs); chosen != nil {
+				if frame := s.lastClipFrame(ctx, chosen.VideoPath); frame != "" {
+					return frame, true
+				}
 			}
 		}
 	}

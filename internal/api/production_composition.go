@@ -44,49 +44,118 @@ func (s *Server) sceneCompositionDraft(ctx context.Context, scene *models.Scene)
 		unit renderUnit
 	}{}
 	if e == nil {
+		jobIDs := make([]string, 0, len(jobs))
 		hasPlan := false
 		for _, job := range jobs {
 			if job.SceneID != nil && *job.SceneID == scene.ID {
+				jobIDs = append(jobIDs, job.ID)
 				u := renderRequestUnit(job.RequestJSON)
 				if u.Key != "" {
 					hasPlan = true
 				}
 			}
 		}
-		for _, unit := range plan.Units {
-			found := false
-			for _, job := range jobs {
-				if job.SceneID == nil || *job.SceneID != scene.ID || job.Status != models.StatusSucceeded {
-					continue
+		byJob, _ := s.database.ListOutputsByJobIDs(jobIDs)
+		jobHasSelected := func(jobID string) bool {
+			for _, o := range byJob[jobID] {
+				if o.Selected {
+					return true
 				}
-				u := renderRequestUnit(job.RequestJSON)
-				if u.Key == unit.Key {
-					selected = append(selected, struct {
-						job  models.RenderJob
-						unit renderUnit
-					}{job, unit})
-					found = true
+			}
+			return false
+		}
+		// Check if user explicitly selected an alternate take outside the active plan.
+		activeHasSelected := false
+		for _, unit := range plan.Units {
+			for _, job := range jobs {
+				if job.SceneID != nil && *job.SceneID == scene.ID && job.Status == models.StatusSucceeded && renderRequestUnit(job.RequestJSON).Key == unit.Key && jobHasSelected(job.ID) {
+					activeHasSelected = true
 					break
 				}
 			}
-			if !found && hasPlan {
-				// The scene changed after it was rendered. Edit the latest finished take
-				// instead of refusing; the Story view already says a new render is suggested.
-				selected = latestCompleteScenePlan(jobs, scene.ID)
-				break
+		}
+		selectedFallbackUsed := false
+		if !activeHasSelected {
+			if selJobs := s.selectedSceneClipJobs(jobs)[scene.ID]; len(selJobs) > 0 {
+				for _, j := range selJobs {
+					if jobHasSelected(j.ID) {
+						selectedFallbackUsed = true
+						break
+					}
+				}
+				if selectedFallbackUsed {
+					for i, j := range selJobs {
+						_, unit, single, _ := scenePlanUnit(j)
+						if single {
+							unit = renderUnit{Index: i, Length: scene.Duration}
+						}
+						selected = append(selected, struct {
+							job  models.RenderJob
+							unit renderUnit
+						}{j, unit})
+					}
+				}
+			}
+		}
+		if !selectedFallbackUsed {
+			for _, unit := range plan.Units {
+				var chosenJob *models.RenderJob
+				for _, job := range jobs {
+					if job.SceneID == nil || *job.SceneID != scene.ID || job.Status != models.StatusSucceeded {
+						continue
+					}
+					u := renderRequestUnit(job.RequestJSON)
+					if u.Key == unit.Key {
+						if chosenJob == nil {
+							jCopy := job
+							chosenJob = &jCopy
+						}
+						if jobHasSelected(job.ID) {
+							jCopy := job
+							chosenJob = &jCopy
+							break
+						}
+					}
+				}
+				if chosenJob != nil {
+					selected = append(selected, struct {
+						job  models.RenderJob
+						unit renderUnit
+					}{*chosenJob, unit})
+				} else if hasPlan {
+					// The scene changed after it was rendered. Edit the chosen/latest finished take
+					// instead of refusing; the Story view already says a new render is suggested.
+					selected = s.selectedCompleteScenePlan(jobs, scene.ID)
+					break
+				}
 			}
 		}
 	}
-	// Legacy whole-scene versions are alternatives: load only the latest, never concatenate them.
 	if len(selected) == 0 {
+		selected = s.selectedCompleteScenePlan(jobs, scene.ID)
+	}
+	// Legacy whole-scene versions are alternatives: load selected or latest, never concatenate them.
+	if len(selected) == 0 {
+		var chosen *models.RenderJob
 		for _, job := range jobs {
 			if job.SceneID != nil && *job.SceneID == scene.ID && job.ShotID == nil && job.Status == models.StatusSucceeded && renderRequestUnit(job.RequestJSON).Key == "" {
-				selected = append(selected, struct {
-					job  models.RenderJob
-					unit renderUnit
-				}{job, renderUnit{Length: scene.Duration}})
-				break
+				if chosen == nil {
+					jCopy := job
+					chosen = &jCopy
+				}
+				outs, _ := s.database.ListOutputsForJob(job.ID)
+				if sel := preferredOutput(outs); sel != nil && sel.Selected {
+					jCopy := job
+					chosen = &jCopy
+					break
+				}
 			}
+		}
+		if chosen != nil {
+			selected = append(selected, struct {
+				job  models.RenderJob
+				unit renderUnit
+			}{*chosen, renderUnit{Length: scene.Duration}})
 		}
 	}
 	if len(selected) == 0 {
@@ -98,10 +167,11 @@ func (s *Server) sceneCompositionDraft(ctx context.Context, scene *models.Scene)
 		if err != nil {
 			return m, err
 		}
-		if len(outputs) == 0 {
+		chosenOut := preferredOutput(outputs)
+		if chosenOut == nil {
 			return m, fmt.Errorf("saved output is missing for clip %d", item.unit.Index+1)
 		}
-		source := "output-" + outputs[0].ID
+		source := "output-" + chosenOut.ID
 		path, ok := paths[source]
 		if !ok {
 			return m, fmt.Errorf("clip source is unavailable in this project")
@@ -119,7 +189,7 @@ func (s *Server) sceneCompositionDraft(ctx context.Context, scene *models.Scene)
 		}
 		clipLen := float64(item.unit.Length)
 		if duration > clipLen+0.02 {
-			if saved := savedHearing(outputs[0].QAJSON, outputs[0].VideoPath); saved != nil && len(saved.Words) > 0 {
+			if saved := savedHearing(chosenOut.QAJSON, chosenOut.VideoPath); saved != nil && len(saved.Words) > 0 {
 				if lastEnd := saved.Words[len(saved.Words)-1].End; lastEnd > clipLen-0.35 {
 					clipLen = round3(math.Min(duration, lastEnd+0.4))
 				}
@@ -144,6 +214,31 @@ func (s *Server) sceneCompositionDraft(ctx context.Context, scene *models.Scene)
 		m.Duration = timelineCursor
 	}
 	return m, nil
+}
+
+// selectedCompleteScenePlan returns the render plan of a scene honoring any selected take
+// first, otherwise the newest render plan whose clips all finished, in clip order.
+func (s *Server) selectedCompleteScenePlan(jobs []models.RenderJob, sceneID string) []struct {
+	job  models.RenderJob
+	unit renderUnit
+} {
+	type item = struct {
+		job  models.RenderJob
+		unit renderUnit
+	}
+	sel := s.selectedSceneClipJobs(jobs)[sceneID]
+	if len(sel) > 0 {
+		out := make([]item, 0, len(sel))
+		for i, j := range sel {
+			_, u, single, _ := scenePlanUnit(j)
+			if single {
+				u = renderUnit{Index: i}
+			}
+			out = append(out, item{j, u})
+		}
+		return out
+	}
+	return latestCompleteScenePlan(jobs, sceneID)
 }
 
 // latestCompleteScenePlan returns the newest render plan of a scene whose clips all

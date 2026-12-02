@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -241,4 +242,109 @@ func placeDraftLines(scene *models.Scene, shots []models.Shot, drafts []agents.S
 	}
 	snapshot["spoken_lines"], _ = json.Marshal(lines)
 	scene.SceneJSON, _ = json.Marshal(snapshot)
+}
+
+// handleSceneScriptFitDuration is POST /scenes/{id}/spoken-lines/fit-duration:
+// extends shot and scene durations so existing spoken lines fit comfortably without cutting words.
+func (s *Server) handleSceneScriptFitDuration(w http.ResponseWriter, r *http.Request) {
+	project, err := s.activeProjectID(r.Context())
+	scene, sceneErr := s.database.GetScene(chi.URLParam(r, "id"))
+	if err != nil || sceneErr != nil || scene.ProjectID == nil || *scene.ProjectID != project {
+		http.Error(w, "scene not found in active project", http.StatusNotFound)
+		return
+	}
+	updated, shots, afterFit, err := s.fitSceneDurationToSpeech(r.Context(), project, scene.ID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"scene":      updated,
+		"shots":      shots,
+		"speech_fit": afterFit,
+	})
+}
+
+func (s *Server) fitSceneDurationToSpeech(ctx context.Context, projectID, sceneID string) (*models.Scene, []models.Shot, sceneSpeech, error) {
+	scene, err := s.database.GetScene(sceneID)
+	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
+		return nil, nil, sceneSpeech{}, fmt.Errorf("scene not found")
+	}
+	lines := sceneSpokenLines(scene)
+	if len(lines) == 0 {
+		return nil, nil, sceneSpeech{}, fmt.Errorf("scene has no spoken lines")
+	}
+	shots, err := s.database.ListShots(sceneID)
+	if err != nil || len(shots) == 0 {
+		return nil, nil, sceneSpeech{}, fmt.Errorf("scene has no shots to extend")
+	}
+	sort.SliceStable(shots, func(i, j int) bool { return shots[i].ShotOrder < shots[j].ShotOrder })
+
+	if snap, err := json.Marshal(scene); err == nil {
+		_, _ = s.database.CreateRevision("scene", scene.ID, snap)
+	}
+	maxShotSec := 12
+	if _, model, merr := s.productionVideoModel(ctx); merr == nil && model != nil {
+		for _, d := range model.Durations {
+			if d > maxShotSec {
+				maxShotSec = d
+			}
+		}
+	}
+	beforeFit := s.sceneSpeechFor(ctx, scene, lines)
+	neededByShot := map[string]int{}
+	for _, shPlan := range beforeFit.Shots {
+		if shPlan.Used > shPlan.Seconds {
+			need := int(math.Ceil(shPlan.Used + 0.5))
+			if need > maxShotSec {
+				need = maxShotSec
+			}
+			neededByShot[shPlan.ShotID] = need
+		}
+	}
+	changed := false
+	for i := range shots {
+		target := neededByShot[shots[i].ID]
+		if target > shots[i].Duration {
+			if snap, err := json.Marshal(shots[i]); err == nil {
+				_, _ = s.database.CreateRevision("shot", shots[i].ID, snap)
+			}
+			shots[i].Duration = target
+			if err := s.database.UpdateShot(&shots[i]); err != nil {
+				return nil, nil, sceneSpeech{}, err
+			}
+			changed = true
+		}
+	}
+	// If unplaced lines exceed total clip time and no single shot was flagged, extend the last shot.
+	clipOverflow := 0.0
+	for _, cl := range beforeFit.Clips {
+		if cl.Used > cl.Seconds {
+			clipOverflow += cl.Used - cl.Seconds
+		}
+	}
+	if !changed && clipOverflow > 0 && len(shots) > 0 {
+		extra := int(math.Ceil(clipOverflow + 0.5))
+		last := &shots[len(shots)-1]
+		newDur := min(maxShotSec, last.Duration+extra)
+		if newDur > last.Duration {
+			if snap, err := json.Marshal(last); err == nil {
+				_, _ = s.database.CreateRevision("shot", last.ID, snap)
+			}
+			last.Duration = newDur
+			if err := s.database.UpdateShot(last); err != nil {
+				return nil, nil, sceneSpeech{}, err
+			}
+			changed = true
+		}
+	}
+	_ = s.syncSceneDurationFromShots(projectID, sceneID)
+	freshScene, err := s.database.GetScene(sceneID)
+	if err != nil {
+		return nil, nil, sceneSpeech{}, err
+	}
+	freshShots, _ := s.database.ListShots(sceneID)
+	afterFit := s.sceneSpeechFor(ctx, freshScene, sceneSpokenLines(freshScene))
+	s.broker.Publish(map[string]any{"type": "scene_updated", "scene_id": sceneID, "project_id": projectID})
+	return freshScene, freshShots, afterFit, nil
 }

@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"sort"
+	"strings"
+	"time"
 
 	"videoflow-go/internal/models"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 func (s *Server) handleListProjectShots(w http.ResponseWriter, r *http.Request) {
@@ -30,7 +35,17 @@ func (s *Server) handleListProjectShots(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleListShots(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
 	sceneID := chi.URLParam(r, "id")
+	scene, err := s.database.GetScene(sceneID)
+	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
+		http.Error(w, "scene not found", http.StatusNotFound)
+		return
+	}
 	shots, err := s.database.ListShots(sceneID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -61,7 +76,8 @@ func (s *Server) handleCreateShot(w http.ResponseWriter, r *http.Request) {
 	}
 	var shot models.Shot
 	var meta struct {
-		ShotOrder *int `json:"shot_order"`
+		ShotOrder         *int `json:"shot_order"`
+		SyncSceneDuration bool `json:"sync_scene_duration"`
 	}
 	if len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, &shot); err != nil {
@@ -97,33 +113,85 @@ func (s *Server) handleCreateShot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if meta.SyncSceneDuration || r.URL.Query().Get("sync_duration") == "1" || r.URL.Query().Get("sync_duration") == "true" {
+		_ = s.syncSceneDurationFromShots(projectID, sceneID)
+	}
+	s.broker.Publish(map[string]any{"type": "scene_updated", "scene_id": sceneID, "project_id": projectID})
 	writeJSON(w, http.StatusCreated, shot)
 }
 
 func (s *Server) handleUpdateShot(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
 	id := chi.URLParam(r, "id")
 	shot, err := s.database.GetShot(id)
 	if err != nil {
 		http.Error(w, "shot not found", http.StatusNotFound)
 		return
 	}
+	parent, err := s.database.GetScene(shot.SceneID)
+	if err != nil || parent.ProjectID == nil || *parent.ProjectID != projectID {
+		http.Error(w, "shot not found", http.StatusNotFound)
+		return
+	}
 
-	// Snapshot revision before update
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, defaultJSONLimit))
+	if err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	var meta struct {
+		ExpectedUpdatedAt *time.Time `json:"expected_updated_at"`
+		SyncSceneDuration bool       `json:"sync_scene_duration"`
+	}
+	_ = json.Unmarshal(raw, &meta)
+	if meta.ExpectedUpdatedAt != nil && !shot.UpdatedAt.Equal(*meta.ExpectedUpdatedAt) {
+		http.Error(w, "shot changed; reload before saving", http.StatusConflict)
+		return
+	}
+
+	// Snapshot revision before update.
 	oldSnap, _ := json.Marshal(shot)
 	if _, err := s.database.CreateRevision("shot", id, oldSnap); err != nil {
 		http.Error(w, "cannot save shot revision", 500)
 		return
 	}
 
-	if err := decodeJSON(w, r, shot, 0); err != nil {
+	prevUpdated := shot.UpdatedAt
+	if err := json.Unmarshal(raw, shot); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
 	shot.ID = id
+	shot.UpdatedAt = prevUpdated
+	if shot.SceneID == "" {
+		shot.SceneID = parent.ID
+	} else if shot.SceneID != parent.ID {
+		targetScene, terr := s.database.GetScene(shot.SceneID)
+		if terr != nil || targetScene.ProjectID == nil || *targetScene.ProjectID != projectID {
+			http.Error(w, "target scene not found", http.StatusNotFound)
+			return
+		}
+	}
+	if shot.Duration <= 0 {
+		shot.Duration = 1
+	} else if shot.Duration > 15 {
+		shot.Duration = 15
+	}
 	if err := s.database.UpdateShot(shot); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if meta.SyncSceneDuration || r.URL.Query().Get("sync_duration") == "1" || r.URL.Query().Get("sync_duration") == "true" {
+		_ = s.syncSceneDurationFromShots(projectID, shot.SceneID)
+		if parent.ID != shot.SceneID {
+			_ = s.syncSceneDurationFromShots(projectID, parent.ID)
+		}
+	}
+	s.broker.Publish(map[string]any{"type": "scene_updated", "scene_id": shot.SceneID, "project_id": projectID})
 	writeJSON(w, http.StatusOK, shot)
 }
 
@@ -144,10 +212,15 @@ func (s *Server) handleDeleteShot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "shot not found", http.StatusNotFound)
 		return
 	}
+	if snap, err := json.Marshal(shot); err == nil {
+		_, _ = s.database.CreateRevision("shot", id, snap)
+	}
 	if err := s.database.DeleteShot(id); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	_ = s.scrubDeletedShotFromScene(projectID, scene.ID, id, r.URL.Query().Get("sync_duration") == "1" || r.URL.Query().Get("sync_duration") == "true")
+	s.broker.Publish(map[string]any{"type": "scene_updated", "scene_id": scene.ID, "project_id": projectID})
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 }
 
@@ -225,7 +298,17 @@ func (s *Server) handleGenerateShots(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReorderShots(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
 	sceneID := chi.URLParam(r, "id")
+	scene, err := s.database.GetScene(sceneID)
+	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
+		http.Error(w, "scene not found", http.StatusNotFound)
+		return
+	}
 	var body struct {
 		OrderedIDs []string `json:"ordered_ids"`
 	}
@@ -235,7 +318,7 @@ func (s *Server) handleReorderShots(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.database.ReorderShots(sceneID, body.OrderedIDs); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -243,13 +326,24 @@ func (s *Server) handleReorderShots(w http.ResponseWriter, r *http.Request) {
 	if shots == nil {
 		shots = []models.Shot{}
 	}
+	s.broker.Publish(map[string]any{"type": "scene_updated", "scene_id": sceneID, "project_id": projectID})
 	writeJSON(w, http.StatusOK, shots)
 }
 
 func (s *Server) handleRefineShot(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
 	shotID := chi.URLParam(r, "id")
 	shot, err := s.database.GetShot(shotID)
 	if err != nil {
+		http.Error(w, "shot not found", http.StatusNotFound)
+		return
+	}
+	scene, err := s.database.GetScene(shot.SceneID)
+	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
 		http.Error(w, "shot not found", http.StatusNotFound)
 		return
 	}
@@ -263,10 +357,34 @@ func (s *Server) handleRefineShot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "instruction is required", 400)
 		return
 	}
-	var result struct {
-		Prompt string `json:"prompt"`
+	if snap, err := json.Marshal(shot); err == nil {
+		_, _ = s.database.CreateRevision("shot", shotID, snap)
 	}
-	if err = s.agentJSON(r.Context(), "refine_agent", "Refine the video shot prompt according to the instruction. Return prompt.", shot.Prompt+"\nInstruction: "+body.Instruction, nil, &result); err != nil {
+	shots, _ := s.database.ListShots(scene.ID)
+	lines := sceneSpokenLines(scene)
+	var ctxBuf strings.Builder
+	fmt.Fprintf(&ctxBuf, "Scene: %s (%s)\n", scene.Title, scene.Summary)
+	for _, sh := range shots {
+		marker := ""
+		if sh.ID == shot.ID {
+			marker = " [TARGET]"
+		}
+		fmt.Fprintf(&ctxBuf, "Shot %d%s (%ds): %s\n", sh.ShotOrder+1, marker, sh.Duration, sh.Prompt)
+	}
+	for _, l := range lines {
+		if l.ShotID == shot.ID {
+			fmt.Fprintf(&ctxBuf, "Dialogue in target shot: %s\n", l.Text)
+		}
+	}
+	fmt.Fprintf(&ctxBuf, "Target camera: %s\nTarget movement: %s\nInstruction: %s", derefString(shot.Camera), derefString(shot.Movement), body.Instruction)
+
+	var result struct {
+		Prompt   string `json:"prompt"`
+		Camera   string `json:"camera,omitempty"`
+		Movement string `json:"movement,omitempty"`
+		Duration int    `json:"duration,omitempty"`
+	}
+	if err = s.agentJSON(r.Context(), "refine_agent", "Refine the target video shot using full scene context. Return prompt (and optional camera, movement, duration 1-15s if explicitly requested).", ctxBuf.String(), nil, &result); err != nil {
 		http.Error(w, err.Error(), 502)
 		return
 	}
@@ -275,35 +393,395 @@ func (s *Server) handleRefineShot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	shot.Prompt = result.Prompt
+	if strings.TrimSpace(result.Camera) != "" {
+		cam := strings.TrimSpace(result.Camera)
+		shot.Camera = &cam
+	}
+	if strings.TrimSpace(result.Movement) != "" {
+		mv := strings.TrimSpace(result.Movement)
+		shot.Movement = &mv
+	}
+	durChanged := false
+	if result.Duration >= 1 && result.Duration <= 15 && result.Duration != shot.Duration {
+		shot.Duration = result.Duration
+		durChanged = true
+	}
 	if err = s.database.UpdateShot(shot); err != nil {
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	if durChanged {
+		_ = s.syncSceneDurationFromShots(projectID, scene.ID)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"shot": shot,
-		"note": "Refined shot prompt based on instruction",
+		"note": "Refined shot based on instruction",
 	})
 }
 
 func (s *Server) handleShotAssetAttach(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
 	shotID := chi.URLParam(r, "id")
 	assetID := chi.URLParam(r, "asset_id")
+	shot, err := s.database.GetShot(shotID)
+	if err != nil {
+		http.Error(w, "shot not found", http.StatusNotFound)
+		return
+	}
+	sc, err := s.database.GetScene(shot.SceneID)
+	if err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+		http.Error(w, "shot not found", http.StatusNotFound)
+		return
+	}
+	if a, aerr := s.database.GetAsset(assetID); aerr != nil || a.ProjectID == nil || *a.ProjectID != projectID {
+		http.Error(w, "asset not found", http.StatusNotFound)
+		return
+	}
 	if err := s.database.AttachShotAsset(shotID, assetID); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	shot, _ := s.database.GetShot(shotID)
+	shot, _ = s.database.GetShot(shotID)
 	writeJSON(w, http.StatusOK, shot)
 }
 
 func (s *Server) handleShotAssetDetach(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
 	shotID := chi.URLParam(r, "id")
 	assetID := chi.URLParam(r, "asset_id")
+	shot, err := s.database.GetShot(shotID)
+	if err != nil {
+		http.Error(w, "shot not found", http.StatusNotFound)
+		return
+	}
+	sc, err := s.database.GetScene(shot.SceneID)
+	if err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+		http.Error(w, "shot not found", http.StatusNotFound)
+		return
+	}
 	if err := s.database.DetachShotAsset(shotID, assetID); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	shot, _ := s.database.GetShot(shotID)
+	shot, _ = s.database.GetShot(shotID)
 	writeJSON(w, http.StatusOK, shot)
+}
+
+func (s *Server) syncSceneDurationFromShots(projectID, sceneID string) error {
+	sc, err := s.database.GetScene(sceneID)
+	if err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+		return fmt.Errorf("scene not found")
+	}
+	shots, err := s.database.ListShots(sceneID)
+	if err != nil {
+		return err
+	}
+	if len(shots) == 0 {
+		return nil
+	}
+	total := 0
+	for _, sh := range shots {
+		total += sh.Duration
+	}
+	if total > 0 && sc.Duration != total {
+		sc.Duration = total
+		return s.database.UpdateScene(sc)
+	}
+	return nil
+}
+
+func (s *Server) scrubDeletedShotFromScene(projectID, sceneID, shotID string, syncDuration bool) error {
+	sc, err := s.database.GetScene(sceneID)
+	if err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+		return nil
+	}
+	var doc map[string]json.RawMessage
+	_ = json.Unmarshal(sc.SceneJSON, &doc)
+	if doc == nil {
+		doc = map[string]json.RawMessage{}
+	}
+	changed := false
+	lines := sceneSpokenLines(sc)
+	for i := range lines {
+		if lines[i].ShotID == shotID {
+			lines[i].ShotID = ""
+			lines[i].StartHint = nil
+			changed = true
+		}
+	}
+	if changed {
+		doc["spoken_lines"], _ = json.Marshal(lines)
+	}
+	prod := sceneProduction(sc)
+	for lid, sid := range prod.DialogueShots {
+		if sid == shotID {
+			delete(prod.DialogueShots, lid)
+			changed = true
+		}
+	}
+	if changed {
+		doc["production"], _ = json.Marshal(prod)
+		sc.SceneJSON, _ = json.Marshal(doc)
+	}
+	if syncDuration {
+		if shots, e := s.database.ListShots(sceneID); e == nil && len(shots) > 0 {
+			sum := 0
+			for _, sh := range shots {
+				sum += sh.Duration
+			}
+			if sum > 0 && sc.Duration != sum {
+				sc.Duration = sum
+				changed = true
+			}
+		}
+	}
+	if changed {
+		return s.database.UpdateScene(sc)
+	}
+	return nil
+}
+
+func (s *Server) handleSplitShot(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
+	first, second, err := s.splitShot(projectID, chi.URLParam(r, "id"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"first": first, "second": second})
+}
+
+func (s *Server) splitShot(projectID, shotID string) (*models.Shot, *models.Shot, error) {
+	sh, err := s.database.GetShot(shotID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("shot not found")
+	}
+	sc, err := s.database.GetScene(sh.SceneID)
+	if err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+		return nil, nil, fmt.Errorf("shot not found")
+	}
+	if sh.Duration < 2 {
+		return nil, nil, fmt.Errorf("shot must be at least 2 seconds to split")
+	}
+	if snap, err := json.Marshal(sh); err == nil {
+		_, _ = s.database.CreateRevision("shot", sh.ID, snap)
+	}
+	leftDur := sh.Duration / 2
+	rightDur := sh.Duration - leftDur
+	sh.Duration = leftDur
+	if err := s.database.UpdateShot(sh); err != nil {
+		return nil, nil, err
+	}
+	second := &models.Shot{
+		ID:           "shot_" + uuid.New().String()[:8],
+		SceneID:      sh.SceneID,
+		ShotOrder:    sh.ShotOrder + 1,
+		Duration:     rightDur,
+		Prompt:       sh.Prompt,
+		Camera:       sh.Camera,
+		Movement:     sh.Movement,
+		AssetIDsJSON: append([]byte(nil), sh.AssetIDsJSON...),
+		ShotJSON:     append([]byte(nil), sh.ShotJSON...),
+	}
+	if err := s.database.CreateShot(second); err != nil {
+		return nil, nil, err
+	}
+	shots, _ := s.database.ListShots(sh.SceneID)
+	sort.SliceStable(shots, func(i, j int) bool { return shots[i].ShotOrder < shots[j].ShotOrder })
+	ordered := make([]string, 0, len(shots))
+	for _, item := range shots {
+		if item.ID == second.ID {
+			continue
+		}
+		ordered = append(ordered, item.ID)
+		if item.ID == sh.ID {
+			ordered = append(ordered, second.ID)
+		}
+	}
+	_ = s.database.ReorderShots(sh.SceneID, ordered)
+	_ = s.syncSceneDurationFromShots(projectID, sh.SceneID)
+	s.broker.Publish(map[string]any{"type": "scene_updated", "scene_id": sh.SceneID, "project_id": projectID})
+	return sh, second, nil
+}
+
+func (s *Server) handleMergeShots(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
+	var body struct {
+		ShotIDs []string `json:"shot_ids"`
+	}
+	if err := decodeJSON(w, r, &body, 8192); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	merged, err := s.mergeShots(projectID, body.ShotIDs)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, merged)
+}
+
+func (s *Server) mergeShots(projectID string, shotIDs []string) (*models.Shot, error) {
+	if len(shotIDs) < 2 {
+		return nil, fmt.Errorf("at least 2 shot_ids are required to merge")
+	}
+	shots := make([]*models.Shot, 0, len(shotIDs))
+	var sceneID string
+	totalDur := 0
+	var prompts []string
+	assetSeen := map[string]bool{}
+	var assets []string
+	for _, id := range shotIDs {
+		sh, err := s.database.GetShot(strings.TrimSpace(id))
+		if err != nil {
+			return nil, fmt.Errorf("shot %q not found", id)
+		}
+		sc, err := s.database.GetScene(sh.SceneID)
+		if err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+			return nil, fmt.Errorf("shot %q not found", id)
+		}
+		if sceneID == "" {
+			sceneID = sc.ID
+		} else if sceneID != sc.ID {
+			return nil, fmt.Errorf("all shots to merge must belong to the same scene")
+		}
+		shots = append(shots, sh)
+		totalDur += sh.Duration
+		if p := strings.TrimSpace(sh.Prompt); p != "" {
+			prompts = append(prompts, p)
+		}
+		for _, aid := range models.IDList(sh.AssetIDsJSON) {
+			if !assetSeen[aid] {
+				assetSeen[aid] = true
+				assets = append(assets, aid)
+			}
+		}
+	}
+	if totalDur > 15 {
+		totalDur = 15
+	}
+	primary := shots[0]
+	if snap, err := json.Marshal(primary); err == nil {
+		_, _ = s.database.CreateRevision("shot", primary.ID, snap)
+	}
+	primary.Prompt = strings.Join(prompts, "; ")
+	primary.Duration = totalDur
+	primary.AssetIDsJSON, _ = json.Marshal(assets)
+	if len(assets) == 0 {
+		primary.AssetIDsJSON = json.RawMessage(`[]`)
+	}
+	if err := s.database.UpdateShot(primary); err != nil {
+		return nil, err
+	}
+	// Reassign any spoken lines pointing at absorbed shots onto primary.
+	sc, _ := s.database.GetScene(sceneID)
+	if sc != nil {
+		absorbed := map[string]bool{}
+		for _, sh := range shots[1:] {
+			absorbed[sh.ID] = true
+		}
+		lines := sceneSpokenLines(sc)
+		changed := false
+		for i := range lines {
+			if absorbed[lines[i].ShotID] {
+				lines[i].ShotID = primary.ID
+				changed = true
+			}
+		}
+		if changed {
+			var doc map[string]json.RawMessage
+			_ = json.Unmarshal(sc.SceneJSON, &doc)
+			if doc == nil {
+				doc = map[string]json.RawMessage{}
+			}
+			doc["spoken_lines"], _ = json.Marshal(lines)
+			sc.SceneJSON, _ = json.Marshal(doc)
+			_ = s.database.UpdateScene(sc)
+		}
+	}
+	for _, sh := range shots[1:] {
+		_ = s.database.DeleteShot(sh.ID)
+	}
+	_ = s.syncSceneDurationFromShots(projectID, sceneID)
+	s.broker.Publish(map[string]any{"type": "scene_updated", "scene_id": sceneID, "project_id": projectID})
+	return s.database.GetShot(primary.ID)
+}
+
+func (s *Server) handleDuplicateShot(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
+	dup, err := s.duplicateShot(projectID, chi.URLParam(r, "id"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusCreated, dup)
+}
+
+func (s *Server) duplicateShot(projectID, shotID string) (*models.Shot, error) {
+	sh, err := s.database.GetShot(shotID)
+	if err != nil {
+		return nil, fmt.Errorf("shot not found")
+	}
+	sc, err := s.database.GetScene(sh.SceneID)
+	if err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+		return nil, fmt.Errorf("shot not found")
+	}
+	dup := &models.Shot{
+		ID:           "shot_" + uuid.New().String()[:8],
+		SceneID:      sh.SceneID,
+		ShotOrder:    sh.ShotOrder + 1,
+		Duration:     sh.Duration,
+		Prompt:       sh.Prompt,
+		Camera:       sh.Camera,
+		Movement:     sh.Movement,
+		AssetIDsJSON: append([]byte(nil), sh.AssetIDsJSON...),
+		ShotJSON:     append([]byte(nil), sh.ShotJSON...),
+	}
+	if err := s.database.CreateShot(dup); err != nil {
+		return nil, err
+	}
+	shots, _ := s.database.ListShots(sh.SceneID)
+	sort.SliceStable(shots, func(i, j int) bool { return shots[i].ShotOrder < shots[j].ShotOrder })
+	ordered := make([]string, 0, len(shots))
+	for _, item := range shots {
+		if item.ID == dup.ID {
+			continue
+		}
+		ordered = append(ordered, item.ID)
+		if item.ID == sh.ID {
+			ordered = append(ordered, dup.ID)
+		}
+	}
+	_ = s.database.ReorderShots(sh.SceneID, ordered)
+	_ = s.syncSceneDurationFromShots(projectID, sh.SceneID)
+	s.broker.Publish(map[string]any{"type": "scene_updated", "scene_id": sh.SceneID, "project_id": projectID})
+	return s.database.GetShot(dup.ID)
+}
+
+func derefString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }

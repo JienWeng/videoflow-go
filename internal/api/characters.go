@@ -31,9 +31,10 @@ func (s *Server) handleListCharacters(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetCharacter(w http.ResponseWriter, r *http.Request) {
+	projectID, pErr := s.activeProjectID(r.Context())
 	id := chi.URLParam(r, "id")
 	c, err := s.database.GetCharacter(id)
-	if err != nil {
+	if pErr != nil || err != nil || c.ProjectID == nil || *c.ProjectID != projectID {
 		http.Error(w, "character not found", http.StatusNotFound)
 		return
 	}
@@ -65,21 +66,27 @@ func (s *Server) handleCreateCharacter(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
+	projectID, pErr := s.activeProjectID(r.Context())
 	id := chi.URLParam(r, "id")
 	c, err := s.database.GetCharacter(id)
-	if err != nil {
+	if pErr != nil || err != nil || c.ProjectID == nil || *c.ProjectID != projectID {
 		http.Error(w, "character not found", http.StatusNotFound)
 		return
+	}
+	if oldSnap, snapErr := json.Marshal(c); snapErr == nil {
+		_, _ = s.database.CreateRevision("character", id, oldSnap)
 	}
 	if err := decodeJSON(w, r, c, 0); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
 	c.ID = id
+	c.ProjectID = &projectID
 	if err := s.database.UpdateCharacter(c); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.broker.Publish(map[string]any{"type": "character_updated", "character_id": id, "project_id": projectID})
 	writeJSON(w, http.StatusOK, c)
 }
 

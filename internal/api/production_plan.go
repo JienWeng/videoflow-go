@@ -644,6 +644,9 @@ func (s *Server) handleProductionPlan(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), 422)
 			return
 		}
+		if oldSnap, err := json.Marshal(scene); err == nil {
+			_, _ = s.database.CreateRevision("scene", scene.ID, oldSnap)
+		}
 		if err := s.database.UpdateScene(scene); err != nil {
 			http.Error(w, "scene changed; reload before saving", 409)
 			return
@@ -878,7 +881,7 @@ func (s *Server) previousSceneTailOutput(prev *models.Scene, jobs []models.Rende
 	if prev == nil {
 		return nil
 	}
-	current := currentSceneClipJobs(jobs)[prev.ID]
+	current := s.selectedSceneClipJobs(jobs)[prev.ID]
 	if len(current) == 0 {
 		return nil
 	}
@@ -886,6 +889,10 @@ func (s *Server) previousSceneTailOutput(prev *models.Scene, jobs []models.Rende
 	outs, err := s.database.ListOutputsForJob(last.ID)
 	if err != nil {
 		return nil
+	}
+	if sel := preferredOutput(outs); sel != nil && strings.TrimSpace(sel.VideoPath) != "" {
+		out := *sel
+		return &out
 	}
 	for i := len(outs) - 1; i >= 0; i-- {
 		if strings.TrimSpace(outs[i].VideoPath) != "" {

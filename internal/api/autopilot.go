@@ -907,18 +907,17 @@ func (a *autopilotRunner) visualsCheckpointResult(ctx context.Context) map[strin
 
 func (a *autopilotRunner) exportCheckpointResult(ctx context.Context, report clipApprovalReport) map[string]any {
 	jobs, _ := a.s.database.ListRenderJobs(a.project)
-	current := currentSceneClipJobs(jobs)
+	current := a.s.selectedSceneClipJobs(jobs)
 	clips := []map[string]any{}
 	for _, sc := range a.scenes {
 		for _, j := range current[sc.ID] {
 			outs, _ := a.s.database.ListOutputsForJob(j.ID)
-			if len(outs) > 0 {
-				last := outs[len(outs)-1]
+			if chosen := preferredOutput(outs); chosen != nil {
 				clips = append(clips, map[string]any{
 					"scene_id":   sc.ID,
 					"title":      sc.Title,
-					"output_id":  last.ID,
-					"video_path": last.VideoPath,
+					"output_id":  chosen.ID,
+					"video_path": chosen.VideoPath,
 				})
 			}
 		}

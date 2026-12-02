@@ -14,12 +14,17 @@ import (
 )
 
 type insertScenesRequest struct {
-	ScriptID       string `json:"script_id"`
-	AfterSceneID   string `json:"after_scene_id"`
-	SceneCount     int    `json:"scene_count"`
-	TargetDuration int    `json:"target_duration"`
-	Instruction    string `json:"instruction"`
-	GenerateShots  *bool  `json:"generate_shots"`
+	ScriptID         string `json:"script_id"`
+	AfterSceneID     string `json:"after_scene_id"`
+	SceneCount       int    `json:"scene_count"`
+	TargetDuration   int    `json:"target_duration"`
+	Instruction      string `json:"instruction"`
+	GenerateShots    *bool  `json:"generate_shots"`
+	AspectRatio      string `json:"aspect_ratio,omitempty"`
+	Resolution       string `json:"resolution,omitempty"`
+	Language         string `json:"language,omitempty"`
+	Style            string `json:"style,omitempty"`
+	ConversationMode string `json:"conversation_mode,omitempty"`
 }
 
 func (s *Server) handleInsertScenes(w http.ResponseWriter, r *http.Request) {
@@ -128,9 +133,24 @@ func (s *Server) handleInsertScenes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	brief := s.inheritedInsertBrief(project, scriptID, episodeScenes, afterScene, instruction, count, body.TargetDuration)
+	if strings.TrimSpace(body.AspectRatio) != "" {
+		brief.AspectRatio = strings.TrimSpace(body.AspectRatio)
+	}
+	if strings.TrimSpace(body.Resolution) != "" {
+		brief.Resolution = strings.TrimSpace(body.Resolution)
+	}
+	if strings.TrimSpace(body.Language) != "" {
+		brief.Language = strings.TrimSpace(body.Language)
+	}
+	if strings.TrimSpace(body.Style) != "" {
+		brief.Style = strings.TrimSpace(body.Style)
+	}
+	if strings.TrimSpace(body.ConversationMode) != "" {
+		brief.ConversationMode = strings.TrimSpace(body.ConversationMode)
+	}
 	existingCast, briefCastIDs := s.insertEpisodeCast(project, episodeScenes)
 	brief.CharacterIDs = briefCastIDs
-	brief.CreateCharacters = len(brief.CharacterIDs) < 8
+	brief.CreateCharacters = len(brief.CharacterIDs) < 24
 
 	var scriptTitle, scriptSummary string
 	if scriptID != "" {
@@ -138,13 +158,30 @@ func (s *Server) handleInsertScenes(w http.ResponseWriter, r *http.Request) {
 			scriptTitle, scriptSummary = sc.Title, sc.Summary
 		}
 	}
+	names := s.speakerNames(project)
 	summaries := make([]agents.InsertSceneSummary, 0, len(episodeScenes))
 	for _, sc := range episodeScenes {
+		shotSummaries := []string{}
+		if shList, serr := s.database.ListShots(sc.ID); serr == nil {
+			for _, sh := range shList {
+				shotSummaries = append(shotSummaries, fmt.Sprintf("%ds: %s", sh.Duration, sh.Prompt))
+			}
+		}
+		lineSummaries := []string{}
+		for _, l := range sceneSpokenLines(&sc) {
+			who := names[l.CharacterID]
+			if who == "" {
+				who = "Narrator"
+			}
+			lineSummaries = append(lineSummaries, fmt.Sprintf("%s: %s", who, l.Text))
+		}
 		summaries = append(summaries, agents.InsertSceneSummary{
-			Order:    sc.SceneOrder,
-			Title:    sc.Title,
-			Summary:  sc.Summary,
-			Duration: sc.Duration,
+			Order:       sc.SceneOrder,
+			Title:       sc.Title,
+			Summary:     sc.Summary,
+			Duration:    sc.Duration,
+			Shots:       shotSummaries,
+			SpokenLines: lineSummaries,
 		})
 	}
 	withShots := body.GenerateShots == nil || *body.GenerateShots
@@ -215,7 +252,36 @@ func (s *Server) handleInsertScenes(w http.ResponseWriter, r *http.Request) {
 
 		if withShots {
 			if err := s.generateShotsForScenes(ctx, project, newScenes); err != nil {
+				for i := range newScenes {
+					if newScenes[i].ID != "" {
+						_ = s.database.DeleteScene(newScenes[i].ID)
+					}
+				}
+				for i := range newChars {
+					if newChars[i].ID != "" {
+						_ = s.database.DeleteCharacter(newChars[i].ID)
+					}
+				}
+				s.compactSceneOrders(project)
 				return nil, err
+			}
+		}
+
+		chainingWarning := ""
+		if len(episodeScenes) > 0 && insertAfterOrder < episodeScenes[len(episodeScenes)-1].SceneOrder {
+			jobs, _ := s.database.ListRenderJobs(project)
+			for _, j := range jobs {
+				if j.Status == models.StatusSucceeded && j.SceneID != nil {
+					for _, esc := range episodeScenes {
+						if esc.ID == *j.SceneID && esc.SceneOrder > insertAfterOrder {
+							chainingWarning = "New scenes were inserted before existing rendered scenes; following chained scenes may need re-rendering or opening images."
+							break
+						}
+					}
+				}
+				if chainingWarning != "" {
+					break
+				}
 			}
 		}
 
@@ -237,7 +303,7 @@ func (s *Server) handleInsertScenes(w http.ResponseWriter, r *http.Request) {
 		for i := range newChars {
 			newCharIDs[i] = newChars[i].ID
 		}
-		return map[string]any{
+		res := map[string]any{
 			"stage":              "Done",
 			"script_id":          scriptID,
 			"scene_ids":          sceneIDs,
@@ -246,7 +312,11 @@ func (s *Server) handleInsertScenes(w http.ResponseWriter, r *http.Request) {
 			"cast_character_ids": castIDs,
 			"scene_count":        len(newScenes),
 			"after_scene_id":     afterRaw,
-		}, nil
+		}
+		if chainingWarning != "" {
+			res["chaining_warning"] = chainingWarning
+		}
+		return res, nil
 	})
 }
 
@@ -331,7 +401,7 @@ func (s *Server) insertEpisodeCast(project string, episodeScenes []models.Scene)
 	summaries := []agents.InsertCastSummary{}
 	ids := []string{}
 	add := func(c models.Character) {
-		if seen[c.ID] || len(ids) >= 8 {
+		if seen[c.ID] || len(ids) >= 24 {
 			return
 		}
 		seen[c.ID] = true
@@ -350,11 +420,7 @@ func (s *Server) insertEpisodeCast(project string, episodeScenes []models.Scene)
 			}
 		}
 	}
-	// Include other project characters only while leaving headroom for newly introduced actors.
 	for _, c := range allChars {
-		if len(ids) >= 6 {
-			break
-		}
 		add(c)
 	}
 	return summaries, ids
