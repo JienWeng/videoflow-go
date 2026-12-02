@@ -365,7 +365,8 @@ func (s *Server) handleGetOp(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleCancelOp interrupts a running background operation cleanly so the user can pause,
-// edit, or abort between orchestration stages while keeping completed work.
+// edit, or abort between orchestration stages while keeping completed work. Optionally cancels
+// active render jobs in the same project when cancel_render_jobs is true.
 func (s *Server) handleCancelOp(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	op, err := s.database.GetOp(id)
@@ -373,12 +374,42 @@ func (s *Server) handleCancelOp(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "op not found", http.StatusNotFound)
 		return
 	}
+	var body struct {
+		CancelRenderJobs bool `json:"cancel_render_jobs"`
+	}
+	if err := decodeOptionalJSON(w, r, &body, 4096); err != nil {
+		http.Error(w, "invalid cancel payload", http.StatusBadRequest)
+		return
+	}
+	targetProject := ""
+	if op.ProjectID != nil {
+		targetProject = *op.ProjectID
+	}
+	if proj, perr := s.activeProjectID(r.Context()); perr == nil && targetProject != "" && targetProject != proj {
+		http.Error(w, "operation belongs to another project", http.StatusNotFound)
+		return
+	}
+	canceledJobs := 0
+	cancelProjectRenders := func() {
+		if !body.CancelRenderJobs || targetProject == "" {
+			return
+		}
+		jobs, _ := s.database.ListRenderJobs(targetProject)
+		for _, j := range jobs {
+			if j.Active() {
+				s.cancelRenderJobBestEffort(j.ID)
+				canceledJobs++
+			}
+		}
+	}
 	if op.Status != models.StatusRunning {
+		cancelProjectRenders()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"op_id":            op.ID,
-			"status":           op.Status,
-			"canceled":         op.Status == models.StatusCanceled,
-			"already_finished": true,
+			"op_id":                op.ID,
+			"status":               op.Status,
+			"canceled":             op.Status == models.StatusCanceled,
+			"already_finished":     true,
+			"canceled_render_jobs": canceledJobs,
 		})
 		return
 	}
@@ -392,7 +423,13 @@ func (s *Server) handleCancelOp(w http.ResponseWriter, r *http.Request) {
 			"phase":  "stopping",
 		})
 		fn.(context.CancelFunc)()
-		writeJSON(w, http.StatusOK, map[string]any{"op_id": op.ID, "status": "canceling", "canceled": true})
+		cancelProjectRenders()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"op_id":                op.ID,
+			"status":               "canceling",
+			"canceled":             true,
+			"canceled_render_jobs": canceledJobs,
+		})
 		return
 	}
 	// Orphaned running row (for instance after a server restart): mark canceled cleanly.
@@ -407,7 +444,38 @@ func (s *Server) handleCancelOp(w http.ResponseWriter, r *http.Request) {
 	raw, _ := json.Marshal(map[string]any{"stage": "Stopped by user", "interrupted": true})
 	_ = s.database.UpdateOp(op.ID, models.StatusCanceled, raw, &msg)
 	s.broker.Publish(map[string]any{"type": "op_done", "op_id": op.ID, "kind": op.Kind, "status": models.StatusCanceled, "scene_id": op.SceneID, "output_id": op.OutputID, "error": &msg})
-	writeJSON(w, http.StatusOK, map[string]any{"op_id": op.ID, "status": models.StatusCanceled, "canceled": true})
+	cancelProjectRenders()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"op_id":                op.ID,
+		"status":               models.StatusCanceled,
+		"canceled":             true,
+		"canceled_render_jobs": canceledJobs,
+	})
+}
+
+func (s *Server) handleSteerOp(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
+	id := chi.URLParam(r, "id")
+	op, err := s.database.GetOp(id)
+	if err != nil {
+		http.Error(w, "op not found", http.StatusNotFound)
+		return
+	}
+	if op.ProjectID != nil && *op.ProjectID != projectID {
+		http.Error(w, "operation belongs to another project", http.StatusNotFound)
+		return
+	}
+	var patch opSteerPatch
+	if err := decodeJSON(w, r, &patch, 8192); err != nil {
+		http.Error(w, "invalid steer payload", http.StatusBadRequest)
+		return
+	}
+	state := s.applyOpSteer(projectID, id, patch)
+	writeJSON(w, http.StatusOK, map[string]any{"op_id": id, "status": op.Status, "steer": state})
 }
 
 func (s *Server) handleListOps(w http.ResponseWriter, r *http.Request) {

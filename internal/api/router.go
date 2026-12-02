@@ -30,6 +30,7 @@ type Server struct {
 	agentAuthOnce       sync.Once
 	directorCancels     sync.Map
 	opCancels           sync.Map
+	opSteers            sync.Map
 	cfg                 *config.Config
 	database            *db.DB
 	broker              *events.Broker
@@ -402,6 +403,7 @@ func (s *Server) registerPipelineRoutes() {
 	// Ops
 	s.router.Get("/ops/{id}", s.handleGetOp)
 	s.router.Post("/ops/{id}/cancel", s.handleCancelOp)
+	s.router.Post("/ops/{id}/steer", s.handleSteerOp)
 	s.router.Get("/ops", s.handleListOps)
 
 	// Graph Canvas

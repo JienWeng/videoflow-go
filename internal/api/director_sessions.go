@@ -583,7 +583,12 @@ func (s *Server) handleCancelDirectorTurn(w http.ResponseWriter, r *http.Request
 }
 
 // activeProjectID uses the request snapshot so concurrent tab/project changes cannot redirect writes.
+type projectIDKey struct{}
+
 func (s *Server) activeProjectID(ctx context.Context) (string, error) {
+	if id, ok := ctx.Value(projectIDKey{}).(string); ok && id != "" {
+		return id, nil
+	}
 	if binding, ok := ctx.Value(directorBindingKey{}).(directorBinding); ok && binding.ProjectID != "" {
 		return binding.ProjectID, nil
 	}

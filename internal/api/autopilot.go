@@ -51,6 +51,9 @@ type autopilotRequest struct {
 	ConfirmVisuals bool `json:"confirm_visuals,omitempty"`
 	// ConfirmExport pauses after clips finish and pass checks, before joining/exporting.
 	ConfirmExport bool `json:"confirm_export,omitempty"`
+	// ResyncExport renders any requested/missing scenes, then re-stitches and exports the whole episode
+	// using each scene's selected takes.
+	ResyncExport bool `json:"resync_export,omitempty"`
 }
 
 // autopilotPoll is how often the run looks at the video service's progress.
@@ -58,10 +61,10 @@ var autopilotPoll = 8 * time.Second
 
 // autopilotScenes resolves a request to the scenes it makes, in story order.
 func (s *Server) autopilotScenes(project string, body autopilotRequest) ([]models.Scene, int, string) {
-	if !body.VideosOnly && !body.KeyframesOnly && body.ScriptID == "" {
+	if !body.VideosOnly && !body.KeyframesOnly && !body.ResyncExport && body.ScriptID == "" {
 		return nil, 400, "choose the story to finish"
 	}
-	if !body.VideosOnly && !body.KeyframesOnly && len(body.SceneIDs) > 0 {
+	if !body.VideosOnly && !body.KeyframesOnly && !body.ResyncExport && len(body.SceneIDs) > 0 {
 		return nil, 400, "a finished video joins the whole story, so choose the story rather than single scenes"
 	}
 	if body.ScriptID == "" && len(body.SceneIDs) == 0 {
@@ -106,6 +109,11 @@ func (s *Server) handleAutopilotFinish(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "choose the story to finish", 400)
 		return
 	}
+	if body.ResyncExport && body.ScriptID == "" && len(body.SceneIDs) > 0 {
+		if sc, scErr := s.database.GetScene(body.SceneIDs[0]); scErr == nil && sc.ProjectID != nil && *sc.ProjectID == project && sc.ScriptID != nil {
+			body.ScriptID = *sc.ScriptID
+		}
+	}
 	scenes, code, problem := s.autopilotScenes(project, body)
 	if code != 0 {
 		http.Error(w, problem, code)
@@ -116,7 +124,7 @@ func (s *Server) handleAutopilotFinish(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, problem, 409)
 			return
 		}
-	} else if !body.KeyframesOnly && !body.ConfirmVisuals && !body.FullAuto && !body.CharacterPictures {
+	} else if !body.KeyframesOnly && !body.ConfirmVisuals && !body.FullAuto && !body.CharacterPictures && !body.ResyncExport {
 		if problem, _ := s.autopilotStoryboardProblem(r.Context(), project, scenes); problem != "" {
 			http.Error(w, problem, 409)
 			return
@@ -222,7 +230,7 @@ func autopilotRunKey(project string, body autopilotRequest, scenes []models.Scen
 	for _, scene := range scenes {
 		ids = append(ids, scene.ID)
 	}
-	return fmt.Sprintf("%s|%s|%t|%t|%s", project, body.ScriptID, body.VideosOnly, body.KeyframesOnly, strings.Join(ids, ","))
+	return fmt.Sprintf("%s|%s|%t|%t|%t|%t|%t|%t|%t|%s", project, body.ScriptID, body.VideosOnly, body.KeyframesOnly, body.JoinOnly, body.ResyncExport, body.ConfirmVisuals, body.ConfirmExport, body.FullAuto, strings.Join(ids, ","))
 }
 
 // autopilotRunner carries one autopilot run through its stages.
@@ -236,6 +244,7 @@ type autopilotRunner struct {
 	step       int
 	totalSteps int
 	history    []map[string]any
+	lastNote   string
 	// uncaptioned are script lines the finished film does not speak, so not captioned.
 	uncaptioned []map[string]string
 	// notes are what the run did, for its closing summary.
@@ -248,6 +257,9 @@ func totalAutopilotSteps(body autopilotRequest) int {
 	}
 	if body.KeyframesOnly || body.ConfirmVisuals {
 		return 4
+	}
+	if body.ResyncExport {
+		return 5
 	}
 	if body.VideosOnly {
 		return 6
@@ -422,22 +434,146 @@ func (a *autopilotRunner) collectedReferences() []map[string]any {
 	return refs
 }
 
-// sameProject stops the run when the owner opened another project meanwhile.
+// sameProject ensures the run's target project still exists even if another tab opened another project.
 func (a *autopilotRunner) sameProject() error {
-	if active, e := a.s.database.GetActiveProjectID(); e != nil || active != a.project {
-		return fmt.Errorf("the open project changed while the video was being finished; reopen it and continue from Story")
+	if _, err := a.s.database.GetProject(a.project); err != nil {
+		return fmt.Errorf("this project is no longer available")
 	}
 	return nil
 }
 
+// reloadScenes refreshes a.scenes in-place for the current scope while filtering out skipped scenes.
+func (a *autopilotRunner) reloadScenes() {
+	a.reloadScenesFromDB(false)
+}
+
+// reloadScenesFromDB refreshes a.scenes from the DB so mid-flight edits, insertions, deletions,
+// reordering, and steering skip_scene_ids apply cleanly before the next stage.
+func (a *autopilotRunner) reloadScenesFromDB(includeAllEpisode bool) {
+	all, err := a.s.database.ListScenes(a.project)
+	if err != nil {
+		return
+	}
+	steer := opSteerState{}
+	if a.op != nil && a.op.ID != "" {
+		steer = a.s.loadOpSteer(a.op.ID)
+	}
+	skip := map[string]bool{}
+	for _, id := range steer.SkipSceneIDs {
+		skip[id] = true
+	}
+	wanted := map[string]bool{}
+	if !includeAllEpisode {
+		for _, id := range a.body.SceneIDs {
+			wanted[id] = true
+		}
+	}
+	next := make([]models.Scene, 0, len(all))
+	for _, sc := range all {
+		if skip[sc.ID] {
+			continue
+		}
+		inStory := a.body.ScriptID == "" || (sc.ScriptID != nil && *sc.ScriptID == a.body.ScriptID)
+		if inStory && (len(wanted) == 0 || wanted[sc.ID]) {
+			next = append(next, sc)
+		}
+	}
+	sort.SliceStable(next, func(i, j int) bool { return next[i].SceneOrder < next[j].SceneOrder })
+	a.scenes = next
+}
+
+// bindFrozenContext pins the autopilot run's project ID and freezes resolved media routes at start
+// so changing active project or Settings in another tab doesn't destabilize an active run.
+func (a *autopilotRunner) bindFrozenContext(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, projectIDKey{}, a.project)
+	if _, ok := ctx.Value(mediaRoutesKey{}).(map[string]mediaRoute); !ok {
+		if selections, err := a.s.routes().MediaSelections(); err == nil {
+			frozen := map[string]mediaRoute{}
+			for _, kind := range []string{"image", "reference", "video"} {
+				choice := selections[kind]
+				if choice.Provider == "" {
+					continue
+				}
+				if _, endpoint, err := a.s.routes().Media(choice.Provider, choice.Model, ""); err == nil {
+					frozen[kind] = mediaRoute{Provider: choice.Provider, Model: choice.Model, Endpoint: endpoint}
+				}
+			}
+			if len(frozen) > 0 {
+				ctx = context.WithValue(ctx, mediaRoutesKey{}, frozen)
+			}
+		}
+	}
+	return ctx
+}
+
+func (a *autopilotRunner) currentSteer() opSteerState {
+	if a.op == nil || a.op.ID == "" {
+		return opSteerState{}
+	}
+	st := a.s.loadOpSteer(a.op.ID)
+	if st.Note != "" && st.Note != a.lastNote {
+		a.lastNote = st.Note
+		a.stage("Steering note applied: " + st.Note)
+	}
+	return st
+}
+
+func (a *autopilotRunner) checkSteerPause(nextStage string) (any, bool) {
+	if a.op == nil || a.op.ID == "" {
+		return nil, false
+	}
+	st := a.currentSteer()
+	if !st.PauseAfterStage {
+		return nil, false
+	}
+	a.s.consumePauseAfterStage(a.op.ID)
+	photos := a.collectedScenePhotos()
+	refs := a.collectedReferences()
+	summary := fmt.Sprintf("Paused cleanly before %s as requested. All work completed so far is saved.", nextStage)
+	if st.Note != "" {
+		summary += " Note: " + st.Note
+	}
+	return map[string]any{
+		"stage":                 "Paused before " + nextStage,
+		"phase":                 "paused",
+		"step":                  a.step,
+		"total_steps":           a.totalSteps,
+		"awaiting_confirmation": true,
+		"checkpoint":            "steered_pause",
+		"next_stage":            nextStage,
+		"steering_note":         st.Note,
+		"script_id":             a.body.ScriptID,
+		"videos_only":           a.body.VideosOnly,
+		"photos":                photos,
+		"references":            refs,
+		"history":               a.history,
+		"summary":               summary,
+	}, true
+}
+
+func (a *autopilotRunner) completedSceneSet() map[string]bool {
+	jobs, _ := a.s.database.ListRenderJobs(a.project)
+	done := completedSceneRenders(jobs)
+	for sid := range a.s.selectedSceneClipJobs(jobs) {
+		done[sid] = true
+	}
+	return done
+}
+
 // run goes through the stages in order and returns the operation's result.
 func (a *autopilotRunner) run(ctx context.Context) (any, error) {
+	if a.op != nil && a.op.ID != "" {
+		defer a.s.clearOpSteer(a.op.ID)
+	}
+	ctx = a.bindFrozenContext(ctx)
+
 	checkCanceled := func(detail string) (any, error) {
 		if ctx.Err() != nil {
 			return a.interruptedResult(ctx, detail), context.Canceled
 		}
 		return nil, nil
 	}
+	a.reloadScenesFromDB(false)
 	adopted, stuck, err := a.askAboutEarlierRequests(ctx)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
@@ -448,14 +584,24 @@ func (a *autopilotRunner) run(ctx context.Context) (any, error) {
 	if res, ce := checkCanceled("Stopped before preparing scripts."); ce != nil {
 		return res, ce
 	}
-	if err = a.fitScripts(ctx, adopted); err != nil {
-		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			return a.interruptedResult(ctx, "Stopped while fitting scripts."), context.Canceled
+	a.reloadScenesFromDB(false)
+	if res, paused := a.checkSteerPause("preparing scripts"); paused {
+		return res, nil
+	}
+	if !steerSkipsStep(a.currentSteer(), "scripts") {
+		if err = a.fitScripts(ctx, adopted); err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return a.interruptedResult(ctx, "Stopped while fitting scripts."), context.Canceled
+			}
+			return nil, err
 		}
-		return nil, err
 	}
 	if res, ce := checkCanceled("Stopped before preparing references."); ce != nil {
 		return res, ce
+	}
+	a.reloadScenesFromDB(false)
+	if res, paused := a.checkSteerPause("preparing references"); paused {
+		return res, nil
 	}
 	// Real people become fictional stand-ins before any picture or clip is paid for:
 	// video services refuse them (real_people.go).
@@ -467,19 +613,21 @@ func (a *autopilotRunner) run(ctx context.Context) (any, error) {
 		}
 		return nil, err
 	}
-	if err = a.makeCharacterPictures(ctx); err != nil {
-		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			return a.interruptedResult(ctx, "Stopped while generating character reference sheets. Completed pictures are saved."), context.Canceled
+	if !steerSkipsStep(a.currentSteer(), "references") {
+		if err = a.makeCharacterPictures(ctx); err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return a.interruptedResult(ctx, "Stopped while generating character reference sheets. Completed pictures are saved."), context.Canceled
+			}
+			return nil, err
 		}
-		return nil, err
-	}
-	if err = a.makeReferenceAssets(ctx); err != nil {
-		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			return a.interruptedResult(ctx, "Stopped while generating scene reference images. Completed pictures are saved."), context.Canceled
+		if err = a.makeReferenceAssets(ctx); err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return a.interruptedResult(ctx, "Stopped while generating scene reference images. Completed pictures are saved."), context.Canceled
+			}
+			return nil, err
 		}
-		return nil, err
 	}
-	if !a.body.JoinOnly && !a.body.KeyframesOnly && a.s.voiceAutoLock() {
+	if !a.body.JoinOnly && !a.body.KeyframesOnly && !steerSkipsStep(a.currentSteer(), "voices") && a.s.voiceAutoLock() {
 		a.setPhase("voices", 2, "Locking consistent voices for every character")
 		if _, voiceErr := a.s.ensureAutoVoiceLock(ctx, a.project, a.scenes, "", true); voiceErr != nil {
 			a.notes.voiceWarning = voiceErr.Error()
@@ -488,21 +636,29 @@ func (a *autopilotRunner) run(ctx context.Context) (any, error) {
 	if res, ce := checkCanceled("Stopped before generating scene keyframes. Reference images made so far are saved."); ce != nil {
 		return res, ce
 	}
+	a.reloadScenesFromDB(false)
+	if res, paused := a.checkSteerPause("making opening keyframes"); paused {
+		return res, nil
+	}
 	// Keyframes come before the picture check, so it sees them, and before any clip.
-	if err = a.makeKeyframes(ctx, adopted); err != nil {
-		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			return a.interruptedResult(ctx, "Stopped while making opening keyframes. Pictures made so far are saved."), context.Canceled
+	if !steerSkipsStep(a.currentSteer(), "keyframes") {
+		if err = a.makeKeyframes(ctx, adopted); err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return a.interruptedResult(ctx, "Stopped while making opening keyframes. Pictures made so far are saved."), context.Canceled
+			}
+			return nil, err
 		}
-		return nil, err
 	}
 	if res, ce := checkCanceled("Stopped before picture quality checks. Pictures made so far are saved."); ce != nil {
 		return res, ce
 	}
-	if flagged, err := a.checkPictures(ctx); err != nil {
-		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			return a.interruptedResult(ctx, "Stopped during picture quality checks. Pictures made so far are saved."), context.Canceled
+	if !steerSkipsStep(a.currentSteer(), "check_pictures") {
+		if flagged, err := a.checkPictures(ctx); err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return a.interruptedResult(ctx, "Stopped during picture quality checks. Pictures made so far are saved."), context.Canceled
+			}
+			return flagged, err
 		}
-		return flagged, err
 	}
 	if res, ce := checkCanceled("Stopped after preparing pictures. No video credits were spent."); ce != nil {
 		return res, ce
@@ -513,12 +669,16 @@ func (a *autopilotRunner) run(ctx context.Context) (any, error) {
 	if a.body.ConfirmVisuals && !a.body.JoinOnly {
 		return a.visualsCheckpointResult(ctx), nil
 	}
-	if !a.body.FullAuto && !a.body.JoinOnly {
+	a.reloadScenesFromDB(false)
+	if res, paused := a.checkSteerPause("video rendering"); paused {
+		return res, nil
+	}
+	if !a.body.FullAuto && !a.body.JoinOnly && !a.body.ResyncExport {
 		if problem, _ := a.s.autopilotStoryboardProblem(ctx, a.project, a.scenes); problem != "" {
 			return nil, fmt.Errorf("%s", problem)
 		}
 	}
-	if a.body.FullAuto && !a.body.JoinOnly {
+	if a.body.FullAuto && !a.body.JoinOnly && !steerSkipsStep(a.currentSteer(), "sound") {
 		// The AI decides the story's sound once, before any clip is made: what each
 		// clip's ambience is, and the one music bed the edit lays under the film.
 		a.setPhase("sound", 4, "Planning the sound")
@@ -560,41 +720,51 @@ func (a *autopilotRunner) run(ctx context.Context) (any, error) {
 	if res, ce := checkCanceled("Stopped after scene videos completed. Clips are saved."); ce != nil {
 		return res, ce
 	}
-	if a.body.FullAuto {
+	a.reloadScenesFromDB(a.body.ResyncExport)
+	if res, paused := a.checkSteerPause("clip checks and export"); paused {
+		return res, nil
+	}
+	if a.body.FullAuto && !steerSkipsStep(a.currentSteer(), "check_clips") {
 		a.setPhase("check_clips", 6, "Checking every clip: its pictures, and its speech when it has its own sound")
 	}
-	if flagged := a.checkClips(ctx); len(flagged) > 0 {
-		if res, ce := checkCanceled("Stopped during clip review. Clips are saved."); ce != nil {
-			return res, ce
-		}
-		flagged, stuck, err := a.retryClipSpeech(ctx, flagged)
-		if err != nil {
-			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-				return a.interruptedResult(ctx, "Stopped during automatic speech repair."), context.Canceled
+	if !steerSkipsStep(a.currentSteer(), "check_clips") {
+		if flagged := a.checkClips(ctx); len(flagged) > 0 {
+			if res, ce := checkCanceled("Stopped during clip review. Clips are saved."); ce != nil {
+				return res, ce
 			}
-			return stuck, err
-		}
-		if len(flagged) > 0 {
-			flagged, stuck, err = a.retryClipVisual(ctx, flagged)
+			flagged, stuck, err := a.retryClipSpeech(ctx, flagged)
 			if err != nil {
 				if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-					return a.interruptedResult(ctx, "Stopped during automatic visual retry."), context.Canceled
+					return a.interruptedResult(ctx, "Stopped during automatic speech repair."), context.Canceled
 				}
 				return stuck, err
 			}
-		}
-		if len(flagged) > 0 {
-			// The clips that passed are approved now; the flagged ones wait for the user.
-			_, _ = a.approveRunClips() // a failed approval is shown by Approve all later
-			result := a.clipReviewResult(flagged)
-			result["approval"] = a.notes.approval
-			result["history"] = a.history
-			result["summary"] = a.summary(false) + " The final video was not rendered: the clips listed need your review first."
-			return result, nil
+			if len(flagged) > 0 {
+				flagged, stuck, err = a.retryClipVisual(ctx, flagged)
+				if err != nil {
+					if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+						return a.interruptedResult(ctx, "Stopped during automatic visual retry."), context.Canceled
+					}
+					return stuck, err
+				}
+			}
+			if len(flagged) > 0 {
+				// The clips that passed are approved now; the flagged ones wait for the user.
+				_, _ = a.approveRunClips() // a failed approval is shown by Approve all later
+				result := a.clipReviewResult(flagged)
+				result["approval"] = a.notes.approval
+				result["history"] = a.history
+				result["summary"] = a.summary(false) + " The final video was not rendered: the clips listed need your review first."
+				return result, nil
+			}
 		}
 	}
 	if res, ce := checkCanceled("Stopped before approving clips. Rendered clips are saved."); ce != nil {
 		return res, ce
+	}
+	a.reloadScenesFromDB(a.body.ResyncExport)
+	if len(a.scenes) == 0 {
+		return nil, fmt.Errorf("no scenes left in run")
 	}
 	report, err := a.approveRunClips()
 	if err != nil {
@@ -617,6 +787,9 @@ func (a *autopilotRunner) run(ctx context.Context) (any, error) {
 	}
 	if a.body.ConfirmExport && !a.body.JoinOnly {
 		return a.exportCheckpointResult(ctx, report), nil
+	}
+	if res, paused := a.checkSteerPause("final export"); paused {
+		return res, nil
 	}
 	if res, ce := checkCanceled("Stopped before joining and exporting. Approved clips are saved."); ce != nil {
 		return res, ce
@@ -702,8 +875,15 @@ func (a *autopilotRunner) makeCharacterPictures(ctx context.Context) error {
 	if (!a.body.CharacterPictures && !a.body.ConfirmVisuals) || a.body.JoinOnly {
 		return nil
 	}
+	var doneMap map[string]bool
+	if a.body.ResyncExport && len(a.body.SceneIDs) == 0 {
+		doneMap = a.completedSceneSet()
+	}
 	cast := map[string]bool{}
 	for _, scene := range a.scenes {
+		if doneMap[scene.ID] {
+			continue
+		}
 		for _, id := range models.IDList(scene.CharacterIDsJSON) {
 			cast[id] = true
 		}
@@ -752,6 +932,10 @@ func (a *autopilotRunner) makeReferenceAssets(ctx context.Context) error {
 	if a.s.localTextProblem(ctx, "plan scene reference assets") != "" || a.s.referenceImageProblem(ctx) != "" {
 		return nil
 	}
+	var doneMap map[string]bool
+	if a.body.ResyncExport && len(a.body.SceneIDs) == 0 {
+		doneMap = a.completedSceneSet()
+	}
 	for i := range a.scenes {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -760,6 +944,9 @@ func (a *autopilotRunner) makeReferenceAssets(ctx context.Context) error {
 			return err
 		}
 		sc := &a.scenes[i]
+		if doneMap[sc.ID] {
+			continue
+		}
 		hasLocation := false
 		for _, id := range a.s.sceneBoundAssets(sc) {
 			if asset, err := a.s.database.GetAsset(id); err == nil && isLocationType(asset.Type) && models.ReferenceApproved(asset.MetadataJSON) {
@@ -802,6 +989,10 @@ func (a *autopilotRunner) makeReferenceAssets(ctx context.Context) error {
 func (a *autopilotRunner) startSceneVideos(ctx context.Context, adopted map[string][]string) (map[string][]string, any, error) {
 	scenes := a.scenes
 	waiting := map[string][]string{} // scene id → job ids
+	var doneMap map[string]bool
+	if a.body.ResyncExport && len(a.body.SceneIDs) == 0 {
+		doneMap = a.completedSceneSet()
+	}
 	for i := range scenes {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -809,6 +1000,9 @@ func (a *autopilotRunner) startSceneVideos(ctx context.Context, adopted map[stri
 		scene := &scenes[i]
 		if err := a.sameProject(); err != nil {
 			return nil, nil, err
+		}
+		if a.body.ResyncExport && len(a.body.SceneIDs) == 0 && len(adopted[scene.ID]) == 0 && doneMap[scene.ID] {
+			continue
 		}
 		if a.s.soundMode(a.project) == soundVoiceFirst && len(adopted[scene.ID]) == 0 {
 			// Voice first: the scene's speech is made before its clips, which lip-sync to it.
@@ -1039,7 +1233,7 @@ func (a *autopilotRunner) joinAndExport(ctx context.Context) (any, error) {
 		return nil, err
 	}
 	var aiEdit map[string]any
-	if a.body.FullAuto {
+	if a.body.FullAuto && !steerSkipsStep(a.currentSteer(), "ai_edit") {
 		revision, aiEdit = a.aiEditOnce(ctx, revision)
 	}
 	if err := ctx.Err(); err != nil {

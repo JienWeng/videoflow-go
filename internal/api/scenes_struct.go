@@ -29,7 +29,7 @@ type sceneBriefPatch struct {
 
 func (s *Server) cancelRenderJobBestEffort(jobID string) {
 	if s.workers != nil {
-		// Phase 2 adds per-job WorkerPool.CancelJob; DB cancellation stops unsubmitted jobs now.
+		s.workers.CancelJob(jobID)
 	}
 	job, err := s.database.GetRenderJob(jobID)
 	if err != nil || !job.Active() {

@@ -310,15 +310,6 @@ func (s *Server) redrawStandIns(ctx context.Context, made []standIn, stage func(
 	return nil
 }
 
-// reloadScenes reads the run's scenes again after their texts changed.
-func (a *autopilotRunner) reloadScenes() {
-	for i := range a.scenes {
-		if fresh, err := a.s.database.GetScene(a.scenes[i].ID); err == nil {
-			a.scenes[i] = *fresh
-		}
-	}
-}
-
 // safetyRefusedScenes are the run's scenes one of whose waited-on videos was refused
 // for safety (or with Google's bare INVALID_ARGUMENT) and that had no stand-in retry yet.
 func (a *autopilotRunner) safetyRefusedScenes(waiting map[string][]string) []models.Scene {

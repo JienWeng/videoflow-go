@@ -42,6 +42,7 @@ func videoServiceLabel(provider string) string {
 func (s *Server) registerRenderRecoveryRoutes() {
 	s.router.Post("/render-jobs/{id}/check", s.handleCheckRender)
 	s.router.Post("/render-jobs/{id}/stop-waiting", s.handleStopWaitingRender)
+	s.router.Post("/render-jobs/{id}/cancel", s.handleCancelRenderJob)
 	s.router.Post("/render-jobs/clear-failed", s.handleClearFailedRenders)
 }
 
@@ -66,6 +67,33 @@ func (s *Server) handleStopWaitingRender(w http.ResponseWriter, r *http.Request)
 	if job, ok := s.projectRenderJob(w, r); ok {
 		writeJSON(w, 200, s.stopWaitingRender(job))
 	}
+}
+
+func (s *Server) handleCancelRenderJob(w http.ResponseWriter, r *http.Request) {
+	job, ok := s.projectRenderJob(w, r)
+	if !ok {
+		return
+	}
+	if !job.Active() {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"job_id":           job.ID,
+			"status":           job.Status,
+			"canceled":         job.Status == models.StatusCanceled,
+			"already_finished": true,
+		})
+		return
+	}
+	s.cancelRenderJobBestEffort(job.ID)
+	fresh, _ := s.database.GetRenderJob(job.ID)
+	status := models.StatusCanceled
+	if fresh != nil {
+		status = fresh.Status
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"job_id":   job.ID,
+		"status":   status,
+		"canceled": true,
+	})
 }
 
 // checkUncertainRender asks the video service once about an uncertain job. It is free:

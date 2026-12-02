@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -1564,12 +1565,84 @@ func (s *Server) applySpokenLinesOp(projectID string, scene *models.Scene, op *a
 	}
 }
 
-// Stubs in Phase 1; fleshed out in Phase 2 (`generation.go` & `autopilot.go`) so Phase 1 compiles cleanly.
 type opSteerPatch struct {
 	PauseAfterStage *bool    `json:"pause_after_stage,omitempty"`
 	SkipSceneIDs    []string `json:"skip_scene_ids,omitempty"`
 	SkipSteps       []string `json:"skip_steps,omitempty"`
 	Note            string   `json:"note,omitempty"`
+}
+
+type opSteerState struct {
+	OpID            string   `json:"op_id"`
+	PauseAfterStage bool     `json:"pause_after_stage"`
+	SkipSceneIDs    []string `json:"skip_scene_ids,omitempty"`
+	SkipSteps       []string `json:"skip_steps,omitempty"`
+	Note            string   `json:"note,omitempty"`
+	UpdatedAt       string   `json:"updated_at,omitempty"`
+}
+
+type opSteerSlot struct {
+	mu    sync.Mutex
+	state opSteerState
+}
+
+func (s *Server) steerSlot(opID string) *opSteerSlot {
+	raw, _ := s.opSteers.LoadOrStore(opID, &opSteerSlot{state: opSteerState{OpID: opID}})
+	return raw.(*opSteerSlot)
+}
+
+func (s *Server) loadOpSteer(opID string) opSteerState {
+	raw, ok := s.opSteers.Load(opID)
+	if !ok {
+		return opSteerState{OpID: opID}
+	}
+	slot := raw.(*opSteerSlot)
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	cp := slot.state
+	cp.SkipSceneIDs = append([]string{}, slot.state.SkipSceneIDs...)
+	cp.SkipSteps = append([]string{}, slot.state.SkipSteps...)
+	return cp
+}
+
+func (s *Server) consumePauseAfterStage(opID string) {
+	raw, ok := s.opSteers.Load(opID)
+	if !ok {
+		return
+	}
+	slot := raw.(*opSteerSlot)
+	slot.mu.Lock()
+	slot.state.PauseAfterStage = false
+	slot.mu.Unlock()
+}
+
+func (s *Server) clearOpSteer(opID string) {
+	s.opSteers.Delete(opID)
+}
+
+func steerSkipsStep(st opSteerState, name string) bool {
+	want := strings.ToLower(strings.TrimSpace(name))
+	for _, s := range st.SkipSteps {
+		if strings.ToLower(strings.TrimSpace(s)) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeUniqueStrings(base, extra []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(base)+len(extra))
+	for _, list := range [][]string{base, extra} {
+		for _, item := range list {
+			item = strings.TrimSpace(item)
+			if item != "" && !seen[item] {
+				seen[item] = true
+				out = append(out, item)
+			}
+		}
+	}
+	return out
 }
 
 func (s *Server) cancelOpByID(projectID, opID string, cancelRenderJobs bool) (*models.Op, error) {
@@ -1580,18 +1653,6 @@ func (s *Server) cancelOpByID(projectID, opID string, cancelRenderJobs bool) (*m
 	if op.ProjectID != nil && *op.ProjectID != projectID {
 		return nil, fmt.Errorf("operation belongs to another project")
 	}
-	if op.Status == models.StatusSucceeded || op.Status == models.StatusFailed || op.Status == models.StatusCanceled {
-		return op, nil
-	}
-	if fn, ok := s.opCancels.Load(opID); ok {
-		fn.(context.CancelFunc)()
-	} else {
-		op.Status = models.StatusCanceled
-		msg := "Stopped by user."
-		op.Error = &msg
-		_ = s.database.UpdateOp(opID, op.Status, op.ResultJSON, &msg)
-		s.broker.Publish(map[string]any{"type": "op_done", "op_id": opID, "kind": op.Kind, "status": op.Status, "error": msg, "project_id": projectID})
-	}
 	if cancelRenderJobs {
 		jobs, _ := s.database.ListRenderJobs(projectID)
 		for _, j := range jobs {
@@ -1599,6 +1660,26 @@ func (s *Server) cancelOpByID(projectID, opID string, cancelRenderJobs bool) (*m
 				s.cancelRenderJobBestEffort(j.ID)
 			}
 		}
+	}
+	if op.Status == models.StatusSucceeded || op.Status == models.StatusFailed || op.Status == models.StatusCanceled {
+		return op, nil
+	}
+	if fn, ok := s.opCancels.Load(opID); ok {
+		s.broker.Publish(map[string]any{
+			"type":   "op_progress",
+			"op_id":  opID,
+			"kind":   op.Kind,
+			"status": models.StatusRunning,
+			"stage":  "Stopping…",
+			"phase":  "stopping",
+		})
+		fn.(context.CancelFunc)()
+	} else {
+		op.Status = models.StatusCanceled
+		msg := "Stopped by user."
+		op.Error = &msg
+		_ = s.database.UpdateOp(opID, op.Status, op.ResultJSON, &msg)
+		s.broker.Publish(map[string]any{"type": "op_done", "op_id": opID, "kind": op.Kind, "status": op.Status, "error": msg, "project_id": projectID})
 	}
 	fresh, _ := s.database.GetOp(opID)
 	if fresh != nil {
@@ -1608,12 +1689,39 @@ func (s *Server) cancelOpByID(projectID, opID string, cancelRenderJobs bool) (*m
 }
 
 func (s *Server) applyOpSteer(projectID, opID string, patch opSteerPatch) map[string]any {
-	_ = projectID
+	slot := s.steerSlot(opID)
+	slot.mu.Lock()
+	slot.state.OpID = opID
+	if patch.PauseAfterStage != nil {
+		slot.state.PauseAfterStage = *patch.PauseAfterStage
+	}
+	if len(patch.SkipSceneIDs) > 0 {
+		slot.state.SkipSceneIDs = mergeUniqueStrings(slot.state.SkipSceneIDs, patch.SkipSceneIDs)
+	}
+	if len(patch.SkipSteps) > 0 {
+		slot.state.SkipSteps = mergeUniqueStrings(slot.state.SkipSteps, patch.SkipSteps)
+	}
+	if strings.TrimSpace(patch.Note) != "" {
+		slot.state.Note = strings.TrimSpace(patch.Note)
+	}
+	slot.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	cp := slot.state
+	cp.SkipSceneIDs = append([]string{}, slot.state.SkipSceneIDs...)
+	cp.SkipSteps = append([]string{}, slot.state.SkipSteps...)
+	slot.mu.Unlock()
+
+	s.broker.Publish(map[string]any{
+		"type":       "op_steered",
+		"op_id":      opID,
+		"project_id": projectID,
+		"steer":      cp,
+	})
 	return map[string]any{
-		"op_id":             opID,
-		"pause_after_stage": patch.PauseAfterStage,
-		"skip_scene_ids":    patch.SkipSceneIDs,
-		"skip_steps":        patch.SkipSteps,
-		"note":              patch.Note,
+		"op_id":             cp.OpID,
+		"pause_after_stage": cp.PauseAfterStage,
+		"skip_scene_ids":    cp.SkipSceneIDs,
+		"skip_steps":        cp.SkipSteps,
+		"note":              cp.Note,
+		"updated_at":        cp.UpdatedAt,
 	}
 }

@@ -183,9 +183,13 @@ func (a *autopilotRunner) makeKeyframes(ctx context.Context, adopted map[string]
 		inRun[sc.ID] = true
 	}
 	needs, reused, references := []int{}, 0, 0
+	var doneMap map[string]bool
+	if a.body.ResyncExport && len(a.body.SceneIDs) == 0 {
+		doneMap = a.completedSceneSet()
+	}
 	for i := range a.scenes {
 		scene := &a.scenes[i]
-		if len(adopted[scene.ID]) > 0 {
+		if len(adopted[scene.ID]) > 0 || doneMap[scene.ID] {
 			continue
 		}
 		plan, err := a.s.sceneProductionPlan(ctx, scene)
@@ -231,6 +235,9 @@ func (a *autopilotRunner) makeKeyframes(ctx context.Context, adopted map[string]
 			} else {
 				note = styleContinuityNote(previous, fromClip)
 			}
+		}
+		if noteSteer := strings.TrimSpace(a.currentSteer().Note); noteSteer != "" {
+			note += "\nDirector steering note: " + noteSteer
 		}
 		text := fmt.Sprintf("Making keyframe %d of %d: the opening picture of “%s”, which its video starts from", n+1, len(needs), scene.Title)
 		if previous != "" {

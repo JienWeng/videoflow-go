@@ -38,6 +38,8 @@ type WorkerPool struct {
 	pollInterval        time.Duration
 	activeMu            sync.Mutex
 	active              map[string]bool
+	cancelMu            sync.Mutex
+	jobCancels          map[string]context.CancelFunc
 }
 
 func NewWorkerPool(cfg *config.Config, database *db.DB, broker *events.Broker, mediaEngine *media.MediaEngine) *WorkerPool {
@@ -53,6 +55,7 @@ func NewWorkerPool(cfg *config.Config, database *db.DB, broker *events.Broker, m
 		cancel:       cancel,
 		pollInterval: 5 * time.Second,
 		active:       make(map[string]bool),
+		jobCancels:   make(map[string]context.CancelFunc),
 	}
 }
 
@@ -135,8 +138,19 @@ func (w *WorkerPool) processJob(jobID string) (resultErr error) {
 		job.Error = &message
 		return w.database.UpdateRenderJob(job)
 	}
+	if job.Status == models.StatusCanceled {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(w.ctx, 30*time.Minute)
-	defer cancel()
+	w.cancelMu.Lock()
+	w.jobCancels[jobID] = cancel
+	w.cancelMu.Unlock()
+	defer func() {
+		w.cancelMu.Lock()
+		delete(w.jobCancels, jobID)
+		w.cancelMu.Unlock()
+		cancel()
+	}()
 	defer func() { w.recordJobOutcome(job, resultErr) }()
 	resolver := routing.Resolver{Config: w.cfg, DB: w.database}
 	client, err := w.resolveJobClient(job, resolver)
@@ -167,8 +181,34 @@ func (w *WorkerPool) updateJobProgress(job *models.RenderJob, status, stage, pro
 	return nil
 }
 
-// recordJobOutcome notes the service's answer and saves a failure on the job.
+// CancelJob interrupts an in-flight render job's worker context if active on this pool.
+func (w *WorkerPool) CancelJob(jobID string) bool {
+	w.cancelMu.Lock()
+	cancel := w.jobCancels[jobID]
+	w.cancelMu.Unlock()
+	if cancel == nil {
+		return false
+	}
+	cancel()
+	return true
+}
+
+// recordJobOutcome notes the service's answer and saves a failure or cancelation on the job.
 func (w *WorkerPool) recordJobOutcome(job *models.RenderJob, resultErr error) {
+	if fresh, err := w.database.GetRenderJob(job.ID); err == nil && fresh != nil && fresh.Status == models.StatusCanceled {
+		job.Status = models.StatusCanceled
+		return
+	}
+	if errors.Is(resultErr, context.Canceled) {
+		if w.ctx.Err() == nil && job.Status != models.StatusCanceled {
+			msg := "Canceled by user."
+			job.Error = &msg
+			if err := w.updateJobProgress(job, models.StatusCanceled, models.StatusCanceled, msg); err != nil {
+				log.Printf("persist render cancel: %v", err)
+			}
+		}
+		return
+	}
 	// A service that refuses its key or says the account is empty stops counting as
 	// connected right away; a finished video shows it works again.
 	if resultErr != nil || job.Status == models.StatusSucceeded {
@@ -250,6 +290,9 @@ func (w *WorkerPool) submitRender(ctx context.Context, job *models.RenderJob, cl
 
 	id, e := client.CreateVideo(ctx, upstreamPayload)
 	if e != nil {
+		if errors.Is(e, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return false, context.Canceled
+		}
 		var rejected *providers.HTTPError
 		if errors.As(e, &rejected) && rejected.Status >= 400 && rejected.Status < 500 && rejected.Status != 408 && rejected.Status != 409 {
 			return false, e
@@ -522,6 +565,9 @@ func (w *WorkerPool) pollRender(ctx context.Context, job *models.RenderJob, clie
 		}
 		status, urls, e := client.GetVideo(ctx, *job.ProviderJobID)
 		if e != nil {
+			if errors.Is(e, context.Canceled) || ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if status == models.StatusFailed {
 				job.Status = models.StatusFailed
 				return e
