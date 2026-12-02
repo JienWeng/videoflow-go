@@ -41,3 +41,67 @@ test('all direct CRUD chat actions remain supported and normalize cleanly', () =
     assert.equal(normalizeChatIntent({ action }).action, action);
   }
 });
+
+test('all Phase 1-3 extended actions and steps[] normalize cleanly', () => {
+  const extended = [
+    'create_scene',
+    'update_scene',
+    'update_scene_production',
+    'split_scene',
+    'merge_scenes',
+    'duplicate_scene',
+    'rename_episode',
+    'conversationalize_scenes',
+    'update_shot',
+    'split_shot',
+    'merge_shots',
+    'duplicate_shot',
+    'update_spoken_lines',
+    'fit_script_duration',
+    'review_asset',
+    'regenerate_asset',
+    'recognise_asset',
+    'select_storyboard',
+    'select_take',
+    'run_selfcheck',
+    'accept_selfcheck',
+    'undo_edit',
+    'cancel_op',
+    'cancel_render_job',
+    'steer_op',
+    'update_settings',
+    'update_style',
+    'update_brand',
+    'generate_character_bible',
+    'assign_voice',
+    'auto_assign_voices',
+    'update_voice_preferences',
+    'resync_export',
+    'edit_timeline',
+    'generate_captions',
+    'localize_captions',
+    'generate_voiceover',
+    'accept_ai_edit',
+    'discard_ai_edit',
+    'listen_composition',
+    'export_composition',
+    'open_voices',
+    'watch_videos',
+    'open_settings'
+  ];
+  for (const action of extended) {
+    assert.equal(normalizeChatIntent({ action }).action, action);
+  }
+
+  const compound = normalizeChatIntent({
+    action: 'create_scene',
+    steps: [
+      { action: 'create_scene' },
+      { action: 'create_script' },
+      { action: 'invented_bad_step' }
+    ]
+  });
+  assert.equal(compound.steps?.[0].action, 'create_scene');
+  assert.equal(compound.steps?.[1].action, 'generate_script');
+  assert.equal(compound.steps?.[2].action, 'unknown');
+});

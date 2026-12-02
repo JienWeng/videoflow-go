@@ -32,6 +32,8 @@ export type Clip = {
   original_duration?: number;
   width?: number;
   height?: number;
+  transition?: '' | 'none' | 'crossfade' | 'fade_black';
+  transition_duration?: number;
 };
 
 export type Cue = {
@@ -177,6 +179,7 @@ export type AIEditResult = {
   video_url?: string;
   asset_id?: string;
   script_id: string;
+  warnings?: string[];
 };
 
 /** A spoken line VoiceoverPanel hands the editor to place on the audio track. */

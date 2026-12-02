@@ -84,9 +84,12 @@ function formatDetail(detail: unknown): string {
   return String(detail);
 }
 
-function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+export type RequestOptions = { signal?: AbortSignal };
+
+function request<T>(method: string, path: string, body?: unknown, options?: RequestOptions): Promise<T> {
   return fetch(`${API_BASE}${path}`, {
     method,
+    ...(options?.signal ? { signal: options.signal } : {}),
     ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   }).then(r => handle<T>(r));
 }
@@ -106,9 +109,14 @@ function cloneValue<T>(value: T): T {
 
 /** Response bodies are typed by the caller: `get<Scene[]>('/scenes')`.
  * Concurrent identical GET calls share one in-flight request while cloning
- * results so separate components never alias mutable state.
+ * results so separate components never alias mutable state. Requests with a
+ * caller-specific AbortSignal bypass shared coalescing so aborting one caller
+ * cannot cancel another.
  */
-export function get<T = unknown>(path: string): Promise<T> {
+export function get<T = unknown>(path: string, options?: RequestOptions): Promise<T> {
+  if (options?.signal) {
+    return request<T>('GET', path, undefined, options).then(val => cloneValue(val));
+  }
   const existing = inFlightGet.get(path);
   if (existing) {
     return existing.then(val => cloneValue(val as T));
@@ -121,7 +129,7 @@ export function get<T = unknown>(path: string): Promise<T> {
 }
 
 // Keep the same request key after a lost response, including page reloads.
-async function localPost<T>(path: string, body?: unknown): Promise<T> {
+async function localPost<T>(path: string, body?: unknown, options?: RequestOptions): Promise<T> {
   const payload = body === undefined ? undefined : JSON.stringify(body);
   const bytes = new TextEncoder().encode(path + ':' + (payload ?? ''));
   let fingerprint: string;
@@ -147,6 +155,7 @@ async function localPost<T>(path: string, body?: unknown): Promise<T> {
   }
   const response = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
+    ...(options?.signal ? { signal: options.signal } : {}),
     headers: { ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }), 'Idempotency-Key': key },
     body: payload
   });
@@ -157,16 +166,79 @@ async function localPost<T>(path: string, body?: unknown): Promise<T> {
   }
   return handle<T>(response);
 }
-export const post = <T = unknown>(path: string, body?: unknown): Promise<T> => localPost<T>(path, body);
+export const post = <T = unknown>(path: string, body?: unknown, options?: RequestOptions): Promise<T> =>
+  localPost<T>(path, body, options);
 
-export const put = <T = unknown>(path: string, body: unknown): Promise<T> => request<T>('PUT', path, body);
+export const put = <T = unknown>(path: string, body: unknown, options?: RequestOptions): Promise<T> =>
+  request<T>('PUT', path, body, options);
 
-export const patch = <T = unknown>(path: string, body: unknown): Promise<T> => request<T>('PATCH', path, body);
+export const patch = <T = unknown>(path: string, body: unknown, options?: RequestOptions): Promise<T> =>
+  request<T>('PATCH', path, body, options);
 
-export const del = <T = unknown>(path: string, body?: unknown): Promise<T> => request<T>('DELETE', path, body);
+export const del = <T = unknown>(path: string, body?: unknown, options?: RequestOptions): Promise<T> =>
+  request<T>('DELETE', path, body, options);
 
-export const upload = <T = unknown>(path: string, form: FormData): Promise<T> =>
-  fetch(`${API_BASE}${path}`, { method: 'POST', body: form }).then(r => handle<T>(r));
+export const upload = <T = unknown>(path: string, form: FormData, options?: RequestOptions): Promise<T> =>
+  fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    body: form,
+    ...(options?.signal ? { signal: options.signal } : {})
+  }).then(r => handle<T>(r));
+
+export type ApplyChatPlanResponse = {
+  applied_count: number;
+  batch_revision_id?: string;
+  results: Record<string, unknown>[];
+};
+
+export const applyChatPlan = (
+  payload: { label?: string; steps: Record<string, unknown>[] },
+  options?: RequestOptions
+): Promise<ApplyChatPlanResponse> => post<ApplyChatPlanResponse>('/chat/apply-plan', payload, options);
+
+export const undoBatchRevision = (revisionId: string, options?: RequestOptions): Promise<{ reverted: number }> =>
+  post<{ reverted: number }>('/revisions/undo-batch', { revision_id: revisionId }, options);
+
+export const revertRevision = (revisionId: string, options?: RequestOptions): Promise<unknown> =>
+  post(`/revisions/${encodeURIComponent(revisionId)}/revert`, {}, options);
+
+export const cancelRenderJob = (
+  jobId: string,
+  options?: RequestOptions
+): Promise<{ job_id: string; status: string; canceled: boolean }> =>
+  post(`/render-jobs/${encodeURIComponent(jobId)}/cancel`, {}, options);
+
+export type OpSteerPayload = {
+  pause_after_stage?: boolean;
+  skip_scene_ids?: string[];
+  skip_steps?: string[];
+  note?: string;
+};
+
+export const steerOp = (
+  opId: string,
+  payload: OpSteerPayload,
+  options?: RequestOptions
+): Promise<{ op_id: string; status: string; steer: OpSteerPayload }> =>
+  post(`/ops/${encodeURIComponent(opId)}/steer`, payload, options);
+
+export const selectRenderOutput = (outputId: string, options?: RequestOptions): Promise<unknown> =>
+  post(`/outputs/${encodeURIComponent(outputId)}/select`, {}, options);
+
+export const deleteComposition = (
+  revision: string,
+  options?: RequestOptions
+): Promise<{ deleted: boolean; revision: string }> =>
+  del(`/compositions/${encodeURIComponent(revision)}`, undefined, options);
+
+export const exportCompositionCaptionsUrl = (revision: string, format: 'srt' | 'vtt', language?: string): string =>
+  `${API_BASE}/compositions/${encodeURIComponent(revision)}/captions.${format}${language ? `?language=${encodeURIComponent(language)}` : ''}`;
+
+export const importCompositionCaptions = (
+  payload: { text: string; revision?: string },
+  options?: RequestOptions
+): Promise<{ cues: Array<{ id: string; utterance_id: string; start: number; end: number; text: string }> }> =>
+  post('/compositions/captions/import', payload, options);
 
 /** Map a stored file_path (absolute or relative) onto the /storage mount. */
 export function mediaUrl(filePath: string | null | undefined): string | null {

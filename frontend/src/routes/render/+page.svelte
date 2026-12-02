@@ -192,13 +192,13 @@
       .catch(e => (error = e.message))
       .finally(() => (loaded = true));
     const ticker = setInterval(() => (now = Date.now()), 1000);
-    const unsubscribe = subscribeJobs(
-      () => refresh().catch(() => {}),
-      () => refresh().catch(() => {})
-    );
+    const onMutated = () => void refresh().catch(() => {});
+    const unsubscribe = subscribeJobs(onMutated, onMutated);
+    window.addEventListener('videoflow-workspace-mutated', onMutated);
     return () => {
       clearInterval(ticker);
       unsubscribe();
+      window.removeEventListener('videoflow-workspace-mutated', onMutated);
     };
   });
 

@@ -231,6 +231,7 @@
     });
   }
   let selected = $state<Node | null>(null);
+  let storySelectedScene = $state<{ id: string; title: string } | null>(null);
   let overview: ProjectOverview | undefined = $state();
   const workspace = $derived(
     (page.state as { studioView?: 'overview' | 'studio' | 'story' | 'edit' }).studioView ??
@@ -257,9 +258,11 @@
     nodeCount = $state(-1),
     error = $state('');
   const context = $derived(
-    selected
-      ? { id: selected.id, kind: String(selected.data?.kind ?? ''), label: String(selected.data?.label ?? '') }
-      : null
+    workspace === 'story' && storySelectedScene
+      ? { id: storySelectedScene.id, kind: 'scene', label: storySelectedScene.title }
+      : selected
+        ? { id: selected.id, kind: String(selected.data?.kind ?? ''), label: String(selected.data?.label ?? '') }
+        : null
   );
   async function refreshStudio() {
     if (details?.hasUnsavedChanges()) {
@@ -454,7 +457,7 @@
     {#if storyMounted}
       <section
         aria-label="Story workspace"
-        class="story-pane canvas-pane min-h-0 min-w-0 flex-1 bg-background {workspace==='story'?(mobileView==='canvas'?'block':'hidden md:block'):'hidden'} {chatFocus?'md:opacity-0 md:pointer-events-none':''}"><StoryWorkspace embedded bind:this={story}/></section>
+        class="story-pane canvas-pane min-h-0 min-w-0 flex-1 bg-background {workspace==='story'?(mobileView==='canvas'?'block':'hidden md:block'):'hidden'} {chatFocus?'md:opacity-0 md:pointer-events-none':''}"><StoryWorkspace embedded bind:this={story} onselectscene={sc => (storySelectedScene = sc)} /></section>
     {/if}
     <!-- A focusable WAI-ARIA window splitter is an interactive separator. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->

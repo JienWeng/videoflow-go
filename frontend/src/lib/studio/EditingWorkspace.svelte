@@ -37,8 +37,21 @@
   import CompositionPreview from '$lib/composition/CompositionPreview.svelte';
   import { defaults, splitClip, duplicateClip, trimStart, trimEnd, contentEnd } from '$lib/composition/edits';
   import { protectDraft } from '$lib/protect-draft';
-  import { onMount, tick } from 'svelte';
-  import { get, post, upload, API_BASE, mediaUrl, thumbUrl, APIError } from '$lib/api';
+  import { onDestroy, onMount, tick } from 'svelte';
+  import {
+    get,
+    post,
+    upload,
+    deleteComposition,
+    exportCompositionCaptionsUrl,
+    importCompositionCaptions,
+    API_BASE,
+    mediaUrl,
+    thumbUrl,
+    APIError
+  } from '$lib/api';
+  import { cancelOp, runBackgroundOp } from '$lib/ops';
+  import { subscribeJobs } from '$lib/sse';
   import type { Asset, Project, Script } from '$lib/api-types';
   import type {
     Clip,
@@ -238,9 +251,22 @@
     assets = assets.map(a => (a.id === id ? { ...a, ...result.source, ...result } : a));
     return result;
   }
-  onMount(async () => {
-    void refreshIndex();
-    try {
+  const editScope = new AbortController();
+  let exportOpId = $state('');
+  let exportCancelling = $state(false);
+  onDestroy(() => editScope.abort());
+
+  onMount(() => {
+    const refreshSources = async () => {
+      try {
+        assets = await get<CompositionSource[]>('/compositions/sources');
+      } catch {}
+      void refreshIndex();
+    };
+    const unsubscribe = subscribeJobs(refreshSources, refreshSources);
+    void (async () => {
+      void refreshIndex();
+      try {
       let project: Project;
       [assets, runtime, project] = await Promise.all([
         get<CompositionSource[]>('/compositions/sources'),
@@ -353,6 +379,8 @@
     } finally {
       opening = false;
     }
+    })();
+    return () => unsubscribe();
   });
   async function add(track: 'clips' | 'audio', id: string, at?: number) {
     if (!id || busy) return;
@@ -584,9 +612,58 @@
   }
   const plainError = (e: unknown) => String(e).replace(/^\w*Error:\s*(\d{3}:\s*)?/, '');
   async function run(operation: string, retry = true): Promise<void> {
+    if (busy || exportOpId) return;
     busy = true;
     error = '';
     needsApproval = false;
+    if (operation === 'render') {
+      try {
+        await runBackgroundOp<{ log?: string; asset_url?: string; snapshots?: string[] }>(
+          `/compositions/${encodeURIComponent(revision)}/run`,
+          { operation, revision },
+          {
+            label: 'Export video',
+            signal: editScope.signal,
+            onStarted: opId => {
+              exportOpId = opId;
+              exportCancelling = false;
+            },
+            onDone: op => {
+              exportOpId = '';
+              exportCancelling = false;
+              busy = false;
+              const r = op.result_json ?? {};
+              if (r.log) log = r.log;
+              if (r.asset_url) rendered = API_BASE + r.asset_url;
+              if (r.snapshots) snapshots = r.snapshots.map(p => API_BASE + p);
+              notice = 'Rendered video added to your project assets.';
+              void refreshIndex();
+            },
+            onFail: op => {
+              exportOpId = '';
+              exportCancelling = false;
+              busy = false;
+              const r = op.result_json ?? {};
+              if (r.log) log = r.log;
+              error = op.status === 'canceled' ? 'Export stopped.' : op.error || 'Export failed.';
+            }
+          }
+        );
+      } catch (e) {
+        exportOpId = '';
+        exportCancelling = false;
+        if (retry && /source changed/.test(String(e))) {
+          busy = false;
+          const again = await save();
+          if (again) return await run(operation, false);
+          return;
+        }
+        needsApproval = e instanceof APIError && e.code === 'clips_not_approved';
+        error = plainError(e);
+        busy = false;
+      }
+      return;
+    }
     try {
       const result = await post<{ log: string; asset_url?: string; snapshots?: string[] }>(`/compositions/${revision}/run`, {
         operation,
@@ -595,7 +672,7 @@
       log = result.log;
       if (result.asset_url) rendered = API_BASE + result.asset_url;
       if (result.snapshots) snapshots = result.snapshots.map(p => API_BASE + p);
-      notice = operation === 'render' ? 'Rendered video added to your project assets.' : 'Review complete.';
+      notice = 'Review complete.';
     } catch (e) {
       // Edits saved with an older renderer are refused; save the current edit again and retry once.
       if (retry && /source changed/.test(String(e))) {
@@ -608,6 +685,36 @@
       error = plainError(e);
     } finally {
       busy = false;
+    }
+  }
+
+  async function cancelExport(): Promise<void> {
+    if (!exportOpId || exportCancelling) return;
+    exportCancelling = true;
+    try {
+      await cancelOp(exportOpId);
+    } catch (e) {
+      exportCancelling = false;
+      error = plainError(e);
+    }
+  }
+
+  async function removeRevision(rev: string): Promise<void> {
+    if (!rev || busy) return;
+    if (!window.confirm('Delete this saved edit permanently? Active exports must be stopped first.')) return;
+    try {
+      await deleteComposition(rev);
+      if (revision === rev) {
+        revision = '';
+        dirty = true;
+        const url = new URL(window.location.href);
+        url.searchParams.delete('revision');
+        window.history.replaceState({}, '', url);
+      }
+      await refreshIndex();
+      notice = 'Saved edit deleted.';
+    } catch (e) {
+      error = plainError(e);
     }
   }
 
@@ -809,6 +916,40 @@
       busy = false;
     }
   }
+
+  async function exportSubtitles(format: 'srt' | 'vtt') {
+    if (busy || !draft.captions.length) return;
+    const rev = dirty || !revision ? await save() : revision;
+    if (!rev) return;
+    const a = document.createElement('a');
+    a.href = exportCompositionCaptionsUrl(rev, format);
+    a.download = `captions.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  async function importSubtitles(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || busy) return;
+    busy = true;
+    error = '';
+    try {
+      const text = await file.text();
+      const res = await importCompositionCaptions({ text });
+      draft.captions = res.cues ?? [];
+      draft.caption_bindings = [];
+      fitLength();
+      invalidate();
+      notice = `Imported ${draft.captions.length} caption${draft.captions.length === 1 ? '' : 's'} from ${file.name}.`;
+    } catch (err) {
+      error = errorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
   function dragAsset(e: DragEvent, asset: CompositionSource) {
     e.dataTransfer?.setData('application/x-videoflow-asset', asset.id);
     e.dataTransfer?.setData('application/x-videoflow-kind-' + asset.media_kind, '1');
@@ -852,11 +993,16 @@
        class="text-xs font-normal text-muted-foreground">{savedEdits.length?`· ${savedEdits.length} saved ▾`:''}</span></summary>
    <div class="absolute left-0 top-full z-30 mt-1 w-72 rounded-lg border border-border bg-popover p-2 shadow-lg">
     {#if indexError}<p role="alert" class="p-2 text-destructive">{indexError}</p><Button size="sm" variant="ghost" onclick={refreshIndex}>Try again</Button>
-    {:else if savedEdits.length}<ul class="max-h-72 overflow-y-auto">{#each savedEdits as edit}<li><a
-      class="block rounded-md px-2 py-2 hover:bg-accent"
+    {:else if savedEdits.length}<ul class="max-h-72 overflow-y-auto">{#each savedEdits as edit (edit.revision)}<li class="flex items-start gap-1 rounded-md hover:bg-accent"><a
+      class="min-w-0 flex-1 px-2 py-2"
       data-sveltekit-reload
       href={`/?view=edit&revision=${encodeURIComponent(edit.revision)}`}>{new Date(edit.created_at).toLocaleString([], {dateStyle:'medium',timeStyle:'short'})}{edit.revision===revision?' · open now':''}<span
-        class="block text-xs text-muted-foreground">{fmt(edit.duration)} long{#if edit.ai_edit} · {savedEditLabel(edit)}{/if}</span></a></li>{/each}</ul>
+        class="block text-xs text-muted-foreground">{fmt(edit.duration)} long{#if edit.ai_edit} · {savedEditLabel(edit)}{/if}</span></a><button
+      type="button"
+      class="mt-2 mr-1 grid size-7 shrink-0 place-items-center rounded text-muted-foreground hover:bg-background hover:text-destructive"
+      aria-label={`Delete saved edit ${edit.revision.slice(0, 8)}`}
+      title="Delete saved edit"
+      onclick={() => void removeRevision(edit.revision)}><Trash2 class="size-3.5" /></button></li>{/each}</ul>
     {:else}<p class="p-2 text-muted-foreground">No saved edits yet. Press Ctrl/⌘ S or Export → Save edit to keep this one.</p>{/if}
    </div>
   </details>
@@ -1024,6 +1170,24 @@
       <p class="text-xs text-muted-foreground">Free. Uses what each scene's script says, timed to when it is heard in clips made with their own sound (estimated from the shots otherwise).</p>
       {#if scriptNote}<p role="status" class="text-xs">{scriptNote}</p>{/if}
       <Button class="w-full" variant="outline" onclick={addCaptionAt}><Plus class="size-4"/>Add caption at playhead</Button>
+      <div class="grid grid-cols-3 gap-1.5 pt-1">
+       <Button size="sm" variant="outline" disabled={busy||!draft.captions.length} onclick={() => void exportSubtitles('srt')}>
+        <Download class="size-3.5"/>SRT
+       </Button>
+       <Button size="sm" variant="outline" disabled={busy||!draft.captions.length} onclick={() => void exportSubtitles('vtt')}>
+        <Download class="size-3.5"/>VTT
+       </Button>
+       <label class="inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md border border-input bg-background px-2 text-xs font-medium hover:bg-accent {busy ? 'pointer-events-none opacity-50' : ''}">
+        <Upload class="size-3.5"/>Import
+        <input
+          type="file"
+          accept=".srt,.vtt,text/vtt,application/x-subrip,text/plain"
+          class="sr-only"
+          disabled={busy}
+          onchange={importSubtitles}
+        />
+       </label>
+      </div>
      </div>
      <label class="grid gap-1 text-xs font-medium">Caption size<select
        class="w-full min-w-0 min-h-9 rounded-md border border-border bg-background px-2 py-1.5 text-sm font-normal text-foreground tabular-nums"
@@ -1170,6 +1334,7 @@
   bind:open={exportOpen}
   {draft}
   {busy}
+  exporting={!!exportOpId}
   {dirty}
   {advancedDirty}
   {revision}
@@ -1185,6 +1350,7 @@
   {fmt}
   onsave={save}
   onrun={run}
+  oncancelExport={cancelExport}
   onapprove={approvePassedAndRender}
   onrecheckRuntime={recheckRuntime}
 />

@@ -170,6 +170,65 @@
         />
       </label>
     </div>
+    <div class="grid grid-cols-2 gap-2">
+      <label class={labelCls}>
+        Speed · {(draft.clips[selIndex].speed || 1).toFixed(2)}×
+        <input
+          class={fieldCls}
+          type="number"
+          min="0.5"
+          max="2"
+          step="0.05"
+          value={draft.clips[selIndex].speed || 1}
+          oninput={e => {
+            const raw = Number(e.currentTarget.value);
+            const clamped = Number.isFinite(raw) ? Math.max(0.5, Math.min(2, raw)) : 1;
+            draft.clips[selIndex].speed = clamped;
+            fitLength();
+            invalidate();
+          }}
+        />
+      </label>
+      <label class={labelCls}>
+        Transition in
+        <select
+          class={fieldCls}
+          value={draft.clips[selIndex].transition ?? 'none'}
+          onchange={e => {
+            const v = e.currentTarget.value as '' | 'none' | 'crossfade' | 'fade_black';
+            draft.clips[selIndex].transition = v === 'none' ? '' : v;
+            if ((v === 'crossfade' || v === 'fade_black') && !draft.clips[selIndex].transition_duration) {
+              draft.clips[selIndex].transition_duration = 0.5;
+            }
+            invalidate();
+          }}
+        >
+          <option value="none">Cut (none)</option>
+          <option value="crossfade">Crossfade</option>
+          <option value="fade_black">Fade through black</option>
+        </select>
+      </label>
+    </div>
+    {#if draft.clips[selIndex].transition === 'crossfade' || draft.clips[selIndex].transition === 'fade_black'}
+      <label class={labelCls}>
+        Transition duration (s)
+        <input
+          class={fieldCls}
+          type="number"
+          min="0.1"
+          max="2"
+          step="0.1"
+          value={draft.clips[selIndex].transition_duration ?? 0.5}
+          oninput={e => {
+            const raw = Number(e.currentTarget.value);
+            draft.clips[selIndex].transition_duration = Number.isFinite(raw)
+              ? Math.max(0.1, Math.min(2, raw))
+              : 0.5;
+            invalidate();
+          }}
+        />
+      </label>
+    {/if}
     <div class="flex flex-wrap gap-1">
       <Button size="sm" variant="outline" onclick={splitSelected}><Scissors class="size-3.5" />Split</Button>
       <Button size="sm" variant="outline" onclick={duplicateSelected}><Copy class="size-3.5" />Duplicate</Button>

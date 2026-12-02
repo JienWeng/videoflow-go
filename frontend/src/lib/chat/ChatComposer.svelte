@@ -6,14 +6,18 @@
   import { Button } from '$lib/components/ui/button';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import * as InputGroup from '$lib/components/ui/input-group';
+  import AtSign from '@lucide/svelte/icons/at-sign';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
   import Check from '@lucide/svelte/icons/check';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import Eraser from '@lucide/svelte/icons/eraser';
+  import FastForward from '@lucide/svelte/icons/fast-forward';
   import Hand from '@lucide/svelte/icons/hand';
+  import ListPlus from '@lucide/svelte/icons/list-plus';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import MessageSquare from '@lucide/svelte/icons/message-square';
+  import Music from '@lucide/svelte/icons/music';
   import Paperclip from '@lucide/svelte/icons/paperclip';
   import Rocket from '@lucide/svelte/icons/rocket';
   import SearchCheck from '@lucide/svelte/icons/search-check';
@@ -33,6 +37,11 @@
     kind: string;
     file_path: string;
   }
+  export interface MentionItem {
+    id: string;
+    kind: 'character' | 'scene' | 'asset';
+    label: string;
+  }
   export interface ComposerChip {
     label: string;
     send?: string;
@@ -44,13 +53,13 @@
   const MODE_LABEL: Record<ChatMode, string> = { manual: 'Manual', auto: 'Auto · Review', full: 'Full auto' };
   const MODE_HELP: Record<ChatMode, string> = {
     manual: 'Manual: every step waits for your click (planning, images, BG & video).',
-    auto: 'Auto (Review images): AI plans & prepares opening photo(s), then pauses for your review/tweaks before paying for video.',
-    full: 'Full auto: confirm once, then AI generates Scene 1 opening image, chains & renders all videos, auto-retries bad takes once, and exports.'
+    auto: 'Auto · Review images first: AI runs free edits and visual prep with 1-click Undo, then pauses before video credits or deletes.',
+    full: 'Full auto · Hands-free: free edits, images, and paid video steps run automatically, pausing only for deletes or new story confirmation.'
   };
   const MODE_CHOICES: { value: ChatMode; label: string; desc: string }[] = [
-    { value: 'manual', label: 'Manual', desc: 'You click every step (planning, images, BG & video).' },
-    { value: 'auto', label: 'Auto · Review images first', desc: 'AI makes cast & opening image(s), then pauses for tweaks before video.' },
-    { value: 'full', label: 'Full auto · Hands-free', desc: 'Confirm once; AI renders chained video, retries bad clips once & exports.' }
+    { value: 'manual', label: 'Manual', desc: 'Wait for your click on every edit, image, or video step.' },
+    { value: 'auto', label: 'Auto · Review images first', desc: 'Free edits & visual prep run automatically with 1-click Undo; pause on video credits or deletes.' },
+    { value: 'full', label: 'Full auto · Hands-free', desc: 'Free edits, images & paid video steps run automatically; pause only for deletes or new story confirmation.' }
   ];
   const KIND_NAMES: Record<string, string> = {
     asset: 'Image',
@@ -94,6 +103,9 @@
     specialistSupported,
     hideExtras = false,
     wide = false,
+    allowSpeechEdits = $bindable(false),
+    queuedMessages = [],
+    mentionItems = [],
     chipRow,
     onclear,
     onclearChat,
@@ -101,11 +113,14 @@
     onaskOptions,
     onquickSend,
     onattachFiles,
+    onattachExistingAsset,
     oncomposerPaste,
     oncomposerDrop,
     onsetMode,
     oncheckpointsChange,
     onstopRunning,
+    onremoveQueued,
+    oninterruptSend,
     onsend,
     onstopPlanning
   }: {
@@ -141,6 +156,9 @@
     specialistSupported: boolean;
     hideExtras?: boolean;
     wide?: boolean;
+    allowSpeechEdits?: boolean;
+    queuedMessages?: Array<{ id: string; text: string }>;
+    mentionItems?: MentionItem[];
     chipRow: Snippet<[ComposerChip[]]>;
     onclear?: () => void;
     onclearChat: () => void;
@@ -148,11 +166,14 @@
     onaskOptions?: () => void;
     onquickSend?: (text: string) => void;
     onattachFiles: (files: Iterable<File>) => void | Promise<void>;
+    onattachExistingAsset?: (item: MentionItem) => void;
     oncomposerPaste: (e: ClipboardEvent) => void;
     oncomposerDrop: (e: DragEvent) => void;
     onsetMode: (mode: ChatMode) => void;
     oncheckpointsChange?: (enabled: boolean) => void;
     onstopRunning?: () => void | Promise<void>;
+    onremoveQueued?: (id: string) => void;
+    oninterruptSend?: () => void | Promise<void>;
     onsend: () => void | Promise<void>;
     onstopPlanning: () => void | Promise<void>;
   } = $props();
@@ -162,6 +183,34 @@
   const activeSummary = $derived(stageData?.summary || stageSummary);
   const nextStageAction = $derived(stageNextChip(stageData));
   const clipNotesCount = $derived(reviewFindingsCount(stageData));
+
+  let mentionDismissed = $state(false);
+  let mentionIndex = $state(0);
+  const mentionMatch = $derived.by(() => {
+    const m = /(?:^|\s)@([^\s@]{0,40})$/.exec(input);
+    return m ? { query: m[1], full: m[0], atOffset: input.lastIndexOf('@') } : null;
+  });
+  const filteredMentions = $derived.by(() => {
+    if (!mentionMatch || mentionDismissed || !mentionItems.length) return [];
+    const q = mentionMatch.query.toLowerCase();
+    return mentionItems
+      .filter(it => !q || it.label.toLowerCase().includes(q) || it.id.toLowerCase().includes(q) || it.kind.includes(q))
+      .slice(0, 8);
+  });
+  const mentionsOpen = $derived(filteredMentions.length > 0);
+  $effect(() => {
+    void mentionMatch?.query;
+    mentionIndex = 0;
+    if (!mentionMatch) mentionDismissed = false;
+  });
+  function pickMention(item: MentionItem) {
+    if (!mentionMatch || mentionMatch.atOffset < 0) return;
+    const prefix = input.slice(0, mentionMatch.atOffset);
+    input = `${prefix}@${item.label} [${item.id}] `;
+    mentionDismissed = false;
+    if (item.kind === 'asset') onattachExistingAsset?.(item);
+    inputWrapper?.querySelector('textarea')?.focus();
+  }
 </script>
 
 <div class="p-3 pt-2 {wide ? 'mx-auto w-full max-w-3xl' : ''}" bind:this={inputWrapper}>
@@ -307,7 +356,7 @@
       {@render chipRow(chips)}
     </div>
   {/if}
-  {#if !editing && (attachments.length || attaching || attachError)}
+  {#if attachments.length || attaching || attachError}
     <div class="mb-2 space-y-1">
       <ul class="flex flex-wrap gap-2" aria-label="Attached to your next message">
         {#each attachments as a (a.id)}
@@ -319,6 +368,14 @@
                 alt={a.name}
                 title={a.name}
               />
+            {:else if a.kind === 'audio'}
+              <div
+                class="flex h-16 max-w-36 items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 text-xs"
+                title={a.name}
+              >
+                <Music class="size-4 shrink-0 text-muted-foreground" />
+                <span class="truncate">{a.name}</span>
+              </div>
             {:else}
               <video
                 class="size-16 rounded-md border border-border object-cover"
@@ -352,12 +409,53 @@
       {/if}
     </div>
   {/if}
+  {#if queuedMessages.length > 0}
+    <div class="mb-2 space-y-1" aria-label="Queued messages">
+      {#each queuedMessages as q (q.id)}
+        <div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-1 text-xs">
+          <span class="min-w-0 truncate text-muted-foreground">
+            <span class="font-medium text-foreground">Queued:</span> {q.text}
+          </span>
+          {#if onremoveQueued}
+            <button
+              type="button"
+              class="grid size-5 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+              aria-label="Remove queued message"
+              onclick={() => onremoveQueued(q.id)}
+            >
+              <X class="size-3" />
+            </button>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
+  {#if mentionsOpen}
+    <ul
+      role="listbox"
+      aria-label="Reference project entity"
+      class="mb-2 max-h-48 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-xs text-popover-foreground shadow-md"
+    >
+      {#each filteredMentions as item, idx (item.kind + ':' + item.id)}
+        <li role="option" aria-selected={idx === mentionIndex}>
+          <button
+            type="button"
+            class="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left {idx === mentionIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50'}"
+            onclick={() => pickMention(item)}
+          >
+            <span class="truncate font-medium">{item.label}</span>
+            <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] capitalize text-muted-foreground">{item.kind}</span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
   <input
     bind:this={filePicker}
     type="file"
     class="hidden"
     multiple
-    accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/quicktime,video/webm"
+    accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/quicktime,video/webm,audio/mpeg,audio/mp3,audio/wav,audio/x-wav,audio/mp4,audio/m4a,audio/ogg,audio/webm,audio/flac,audio/aac"
     onchange={e => {
       void onattachFiles([...(e.currentTarget.files ?? [])]);
       e.currentTarget.value = '';
@@ -399,7 +497,7 @@
       void onsend();
     }}
     ondragover={e => {
-      if (!editing && e.dataTransfer?.types.some(t => t === 'Files' || t === 'text/uri-list')) {
+      if (e.dataTransfer?.types.some(t => t === 'Files' || t === 'text/uri-list')) {
         e.preventDefault();
         dragging = true;
       }
@@ -413,14 +511,36 @@
         bind:value={input}
         class="max-h-40 min-h-12 px-3 pt-2.5 pb-1.5"
         placeholder={editing
-          ? 'Describe an edit to this video…'
+          ? 'Describe an edit (type @ to reference media/characters)…'
           : selected
             ? `What should change in ${selected.label}?`
             : attachments.length
               ? 'What should I do with this? e.g. “write a scene about him”'
-              : 'Tell me your idea… paste a picture or link to use it'}
+              : 'Tell me your idea… (@ to tag scene/character/asset, paste media or link)'}
         onpaste={oncomposerPaste}
         onkeydown={e => {
+          if (mentionsOpen) {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              mentionIndex = (mentionIndex + 1) % filteredMentions.length;
+              return;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              mentionIndex = (mentionIndex - 1 + filteredMentions.length) % filteredMentions.length;
+              return;
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              mentionDismissed = true;
+              return;
+            }
+            if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && !e.isComposing) {
+              e.preventDefault();
+              pickMention(filteredMentions[mentionIndex] ?? filteredMentions[0]);
+              return;
+            }
+          }
           if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
             e.preventDefault();
             void onsend();
@@ -438,24 +558,40 @@
                 aria-label="Attach"
                 title={attaching > 0
                   ? 'Wait for current file uploads to finish.'
-                  : 'Attach a picture or video. You can also paste or drag one in.'}
-                disabled={busy || attaching > 0}
+                  : 'Attach picture, video or audio, or tag with @. Paste and drag-and-drop work too.'}
+                disabled={attaching > 0}
               >
                 <Paperclip class="size-4" />
               </InputGroup.Button>
             {/snippet}
           </DropdownMenu.Trigger>
           <DropdownMenu.Content align="start" side="top" class="w-72 max-w-[calc(100vw-2rem)]">
-            <DropdownMenu.Item disabled={editing} onclick={() => filePicker?.click()}>
+            <DropdownMenu.Item onclick={() => filePicker?.click()}>
               <span class="grid">
-                <span>Picture or video</span>
+                <span>Picture, video or audio</span>
                 <span class="text-xs text-muted-foreground">
-                  {editing
-                    ? 'Unavailable while editing a video — describe your edit in chat instead.'
-                    : 'Show it to the assistant or build a scene around it. Paste and drag-and-drop work too.'}
+                  Show media to the assistant or attach audio/BGM. Paste and drag-and-drop work too.
                 </span>
               </span>
             </DropdownMenu.Item>
+            {#if mentionItems.length}
+              <DropdownMenu.Item
+                onclick={() => {
+                  const sep = input && !/\s$/.test(input) ? ' ' : '';
+                  input = input + sep + '@';
+                  mentionDismissed = false;
+                  inputWrapper?.querySelector('textarea')?.focus();
+                }}
+              >
+                <span class="flex items-start gap-2">
+                  <AtSign class="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                  <span class="grid">
+                    <span>Reference scene, character, or Library item</span>
+                    <span class="text-xs text-muted-foreground">Type @ anytime to tag an entity</span>
+                  </span>
+                </span>
+              </DropdownMenu.Item>
+            {/if}
             <DropdownMenu.Item
               onclick={() => {
                 referenceURL = '';
@@ -469,6 +605,12 @@
             </DropdownMenu.Item>
           </DropdownMenu.Content>
         </DropdownMenu.Root>
+        {#if editing}
+          <label class="inline-flex cursor-pointer select-none items-center gap-1.5 text-[11px] text-muted-foreground" title="Allow editing dialogue timing, J/L cuts, and captions">
+            <input type="checkbox" class="size-3.5 accent-primary" bind:checked={allowSpeechEdits} />
+            <span class="max-sm:sr-only">Allow speech edits</span>
+          </label>
+        {/if}
         {#if !editing}
           <DropdownMenu.Root>
             <DropdownMenu.Trigger>
@@ -588,24 +730,51 @@
             </DropdownMenu.Item>
           </DropdownMenu.Content>
         </DropdownMenu.Root>
-        <!-- Stop is offered only when the backend has a concrete local session to cancel. -->
-        {#if busy && activeSessionId}
-          <InputGroup.Button
-            type="button"
-            size="icon-sm"
-            variant="outline"
-            class="ml-auto"
-            aria-label={cancelling ? 'Stopping…' : 'Stop planning'}
-            title={cancelling ? 'Stopping…' : 'Stop planning'}
-            disabled={cancelling}
-            onclick={onstopPlanning}
-          >
-            {#if cancelling}
-              <LoaderCircle class="size-4 animate-spin motion-reduce:animate-none" />
-            {:else}
-              <Square class="size-3.5 fill-current" />
+        {#if busy}
+          <div class="ml-auto flex items-center gap-1">
+            {#if input.trim()}
+              <InputGroup.Button
+                type="submit"
+                size="sm"
+                variant="secondary"
+                aria-label="Queue message"
+                title="Queue message after current turn"
+                disabled={attaching > 0 || historyLoading || sessionRequired || !!historyError}
+              >
+                <ListPlus class="size-3.5" />
+                <span class="max-[380px]:sr-only">Queue</span>
+              </InputGroup.Button>
+              {#if oninterruptSend}
+                <InputGroup.Button
+                  type="button"
+                  size="sm"
+                  variant="default"
+                  aria-label="Interrupt and steer"
+                  title="Stop current turn and send now"
+                  disabled={attaching > 0 || historyLoading || sessionRequired || !!historyError}
+                  onclick={() => void oninterruptSend()}
+                >
+                  <FastForward class="size-3.5" />
+                  <span class="max-[380px]:sr-only">Interrupt</span>
+                </InputGroup.Button>
+              {/if}
             {/if}
-          </InputGroup.Button>
+            <InputGroup.Button
+              type="button"
+              size="icon-sm"
+              variant="outline"
+              aria-label={cancelling ? 'Stopping…' : 'Stop planning'}
+              title={cancelling ? 'Stopping…' : 'Stop planning'}
+              disabled={cancelling}
+              onclick={onstopPlanning}
+            >
+              {#if cancelling}
+                <LoaderCircle class="size-4 animate-spin motion-reduce:animate-none" />
+              {:else}
+                <Square class="size-3.5 fill-current" />
+              {/if}
+            </InputGroup.Button>
+          </div>
         {:else}
           <InputGroup.Button
             type="submit"
@@ -622,13 +791,9 @@
                   : !input.trim()
                     ? 'Enter a message to send'
                     : 'Send message'}
-            disabled={busy || attaching > 0 || historyLoading || sessionRequired || !!historyError || !input.trim()}
+            disabled={attaching > 0 || historyLoading || sessionRequired || !!historyError || !input.trim()}
           >
-            {#if busy}
-              <LoaderCircle class="size-4 animate-spin motion-reduce:animate-none" />
-            {:else}
-              <ArrowUp class="size-4" />
-            {/if}
+            <ArrowUp class="size-4" />
           </InputGroup.Button>
         {/if}
       </InputGroup.Addon>

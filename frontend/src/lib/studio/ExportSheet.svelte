@@ -2,12 +2,13 @@
   import { Button } from '$lib/components/ui/button';
   import * as Sheet from '$lib/components/ui/sheet';
   import type { CompositionManifest as Draft, CompositionRuntime } from '$lib/composition/types';
-  import { Download } from '@lucide/svelte';
+  import { Download, Square } from '@lucide/svelte';
 
   let {
     open = $bindable(false),
     draft,
     busy,
+    exporting = false,
     dirty,
     advancedDirty,
     revision,
@@ -23,12 +24,14 @@
     fmt,
     onsave,
     onrun,
+    oncancelExport,
     onapprove,
     onrecheckRuntime
   }: {
     open: boolean;
     draft: Draft;
     busy: boolean;
+    exporting?: boolean;
     dirty: boolean;
     advancedDirty: boolean;
     revision: string;
@@ -44,6 +47,7 @@
     fmt: (t: number) => string;
     onsave: () => Promise<string | undefined>;
     onrun: (operation: string) => Promise<void>;
+    oncancelExport?: () => Promise<void> | void;
     onapprove?: () => Promise<void> | void;
     onrecheckRuntime?: () => Promise<void> | void;
   } = $props();
@@ -71,15 +75,22 @@
         </li>
         <li class="space-y-1">
           <p class="font-medium">2. Make the video file</p>
-          <Button
-            disabled={busy || !draft.clips.length || !runtime?.ready || advancedDirty}
-            onclick={async () => {
-              const saved = dirty || !revision ? await onsave() : revision;
-              if (saved) await onrun('render');
-            }}
-          >
-            <Download class="size-4" />{busy ? 'Rendering…' : 'Render video'}
-          </Button>
+          <div class="flex flex-wrap items-center gap-2">
+            <Button
+              disabled={busy || exporting || !draft.clips.length || !runtime?.ready || advancedDirty}
+              onclick={async () => {
+                const saved = dirty || !revision ? await onsave() : revision;
+                if (saved) await onrun('render');
+              }}
+            >
+              <Download class="size-4" />{busy || exporting ? 'Rendering…' : 'Render video'}
+            </Button>
+            {#if exporting && oncancelExport}
+              <Button variant="outline" size="sm" onclick={() => void oncancelExport()}>
+                <Square class="size-3.5 fill-current" />Stop export
+              </Button>
+            {/if}
+          </div>
           {#if !draft.clips.length}
             <p class="text-xs text-muted-foreground">Add at least one clip to the timeline before rendering.</p>
           {:else if runtime && !runtime.ready}

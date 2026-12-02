@@ -7,7 +7,9 @@
   import { Button } from '$lib/components/ui/button';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import * as Dialog from '$lib/components/ui/dialog';
-  import { Menu, Search, PanelLeftClose, PanelLeftOpen, Ellipsis, Compass, Receipt } from '@lucide/svelte';
+  import * as Sheet from '$lib/components/ui/sheet';
+  import ChatPanel from '$lib/chat/ChatPanel.svelte';
+  import { Bot, Menu, Search, PanelLeftClose, PanelLeftOpen, Ellipsis, Compass, Receipt } from '@lucide/svelte';
   import GuidePanel from '$lib/shell/GuidePanel.svelte';
   import Tour from '$lib/shell/Tour.svelte';
   import { guide } from '$lib/shell/guide.svelte';
@@ -74,10 +76,12 @@
   });
 
   let navigationOpen = $state(false);
+  let assistantDrawerOpen = $state(false);
   // Links such as /?view=story&new_story=1&op_id=… open the story dialog (it reads op_id itself).
   afterNavigate(() => {
     navigationOpen = false;
     storyCreation.open = false;
+    if (page.url.pathname === '/') assistantDrawerOpen = false;
     if (page.url.pathname === '/' && page.url.searchParams.has('new_story'))
       void tick().then(() => {
         storyCreation.show();
@@ -159,7 +163,14 @@
     </Dialog.Root>
     <a href="/" aria-label="VideoFlow" class="inline-flex min-h-11 min-w-11 items-center justify-center"><BrandLogo class="size-8" /></a>
     <div class="ml-auto flex items-center gap-0.5">
-      <Button
+      {#if page.url.pathname !== '/'}
+        <Button
+          variant="ghost"
+          size="icon"
+          class="size-11"
+          aria-label="Assistant"
+          onclick={() => (assistantDrawerOpen = true)}><Bot class="size-5" /></Button>
+      {/if}<Button
         variant="ghost"
         size="icon"
         class="size-11"
@@ -194,7 +205,12 @@
         onclick={toggleSidebar}>{#if sidebarCollapsed}<PanelLeftOpen class="size-4" />{:else}<PanelLeftClose class="size-4" />{/if}</Button>
     </div>
     <div id="desktop-sidebar-navigation" class="min-h-0 flex-1 overflow-y-auto">{@render navigation(sidebarCollapsed)}</div>
-    <div class="mt-3 border-t border-border pt-3"><Button
+    <div class="mt-3 border-t border-border pt-3">{#if page.url.pathname !== '/'}<Button
+      variant="ghost"
+      aria-label="Assistant"
+      title={sidebarCollapsed?'Assistant':undefined}
+      class="mb-1 min-h-11 w-full text-muted-foreground {sidebarCollapsed?'justify-center px-0':'justify-start'}"
+      onclick={() => (assistantDrawerOpen = true)}><Bot class="size-4 shrink-0" /><span class={sidebarCollapsed?'sr-only':''}>Assistant</span></Button>{/if}<Button
       variant="ghost"
       data-tour="guide"
       aria-label="Guide"
@@ -228,4 +244,22 @@
 />
 
 <CreateStoryDialog />
+<Sheet.Root bind:open={assistantDrawerOpen}>
+  <Sheet.Content side="right" class="flex w-full max-w-md sm:max-w-lg flex-col gap-0 bg-background p-0">
+    <Sheet.Header class="border-b border-border px-4 py-3 pr-12">
+      <Sheet.Title class="text-base font-semibold">Story Assistant</Sheet.Title>
+      <Sheet.Description class="sr-only">Chat with the AI assistant from any page.</Sheet.Description>
+    </Sheet.Header>
+    <div class="min-h-0 flex-1 overflow-hidden">
+      {#if assistantDrawerOpen && page.url.pathname !== '/'}
+        <ChatPanel
+          hideExtras
+          onmutate={() => {
+            window.dispatchEvent(new CustomEvent('videoflow-workspace-mutated'));
+          }}
+        />
+      {/if}
+    </div>
+  </Sheet.Content>
+</Sheet.Root>
 <Toaster richColors />

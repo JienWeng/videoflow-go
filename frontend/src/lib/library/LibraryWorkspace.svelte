@@ -3,6 +3,7 @@
   import { page } from '$app/state';
   import { replaceState } from '$app/navigation';
   import { get } from '$lib/api';
+  import { subscribeJobs } from '$lib/sse';
   import { Users, Images, MapPin } from '@lucide/svelte';
   import CharacterLibrary from './CharacterLibrary.svelte';
   import LocationLibrary from './LocationLibrary.svelte';
@@ -76,20 +77,37 @@
     url.searchParams.set('tab', value);
     replaceState(url, { ...page.state, libraryTab: value });
   }
-  onMount(() => {
+  function refreshHeaderCounts() {
     Promise.all([
       get<Project>('/projects/active').catch(() => null),
       get<Character[]>('/characters').catch(() => null),
       get<Asset[]>('/assets').catch(() => null)
     ]).then(([project, chars, allAssets]) => {
       if (project) projectName = project.name ?? '';
-      if (Array.isArray(chars) && characterCount === null) characterCount = chars.length;
+      if (Array.isArray(chars)) characterCount = chars.length;
       if (Array.isArray(allAssets)) {
-        if (mediaCount === null) mediaCount = allAssets.length;
-        if (locationCount === null)
-          locationCount = allAssets.filter(a => a.type === 'location' || a.type === 'background').length;
+        mediaCount = allAssets.length;
+        locationCount = allAssets.filter(a => a.type === 'location' || a.type === 'background').length;
       }
     });
+  }
+  onMount(() => {
+    refreshHeaderCounts();
+    const onSync = () => {
+      refreshHeaderCounts();
+      if (tab === 'characters' && charactersMounted) void characters?.reload();
+      else if (charactersMounted) staleTabs.characters = true;
+      if (tab === 'locations' && locationsMounted) void locations?.reload();
+      else if (locationsMounted) staleTabs.locations = true;
+      if (tab === 'media' && mediaMounted) void media?.reload();
+      else if (mediaMounted) staleTabs.media = true;
+    };
+    const unsubscribe = subscribeJobs(onSync, onSync);
+    window.addEventListener('videoflow-workspace-mutated', onSync);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('videoflow-workspace-mutated', onSync);
+    };
   });
 </script>
 <svelte:head><title>Library · VideoFlow</title></svelte:head>

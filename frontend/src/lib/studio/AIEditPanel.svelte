@@ -51,6 +51,8 @@
   let deciding = $state(false);
   let listening = $state(false);
   let heard = $state(false);
+  let instruction = $state('');
+  let allowSpeechEdits = $state(false);
   let poll: ReturnType<typeof setInterval> | undefined;
   onDestroy(() => clearInterval(poll));
 
@@ -97,7 +99,20 @@
     onstarted?.();
     follow();
     const targetRev = explicitRevision ?? revision;
-    const body = refine ? { revision: shown, refine: true } : { revision: targetRev, auto_accept: auto, export: auto };
+    const body = refine
+      ? {
+          revision: shown,
+          refine: true,
+          ...(instruction.trim() ? { instruction: instruction.trim() } : {}),
+          ...(allowSpeechEdits ? { allow_speech_edits: true } : {})
+        }
+      : {
+          revision: targetRev,
+          auto_accept: auto,
+          export: auto,
+          ...(instruction.trim() ? { instruction: instruction.trim() } : {}),
+          ...(allowSpeechEdits ? { allow_speech_edits: true } : {})
+        };
     const settle = async (op: Op<AIEditResult>) => {
       clearInterval(poll);
       running = false;
@@ -162,11 +177,23 @@
 <div class="grid gap-2 text-sm" data-testid="ai-edit">
   {#if !shown && !running && !result}
     <p class="text-xs text-muted-foreground">
-      A separate local AI session edits the finished film for a better look and sound: trims and order, titles,
-      motion overlays, caption style, sound effects, ambience and volumes. It never cuts a spoken line or moves a
-      caption off its heard time, and nothing changes until you accept. Free: turns of your local AI session and
-      local CPU time, no credits. It can take up to 20 minutes.
+      A separate local AI session edits the finished film for speed, transitions, titles, motion overlays, caption style, sound effects, ambience and volumes. Nothing changes until you accept. Free: local AI and CPU time.
     </p>
+    <div class="grid gap-2">
+      <label class="grid gap-1 text-xs font-medium">
+        Edit instructions (optional)
+        <textarea
+          rows="2"
+          class="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs font-normal text-foreground"
+          placeholder="e.g. speed up slow sections to 1.25×, add crossfades between scenes, tighten gaps…"
+          bind:value={instruction}
+        ></textarea>
+      </label>
+      <label class="inline-flex cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground">
+        <input type="checkbox" class="size-3.5 accent-primary" bind:checked={allowSpeechEdits} />
+        Allow speech &amp; caption timing edits (cuts, speed, J/L cuts)
+      </label>
+    </div>
     <div class="flex flex-wrap items-center gap-2">
       {#if dirty && onsavefirst}
         <Button
@@ -200,6 +227,11 @@
   {#if summary}<p class="text-xs text-muted-foreground">{summary}</p>{/if}
   {#if lines.length}
     <ul class="list-disc pl-5 text-xs">{#each lines as line (line)}<li>{line}</li>{/each}</ul>
+  {/if}
+  {#if result?.warnings?.length}
+    <ul class="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-700 dark:text-amber-300">
+      {#each result.warnings as w (w)}<li>{w}</li>{/each}
+    </ul>
   {/if}
   {#if result?.reasons?.length}
     <ul class="list-disc pl-5 text-xs text-destructive" aria-label="Why it was not kept">{#each result.reasons as reason (reason)}<li>{reason}</li>{/each}</ul>

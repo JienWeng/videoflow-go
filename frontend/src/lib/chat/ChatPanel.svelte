@@ -84,6 +84,7 @@
     videos_only?: boolean;
     keyframes_only?: boolean;
     join_only?: boolean;
+    resync_export?: boolean;
     character_pictures?: boolean;
     reference_assets?: boolean;
     confirm_visuals?: boolean;
@@ -96,7 +97,7 @@
     m.cancellingOp = true;
     m.text = 'Stopping run cleanly and saving completed work…';
     try {
-      await cancelOp(id);
+      await cancelOp(id, { cancelRenderJobs: true });
     } catch (e) {
       m.cancellingOp = false;
       m.warnings = [...(m.warnings ?? []), `Could not stop run: ${errorMessage(e)}`];
@@ -104,17 +105,16 @@
   }
   async function stopRunningOps() {
     if (stoppingOps) return;
-    const targets = messages.filter(m => m.op?.status === 'running' && (m.autopilotOp || m.op?.id));
+    const targets = messages.filter(m => m.op?.status === 'running' && (m.autopilotOp || m.op?.serverOpId));
     if (!targets.length) return;
     stoppingOps = true;
     try {
       for (const m of targets) {
-        const id = m.autopilotOp || m.op?.id;
-        if (!id) continue;
         if (m.autopilotOp) {
           await stopAutopilotOp(m);
-        } else {
-          await cancelOp(id);
+        } else if (m.op?.serverOpId) {
+          m.cancellingOp = true;
+          await cancelOp(m.op.serverOpId, { cancelRenderJobs: true });
         }
       }
     } finally {
@@ -577,13 +577,25 @@
     attaching = $state(0),
     attachError = $state(''),
     dragging = $state(false);
-  const attachKind = (path: string) => (/\.(png|jpe?g|gif|webp)$/i.test(path) ? 'image' : 'video');
-  function attached(asset: Asset) {
+  const attachKind = (path: string, mime = '') => {
+    if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(path)) return 'image';
+    if (mime.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|flac|aac|opus)$/i.test(path)) return 'audio';
+    return 'video';
+  };
+  function attached(asset: Asset, mime = '') {
     if (attachments.some(a => a.id === asset.id)) return;
     attachments = [
       ...attachments,
-      { id: asset.id, name: asset.name, kind: attachKind(asset.file_path ?? ''), file_path: asset.file_path }
+      { id: asset.id, name: asset.name, kind: attachKind(asset.file_path ?? '', mime), file_path: asset.file_path }
     ];
+  }
+  function attachExistingAsset(item: { id: string; label: string }) {
+    if (attachments.some(a => a.id === item.id)) return;
+    const node = graphData?.nodes?.find(n => n.id === item.id);
+    const filePath = String(node?.data?.file_path ?? '');
+    const assetType = String(node?.data?.asset_type ?? '');
+    const kind = assetType.startsWith('audio') ? 'audio' : attachKind(filePath);
+    attachments = [...attachments, { id: item.id, name: item.label, kind, file_path: filePath }];
   }
   async function attachFiles(files: Iterable<File>) {
     attachError = '';
@@ -592,8 +604,13 @@
         attachError = `You can attach up to ${ATTACH_MAX} files to one message.`;
         break;
       }
-      if (!/^image\/(png|jpeg|gif|webp)$|^video\/(mp4|quicktime|webm)$/.test(file.type)) {
-        attachError = 'Attach a picture (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM).';
+      const isSupportedMime =
+        /^image\/(png|jpeg|gif|webp)$|^video\/(mp4|quicktime|webm)$|^audio\/(mpeg|mp3|wav|x-wav|mp4|m4a|ogg|webm|flac|aac|opus)$/i.test(
+          file.type
+        );
+      const isSupportedExt = /\.(png|jpe?g|gif|webp|mp4|mov|webm|mp3|wav|m4a|ogg|flac|aac|opus)$/i.test(file.name);
+      if (!isSupportedMime && !isSupportedExt) {
+        attachError = 'Attach a picture (PNG, JPEG, GIF, WebP), video (MP4, MOV, WebM), or audio (MP3, WAV, M4A, OGG).';
         continue;
       }
       if (file.size > 50 * 1024 * 1024) {
@@ -611,12 +628,24 @@
             'image/webp': '.webp',
             'video/mp4': '.mp4',
             'video/quicktime': '.mov',
-            'video/webm': '.webm'
+            'video/webm': '.webm',
+            'audio/mpeg': '.mp3',
+            'audio/mp3': '.mp3',
+            'audio/wav': '.wav',
+            'audio/x-wav': '.wav',
+            'audio/mp4': '.m4a',
+            'audio/m4a': '.m4a',
+            'audio/ogg': '.ogg',
+            'audio/webm': '.webm',
+            'audio/flac': '.flac',
+            'audio/aac': '.aac',
+            'audio/opus': '.opus'
           } as Record<string, string>
-        )[file.type];
+        )[file.type] ?? '';
+        const fallbackKind = attachKind(file.name, file.type);
         data.append('file', file, /\.[a-z0-9]{2,5}$/i.test(file.name) ? file.name : `pasted-${Date.now()}${ext}`);
-        data.append('type', 'other');
-        attached(await apiUpload<Asset>('/assets/upload', data));
+        data.append('type', fallbackKind === 'audio' ? 'audio_reference' : 'other');
+        attached(await apiUpload<Asset>('/assets/upload', data), file.type);
       } catch (e) {
         attachError = `Couldn't add ${file.name || 'that file'}. ${errorMessage(e)}`;
       } finally {
@@ -642,7 +671,6 @@
     }
   }
   function onComposerPaste(e: ClipboardEvent) {
-    if (editing) return;
     const files = [...(e.clipboardData?.files ?? [])];
     if (files.length) {
       e.preventDefault();
@@ -660,7 +688,7 @@
   }
   function onComposerDrop(e: DragEvent) {
     dragging = false;
-    if (editing || !e.dataTransfer) return;
+    if (!e.dataTransfer) return;
     const files = [...e.dataTransfer.files];
     if (files.length) {
       e.preventDefault();
@@ -713,7 +741,9 @@
   import type { Surface } from '$lib/a2ui/a2ui';
   import A2UINode from '$lib/a2ui/A2UINode.svelte';
   import ActionCard from '$lib/chat/ActionCard.svelte';
-  import ChatComposer from '$lib/chat/ChatComposer.svelte';
+  import PlanCard from '$lib/chat/PlanCard.svelte';
+  import { EXTENDED_PLAN_ACTIONS, nextQueuedMessage, shouldAutoRunPlan } from './policy';
+  import ChatComposer, { type MentionItem } from '$lib/chat/ChatComposer.svelte';
   import ChatEditProposal from '$lib/chat/ChatEditProposal.svelte';
   import Response from '$lib/components/ai-elements/response/response.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -763,6 +793,7 @@
   /** In-chat progress row for a background op (storyboard/assets/shots). */
   interface OpProgress {
     id: string;
+    serverOpId?: string;
     label: string;
     status: 'running' | 'done' | 'failed';
     /** Error or restore note shown under the row. */
@@ -864,13 +895,40 @@
   let cancelling = $state(false),
     cancelError = $state('');
   let planAbort: AbortController | null = null;
+  let turnAbort: AbortController | null = null;
+  let suppressAbortNote = false;
+  let allowSpeechEdits = $state(false);
+  type QueuedChatMessage = { id: string; text: string; attachments: Attached[] };
+  let queuedMessages = $state<QueuedChatMessage[]>([]);
+
+  const mentionItems = $derived.by((): MentionItem[] => {
+    const out: MentionItem[] = [];
+    const seen = new Set<string>();
+    for (const n of graphData?.nodes ?? []) {
+      const kind = n.type === 'character' || n.type === 'scene' || n.type === 'asset' ? n.type : null;
+      if (!kind || seen.has(n.id)) continue;
+      seen.add(n.id);
+      out.push({ id: n.id, kind, label: n.label || n.id });
+    }
+    return out;
+  });
+
+  function removeQueued(id: string) {
+    queuedMessages = queuedMessages.filter(q => q.id !== id);
+  }
+
   async function stopPlanning() {
-    if (!busy || !activeSessionId || cancelling) return;
+    if (!busy || cancelling) return;
     const generation = conversationGeneration;
     const id = activeSessionId;
     cancelling = true;
     cancelError = '';
     planAbort?.abort();
+    turnAbort?.abort();
+    if (!id) {
+      if (generation === conversationGeneration) cancelling = false;
+      return;
+    }
     try {
       await post(`/director/sessions/${id}/cancel`, {});
     } catch (e) {
@@ -882,6 +940,25 @@
         cancelling = false;
       }
     }
+  }
+
+  async function interruptAndSteer() {
+    const message = input.trim();
+    if (!message || attaching || historyLoading || sessionRequired || historyError) return;
+    if (!busy) {
+      await send(message);
+      return;
+    }
+    const sent = reviewMode && specialistSupported ? [] : [...attachments];
+    input = '';
+    if (sent.length) {
+      attachments = [];
+      attachError = '';
+    }
+    queuedMessages = [{ id: randomId(), text: message, attachments: sent }, ...queuedMessages];
+    suppressAbortNote = true;
+    if (pendingOps.length) void stopRunningOps();
+    await stopPlanning();
   }
   let checkpointPrompts = $state<string[]>([]);
   const pendingOps = $derived(messages.filter(m => m.op?.status === 'running'));
@@ -1225,9 +1302,15 @@
     generation: number,
     action?: { surfaceId: string; sourceComponentId: string }
   ): Promise<ChatReply & { surface?: Surface }> {
-    if (!a2uiOn) return post<ChatReply>('/chat', body);
     const controller = new AbortController();
     planAbort = controller;
+    if (!a2uiOn) {
+      try {
+        return await post<ChatReply>('/chat', body, { signal: controller.signal });
+      } finally {
+        if (planAbort === controller) planAbort = null;
+      }
+    }
     let live: Msg | null = null;
     const drop = () => {
       const i = live ? messages.indexOf(live) : -1;
@@ -1258,7 +1341,7 @@
     } catch (e) {
       drop();
       if (controller.signal.aborted) throw e;
-      if (e instanceof A2UIUnavailable) return post<ChatReply>('/chat', body);
+      if (e instanceof A2UIUnavailable) return post<ChatReply>('/chat', body, { signal: controller.signal });
       if (e instanceof A2UIRunError) throw new APIError(e.status, e.message, e.code);
       throw e;
     } finally {
@@ -1897,12 +1980,16 @@
     const find = () => (generation === conversationGeneration ? messages.find(m => m.op?.id === id) : undefined);
     return {
       started: opId => {
-        if (generation === conversationGeneration) reportToolResult(card, { op_id: opId }, false);
+        if (generation !== conversationGeneration) return;
+        const m = find();
+        if (m?.op) m.op.serverOpId = opId;
+        reportToolResult(card, { op_id: opId }, false);
       },
       done: async op => {
         if (generation !== conversationGeneration) return;
         reportToolResult(card, { op_id: op.id });
         const m = find();
+        if (m) m.cancellingOp = false;
         if (m?.op) m.op.status = 'done';
         await attachOpResults(m, ctx, op);
       },
@@ -1910,7 +1997,9 @@
         if (generation !== conversationGeneration) return;
         reportToolResult(card, op.id ? { op_id: op.id } : { status: 'failed', error: op.error ?? 'failed' });
         const m = find();
-        if (!m?.op) return;
+        if (!m) return;
+        m.cancellingOp = false;
+        if (!m.op) return;
         m.op.status = 'failed';
         m.op.detail = op.error ?? 'failed';
         m.text = op.error ?? 'This action could not finish. Try its action button again; existing work is kept.';
@@ -2147,10 +2236,29 @@
   function sendAnswer(chip: { send: string; answer: DecisionAnswer }) {
     void send(chip.send, chip.answer);
   }
-  async function send(text?: string, answer?: DecisionAnswer, action?: { surfaceId: string; sourceComponentId: string }) {
+  async function send(
+    text?: string,
+    answer?: DecisionAnswer,
+    action?: { surfaceId: string; sourceComponentId: string },
+    overrideAttachments?: Attached[]
+  ) {
     const message = (text ?? input).trim();
-    if (!message || busy || attaching || historyLoading || sessionRequired || historyError) return;
-    const sent = editing || (!editing && reviewMode && specialistSupported) ? [] : attachments;
+    if (!message || attaching || historyLoading || sessionRequired || historyError) return;
+    if (busy) {
+      if (!answer && !action) {
+        const queuedSent = reviewMode && specialistSupported ? [] : [...(overrideAttachments ?? attachments)];
+        if (text === undefined) {
+          input = '';
+          if (queuedSent.length) {
+            attachments = [];
+            attachError = '';
+          }
+        }
+        queuedMessages = [...queuedMessages, { id: randomId(), text: message, attachments: queuedSent }];
+      }
+      return;
+    }
+    const sent = !editing && reviewMode && specialistSupported ? [] : (overrideAttachments ?? attachments);
     const referenceLink = message.match(/https:\/\/[^\s<>]+/i)?.[0];
     if (referenceLink && !sent.length && (message === referenceLink || /\b(style|reference|look)\b/i.test(message))) {
       referenceURL = referenceLink;
@@ -2158,16 +2266,18 @@
       return;
     }
     const generation = conversationGeneration;
-    input = '';
+    if (text === undefined) input = '';
     if (isEmpty) messages = [];
     // Conversation memory: the last 6 turns (text only — no cards/state).
     const history = messages.slice(-6).map(m => ({ role: m.role, text: m.text }));
     messages.push({ role: 'user', text: message, ...(sent.length ? { attachments: sent } : {}) });
-    if (sent.length) {
+    if (sent.length && !overrideAttachments) {
       attachments = [];
       attachError = '';
     }
     busy = true;
+    const reqAbort = new AbortController();
+    turnAbort = reqAbort;
     window.dispatchEvent(new CustomEvent('videoflow-turn-state', { detail: { running: true } }));
     cancelling = false;
     cancelError = '';
@@ -2188,16 +2298,27 @@
     try {
       if (editing) {
         const base = JSON.stringify(editing.draft);
-        const result = await post<{ manifest: CompositionManifest }>('/director/composition-plan', {
-          instruction: message,
-          manifest: JSON.parse(base),
-          selected_clip_id: editing.selected
-        });
+        const result = await post<{ manifest: CompositionManifest; warnings?: string[] }>(
+          '/director/composition-plan',
+          {
+            instruction: message,
+            manifest: JSON.parse(base),
+            selected_clip_id: editing.selected,
+            ...(allowSpeechEdits ? { allow_speech_edits: true } : {}),
+            ...(sent.length ? { attachments: sent.map(a => a.id) } : {})
+          },
+          { signal: reqAbort.signal }
+        );
         if (generation !== conversationGeneration) return;
         messages.push({
           role: 'assistant',
           text: 'I prepared an edit proposal. Apply it to the current edit, then save or undo as needed.',
-          editProposal: { base, manifest: result.manifest, changes: editChanges(JSON.parse(base), result.manifest) }
+          editProposal: {
+            base,
+            manifest: result.manifest,
+            changes: editChanges(JSON.parse(base), result.manifest),
+            ...(result.warnings?.length ? { warnings: result.warnings } : {})
+          }
         });
         return;
       }
@@ -2210,7 +2331,7 @@
         ...(answer && !useSpecialists ? { answer } : {})
       };
       const r = useSpecialists
-        ? await post<ChatReply & ChatReview & { surface?: Surface }>('/chat/review', request)
+        ? await post<ChatReply & ChatReview & { surface?: Surface }>('/chat/review', request, { signal: reqAbort.signal })
         : ((await planTurn(request, generation, action)) as ChatReply & ChatReview & { surface?: Surface });
       if (generation !== conversationGeneration) return;
       if (useSpecialists) {
@@ -2228,24 +2349,24 @@
       }
       // A reply that asks waits for the answer: its button never starts by itself.
       const asking = isAsking(intent.decision);
-      if (intent.action === 'finish_video' && intent.script_id && mode === 'full' && !asking) {
+      if (intent.action === 'finish_video' && intent.script_id && mode === 'full' && !asking && !intent.steps?.length) {
         messages.push({ role: 'assistant', text: intent.reply, dismissed: true, intent, surface: r.surface });
         void startAutopilot(intent.script_id);
         return;
       }
       // Already done by the assistant (free, nothing deleted): show what it said and refresh the canvas.
-      if (intent.action === 'clear_failed_videos') {
+      if (intent.action === 'clear_failed_videos' && !intent.steps?.length) {
         messages.push({ role: 'assistant', text: intent.reply, dismissed: true, intent, surface: r.surface });
         void onmutate?.();
         void refreshChips();
         return;
       }
-      if (intent.action === 'render_scenes' && intent.scene_ids?.length && mode === 'full' && !asking) {
+      if (intent.action === 'render_scenes' && intent.scene_ids?.length && mode === 'full' && !asking && !intent.steps?.length) {
         messages.push({ role: 'assistant', text: intent.reply, dismissed: true, intent, surface: r.surface });
         void startScenes(intent.scene_ids);
         return;
       }
-      if (intent.action === 'generate_storyboards' && intent.script_id && mode !== 'manual' && !asking) {
+      if (intent.action === 'generate_storyboards' && intent.script_id && mode !== 'manual' && !asking && !intent.steps?.length) {
         messages.push({ role: 'assistant', text: intent.reply, dismissed: true, intent, surface: r.surface });
         void startKeyframes(intent.script_id);
         return;
@@ -2268,21 +2389,33 @@
         void refreshCapabilities();
       }
       const isAborted = e instanceof DOMException && e.name === 'AbortError';
-      messages.push({
-        role: 'assistant',
-        text: isAborted ? 'Request stopped.' : `Could not send your message. ${errorMessage(e)}`,
-        retry: message,
-        retryAction: isAborted ? null : errorAction(e),
-        repairContext: e instanceof APIError && e.code === 'chat_context_invalid'
-      });
+      if (!(isAborted && suppressAbortNote)) {
+        messages.push({
+          role: 'assistant',
+          text: isAborted ? 'Request stopped.' : `Could not send your message. ${errorMessage(e)}`,
+          retry: message,
+          retryAction: isAborted ? null : errorAction(e),
+          repairContext: e instanceof APIError && e.code === 'chat_context_invalid'
+        });
+      }
     } finally {
+      if (turnAbort === reqAbort) turnAbort = null;
+      suppressAbortNote = false;
       window.dispatchEvent(new CustomEvent('videoflow-turn-state', { detail: { running: false } }));
       if (generation === conversationGeneration) {
         busy = false;
         cancelling = false;
         refreshChips();
         void refreshDecisions();
-        focusComposer();
+        if (queuedMessages.length > 0) {
+          const { next, rest } = nextQueuedMessage(queuedMessages);
+          queuedMessages = rest;
+          if (next) {
+            queueMicrotask(() => void send(next.text, undefined, undefined, next.attachments));
+          }
+        } else {
+          focusComposer();
+        }
       }
     }
   }
@@ -2355,6 +2488,29 @@
                   void onmutate?.();
                   void refreshChips();
                 }} />
+            {:else if !editing && m.intent && !m.dismissed && ((m.intent.steps?.length ?? 0) > 0 || EXTENDED_PLAN_ACTIONS.has(m.intent.action))}
+              <PlanCard
+                intent={m.intent}
+                options={m.options}
+                {mode}
+                autoRun={!!m.autoRun && autoMode && shouldAutoRunPlan(m.intent.steps?.length ? m.intent.steps : [{ action: m.intent.action }], mode, false)}
+                onautostart={() => (m.autoRun = false)}
+                onbusy={v => (m.cardBusy = v)}
+                onfocus={onguide ?? onfocus}
+                onop={(label, ctx) => handleOpStart(label, ctx, m)}
+                onran={(result, ctx) => handleRan(result, ctx, m)}
+                onautopilot={run =>
+                  void startVideos(
+                    {
+                      script_id: run.script_id,
+                      scene_ids: run.scene_ids,
+                      keyframes_only: run.keyframes_only,
+                      resync_export: run.resync_export
+                    },
+                    () => (m.dismissed = true)
+                  )}
+              />
+              <IconTip icon={X} label="Dismiss proposal" tip={m.cardBusy ? 'Wait for running action before dismissing' : 'Dismiss proposal'} disabled={!!m.cardBusy} class="self-start text-muted-foreground" onclick={()=>dismissProposal(m)} />
             {:else if !editing && m.intent && m.intent.action !== 'unknown' && !m.dismissed}
               <ActionCard
                 auto={!!m.autoRun&&autoMode}
@@ -2584,6 +2740,32 @@
               {/if}
             </div>{/if}
             <ActivityView events={messageActivity(m)} />
+            {#if m.op?.status === 'running' && !m.autopilotOp && m.op?.serverOpId}
+              <div class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-1.5 text-xs">
+                <span class="truncate text-muted-foreground">{m.op.label}</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  class="h-7 rounded-full px-2.5 text-xs"
+                  disabled={!!m.cancellingOp}
+                  onclick={async () => {
+                    const sid = m.op?.serverOpId;
+                    if (!sid || m.cancellingOp) return;
+                    m.cancellingOp = true;
+                    try {
+                      await cancelOp(sid, { cancelRenderJobs: true });
+                    } catch (e) {
+                      m.cancellingOp = false;
+                      m.warnings = [...(m.warnings ?? []), `Could not stop: ${errorMessage(e)}`];
+                    }
+                  }}
+                >
+                  <Square class="size-3 fill-current" />
+                  {m.cancellingOp ? 'Stopping…' : 'Stop'}
+                </Button>
+              </div>
+            {/if}
             {#if m.op?.status === 'running' && m.autopilotOp}
               <div class="mt-2 rounded-lg border border-border bg-muted/30 p-2.5 text-xs space-y-2">
                 <div class="flex flex-wrap items-center justify-between gap-2">
@@ -2832,6 +3014,12 @@
     onsetMode={setMode}
     oncheckpointsChange={setCheckpoints}
     onstopRunning={stopRunningOps}
+    bind:allowSpeechEdits
+    {queuedMessages}
+    {mentionItems}
+    onattachExistingAsset={attachExistingAsset}
+    onremoveQueued={removeQueued}
+    oninterruptSend={interruptAndSteer}
     onsend={send}
     onstopPlanning={stopPlanning}
   />

@@ -3,7 +3,7 @@
  * fresh via the SSE stream. Singleton — the root layout calls initActivity()
  * once; everything else reads `activity.items` / `activity.runningCount`.
  */
-import { get } from '$lib/api';
+import { cancelRenderJob, get, steerOp, type OpSteerPayload } from '$lib/api';
 import { subscribeJobs } from '$lib/sse';
 import { cancelOp, type Op } from '$lib/ops';
 import type { RenderJob } from '$lib/api-types';
@@ -87,8 +87,17 @@ export const activity = {
   get runningCount(): number {
     return store.items.filter((i) => i.status === 'running' || i.status === 'pending').length;
   },
-  async cancel(id: string): Promise<void> {
-    await cancelOp(id);
+  async cancel(id: string, opts?: { cancelRenderJobs?: boolean }): Promise<void> {
+    const item = store.items.find((i) => i.id === id);
+    if (item?.kind === 'render') {
+      await cancelRenderJob(id);
+    } else {
+      await cancelOp(id, opts);
+    }
+    await refresh();
+  },
+  async steer(id: string, payload: OpSteerPayload): Promise<void> {
+    await steerOp(id, payload);
     await refresh();
   }
 };

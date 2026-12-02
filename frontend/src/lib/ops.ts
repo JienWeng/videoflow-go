@@ -18,8 +18,11 @@ export type Op<R = OpResult> = {
 };
 
 /** Request interruption/cancellation of a running background operation. */
-export async function cancelOp(opId: string): Promise<{ op_id: string; status: string; canceled: boolean; already_finished?: boolean }> {
-  return post(`/ops/${encodeURIComponent(opId)}/cancel`, {});
+export async function cancelOp(
+  opId: string,
+  opts?: { cancelRenderJobs?: boolean }
+): Promise<{ op_id: string; status: string; canceled: boolean; already_finished?: boolean }> {
+  return post(`/ops/${encodeURIComponent(opId)}/cancel`, opts?.cancelRenderJobs ? { cancel_render_jobs: true } : {});
 }
 
 type OpHandlers<R> = {

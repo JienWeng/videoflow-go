@@ -5,6 +5,7 @@
   import type { PendingGenerationRequest } from '$lib/api-types';
   import { onMount } from 'svelte';
   import { fade } from 'svelte/transition';
+  import { toast } from 'svelte-sonner';
   import {
     Loader2,
     History,
@@ -14,6 +15,9 @@
     Captions,
     Palette,
     Film,
+    Download,
+    Pause,
+    Send,
     RefreshCw,
     Square
   } from '@lucide/svelte';
@@ -62,18 +66,55 @@
   let root: HTMLDivElement | undefined = $state();
   let pendingRequests = $state<PendingGenerationRequest[]>([]);
   let stoppingIds = $state<Record<string, boolean>>({});
+  let steeringIds = $state<Record<string, boolean>>({});
+  let steerOpenId = $state('');
+  let steerNotes = $state<Record<string, string>>({});
 
-  async function stopItem(id: string) {
+  async function stopItem(item: ActivityItem) {
+    const id = item.id;
     if (stoppingIds[id]) return;
     stoppingIds = { ...stoppingIds, [id]: true };
     try {
-      await activity.cancel(id);
+      await activity.cancel(id, item.kind === 'autopilot' ? { cancelRenderJobs: true } : undefined);
     } catch {
       /* refresh shows updated state */
     } finally {
       const next = { ...stoppingIds };
       delete next[id];
       stoppingIds = next;
+    }
+  }
+
+  async function pauseItem(id: string) {
+    if (steeringIds[id]) return;
+    steeringIds = { ...steeringIds, [id]: true };
+    try {
+      await activity.steer(id, { pause_after_stage: true });
+      toast.success('Run will pause after this stage');
+    } catch {
+      toast.error('Could not pause run');
+    } finally {
+      const next = { ...steeringIds };
+      delete next[id];
+      steeringIds = next;
+    }
+  }
+
+  async function sendSteerNote(id: string) {
+    const note = (steerNotes[id] ?? '').trim();
+    if (!note || steeringIds[id]) return;
+    steeringIds = { ...steeringIds, [id]: true };
+    try {
+      await activity.steer(id, { note });
+      steerNotes = { ...steerNotes, [id]: '' };
+      steerOpenId = '';
+      toast.success('Steering note sent');
+    } catch {
+      toast.error('Could not send steering note');
+    } finally {
+      const next = { ...steeringIds };
+      delete next[id];
+      steeringIds = next;
     }
   }
 
@@ -103,6 +144,7 @@
     shots: 'Shots',
     insert_scenes: 'Add scenes',
     caption: 'Caption',
+    composition_export: 'Export video',
     style_ingest: 'Style ingest',
     render: 'Render'
   };
@@ -121,6 +163,7 @@
     shots: LayoutGrid,
     insert_scenes: LayoutGrid,
     caption: Captions,
+    composition_export: Download,
     style_ingest: Palette,
     render: Film
   };
@@ -249,20 +292,67 @@
                     <Badge class="text-[10px] px-1.5 py-0">done</Badge>
                   {/if}
                 </span>
-                {#if isRunning(item) && item.kind !== 'render'}
+                {#if isRunning(item)}
+                  {#if item.kind === 'autopilot'}
+                    <button
+                      type="button"
+                      disabled={!!steeringIds[item.id]}
+                      onclick={() => void pauseItem(item.id)}
+                      aria-label="Pause after stage"
+                      title="Pause after current stage"
+                      class="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent disabled:opacity-50"
+                    >
+                      <Pause class="size-2.5" />
+                      Pause
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => (steerOpenId = steerOpenId === item.id ? '' : item.id)}
+                      aria-label="Steer run"
+                      title="Send steering instruction"
+                      class="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent"
+                    >
+                      Steer
+                    </button>
+                  {/if}
                   <button
                     type="button"
                     disabled={!!stoppingIds[item.id]}
-                    onclick={() => void stopItem(item.id)}
+                    onclick={() => void stopItem(item)}
                     aria-label="Stop {label(item)}"
-                    title="Stop operation"
+                    title={item.kind === 'render' ? 'Cancel render job' : 'Stop operation & cancel active jobs'}
                     class="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent disabled:opacity-50"
                   >
                     <Square class="size-2.5 fill-current" />
-                    {stoppingIds[item.id] ? 'Stopping' : 'Stop'}
+                    {stoppingIds[item.id] ? 'Stopping' : item.kind === 'render' ? 'Cancel' : 'Stop'}
                   </button>
                 {/if}
               </div>
+              {#if isRunning(item) && item.kind === 'autopilot' && steerOpenId === item.id}
+                <form
+                  class="mt-1.5 flex items-center gap-1 pl-5"
+                  onsubmit={e => {
+                    e.preventDefault();
+                    void sendSteerNote(item.id);
+                  }}
+                >
+                  <input
+                    type="text"
+                    placeholder="Steer next stage..."
+                    class="min-w-0 flex-1 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-foreground"
+                    value={steerNotes[item.id] ?? ''}
+                    oninput={e => (steerNotes = { ...steerNotes, [item.id]: e.currentTarget.value })}
+                  />
+                  <button
+                    type="submit"
+                    disabled={!!steeringIds[item.id] || !(steerNotes[item.id] ?? '').trim()}
+                    aria-label="Send steer note"
+                    class="inline-flex items-center gap-1 rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground disabled:opacity-50"
+                  >
+                    <Send class="size-2.5" />
+                  </button>
+                </form>
+              {/if}
               {#if isRunning(item) && item.stage}
                 <div class="mt-0.5 pl-5 text-[11px] text-muted-foreground truncate" title={item.stage}>
                   {item.stage}

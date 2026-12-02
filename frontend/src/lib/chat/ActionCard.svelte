@@ -22,9 +22,6 @@
   import {
     ACTION_LABELS,
     AUTO_ASKED,
-    AUTO_FREE,
-    AUTO_FULL,
-    AUTO_PREP,
     DESTRUCTIVE_ACTIONS,
     EDITOR_PANELS,
     SCENE_SELECT_ACTIONS,
@@ -34,6 +31,7 @@
     type IdeaOptions,
     type OpHandle
   } from './action-helpers';
+  import { shouldAutoRunAction, type ChatMode } from './policy';
   import { runBackgroundOp, type Op } from '$lib/ops';
   import type {
     Asset,
@@ -600,14 +598,12 @@
 
   let autoStarted = false;
   $effect(() => {
+    const mode: ChatMode = full ? 'full' : auto ? 'auto' : 'manual';
     if (
       autoStarted ||
       busy ||
       !ready ||
-      !(
-        AUTO_ASKED.has(intent.action) ||
-        (auto && (AUTO_FREE.has(intent.action) || AUTO_PREP.has(intent.action) || (full && AUTO_FULL.has(intent.action))))
-      )
+      !(AUTO_ASKED.has(intent.action) || (auto && shouldAutoRunAction(intent.action, mode, false)))
     )
       return;
     if (intent.action === 'render_scene' && speechHold) return;

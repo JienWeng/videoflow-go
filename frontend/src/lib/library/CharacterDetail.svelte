@@ -4,6 +4,7 @@
   const returnScene = $derived(page.url.searchParams.get('scene_id'));
   import { onMount } from 'svelte';
   import { get, patch, post, upload } from '$lib/api';
+  import { subscribeJobs } from '$lib/sse';
   import { protectDraft } from '$lib/protect-draft';
   import { REFERENCE_IMAGE_HINT, uploadProblem } from '$lib/upload-limits';
   import CharacterReferences from '$lib/canvas/CharacterReferences.svelte';
@@ -57,7 +58,18 @@
       loading = false;
     }
   }
-  onMount(load);
+  onMount(() => {
+    void load();
+    const onRefresh = () => {
+      if (!dirty) void load();
+    };
+    const unsubscribe = subscribeJobs(onRefresh, onRefresh);
+    window.addEventListener('videoflow-workspace-mutated', onRefresh);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('videoflow-workspace-mutated', onRefresh);
+    };
+  });
   async function save(e?: Event): Promise<boolean> {
     e?.preventDefault();
     if (busy || !form.name.trim()) return false;
