@@ -175,10 +175,11 @@ func (m *AuthManager) check(ctx context.Context, engine, path string) (signedIn,
 	// Detached from the HTTP request so a page change can't kill the check midway.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	defer func() { definitive = ctx.Err() == nil }()
 	switch engine {
 	case "claude":
-		out, _ := exec.CommandContext(ctx, path, "auth", "status").Output()
+		cmd := exec.CommandContext(ctx, path, "auth", "status")
+		cmd.Env = append(SafeEnvironment(os.Environ()), "NO_COLOR=1")
+		out, _ := cmd.Output()
 		var s struct {
 			LoggedIn   bool   `json:"loggedIn"`
 			AuthMethod string `json:"authMethod"`
@@ -201,7 +202,9 @@ func (m *AuthManager) check(ctx context.Context, engine, path string) (signedIn,
 			method = "Google account"
 		}
 	default:
-		out, err := exec.CommandContext(ctx, path, "login", "status").CombinedOutput()
+		cmd := exec.CommandContext(ctx, path, "login", "status")
+		cmd.Env = append(SafeEnvironment(os.Environ()), "NO_COLOR=1")
+		out, err := cmd.CombinedOutput()
 		text := strings.TrimSpace(ansiPattern.ReplaceAllString(string(out), ""))
 		signedOut = strings.Contains(strings.ToLower(text), "not logged in")
 		if err == nil && strings.Contains(strings.ToLower(text), "logged in") && !signedOut {
@@ -211,7 +214,7 @@ func (m *AuthManager) check(ctx context.Context, engine, path string) (signedIn,
 			}
 		}
 	}
-	return signedIn, signedOut, method, true
+	return signedIn, signedOut, method, (signedIn || signedOut) && ctx.Err() == nil
 }
 
 func friendlyMethod(method string) string {
@@ -243,10 +246,11 @@ func (m *AuthManager) Start(engine string) (*Login, error) {
 		args = []string{"acp", "--login"}
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
+	baseEnv := SafeEnvironment(os.Environ())
 	if engine == "agy" {
-		cmd.Env = append(SafeEnvironment(os.Environ()), "BROWSER=true", "NO_COLOR=1", "SSH_CONNECTION=1 2 3 4", "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+		cmd.Env = append(baseEnv, "BROWSER=true", "NO_COLOR=1", "SSH_CONNECTION=1 2 3 4", "AGY_CLI_DISABLE_AUTO_UPDATE=true")
 	} else {
-		cmd.Env = append(cmd.Environ(), "BROWSER=true", "NO_COLOR=1")
+		cmd.Env = append(baseEnv, "BROWSER=true", "NO_COLOR=1")
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -272,7 +276,7 @@ func (m *AuthManager) Start(engine string) (*Login, error) {
 		delete(m.cache, engine)
 		m.epoch[engine]++
 		switch {
-		case login.Status == "cancelled":
+		case login.Status == "cancelled" || login.Status == "failed":
 		case err == nil:
 			login.Status, login.Message = "complete", "Signed in."
 		case ctx.Err() == context.DeadlineExceeded:

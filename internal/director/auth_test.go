@@ -165,3 +165,24 @@ printf 'gemini-4-neon-high\tGemini 4 Neon\n'
 		t.Fatalf("expected AgyModels CLI invoked once via cache, got %q (%v)", string(countRaw), err)
 	}
 }
+
+func TestTransientAuthCrashIsNotCachedAsDefinitiveSignedOut(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "agy")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'temporary crash' >&2\nexit 2\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewAuthManager(&Runner{Agy: script})
+	st1 := mgr.Status(context.Background(), "agy")
+	if st1.SignedIn {
+		t.Fatal("expected crash not to report signed in")
+	}
+	// Replace script with working output; because crash was non-definitive, Status should re-probe immediately.
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'gemini-4-neon\tGemini 4 Neon'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	st2 := mgr.Status(context.Background(), "agy")
+	if !st2.SignedIn {
+		t.Fatalf("expected transient crash not to be cached for cacheTTL; got %+v", st2)
+	}
+}

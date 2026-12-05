@@ -19,7 +19,8 @@
     Pause,
     Send,
     RefreshCw,
-    Square
+    Square,
+    Sparkles
   } from '@lucide/svelte';
   import { Badge } from '$lib/components/ui/badge';
   import { activity, type ActivityItem } from '$lib/activity.svelte';
@@ -46,17 +47,20 @@
     if (item.kind === 'storyboard' || item.kind === 'shots' || item.kind === 'assets' || item.kind === 'insert_scenes') {
       return {
         label: 'Review scene',
-        href: item.scene_id ? `/scenes?scene_id=${encodeURIComponent(item.scene_id)}` : '/scenes'
+        href: item.scene_id ? `/?view=story&scene_id=${encodeURIComponent(item.scene_id)}` : '/?view=story'
       };
     }
     if (item.kind === 'asset_tweak') {
       return { label: 'Open Assets', href: '/library?tab=media' };
     }
     if (item.kind === 'style_ingest') {
-      return { label: 'Open style setup', href: '/settings#style' };
+      return { label: 'Open Projects', href: '/projects' };
     }
     if (item.kind === 'caption') {
-      return { label: 'Open Finishing', href: '/?view=edit&panel=finishing' };
+      return { label: 'Open Text panel', href: '/?view=edit&panel=text' };
+    }
+    if (item.kind === 'ai_edit') {
+      return { label: 'Open AI editor', href: '/?view=edit' };
     }
     return { label: 'Retry', href: '/render' };
   }
@@ -129,6 +133,9 @@
 
   onMount(() => {
     void refreshPending();
+    const onProjectChanged = () => void refreshPending();
+    window.addEventListener('videoflow:projects-changed', onProjectChanged);
+    return () => window.removeEventListener('videoflow:projects-changed', onProjectChanged);
   });
 
   const LABELS: Record<string, string> = {
@@ -144,6 +151,7 @@
     shots: 'Shots',
     insert_scenes: 'Add scenes',
     caption: 'Caption',
+    ai_edit: 'AI edit',
     composition_export: 'Export video',
     style_ingest: 'Style ingest',
     render: 'Render'
@@ -163,6 +171,7 @@
     shots: LayoutGrid,
     insert_scenes: LayoutGrid,
     caption: Captions,
+    ai_edit: Sparkles,
     composition_export: Download,
     style_ingest: Palette,
     render: Film

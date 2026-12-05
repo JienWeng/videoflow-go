@@ -124,13 +124,14 @@
     busy = '';
   }
   const assistant = (patch: { model?: string; effort?: string }) =>
-    change('assistant', () =>
-      put(`/director/sessions/${setup!.assistant.session_id}/model`, {
+    change('assistant', async () => {
+      await put(`/director/sessions/${setup!.assistant.session_id}/model`, {
         model: setup!.assistant.model ?? '',
         effort: setup!.assistant.effort ?? '',
         ...patch
-      })
-    );
+      });
+      window.dispatchEvent(new Event('videoflow-session-changed'));
+    });
   const video = (body: { mode: string; model: string; provider?: string }) =>
     change('video', () => put('/video-services/routing', body));
   // Check again on an empty account: the service is asked when it can be, otherwise the next video decides.

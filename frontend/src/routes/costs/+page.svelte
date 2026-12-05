@@ -3,6 +3,7 @@
   // Cost report: a read-only view of what paid services have charged, built to be
   // reviewed, filtered, exported and shared.
   import { onMount } from 'svelte';
+  import { subscribeJobs } from '$lib/sse';
   import { get } from '$lib/api';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
@@ -109,7 +110,19 @@
     }
     loading = false;
   }
-  onMount(() => void load());
+  onMount(() => {
+    void load();
+    const stopSSE = subscribeJobs(
+      () => void load(),
+      () => void load()
+    );
+    const onMutated = () => void load();
+    window.addEventListener('videoflow-workspace-mutated', onMutated);
+    return () => {
+      stopSSE();
+      window.removeEventListener('videoflow-workspace-mutated', onMutated);
+    };
+  });
 
   // Rows in scope and period: the base every chart and total is drawn from.
   const base = $derived.by(() => {

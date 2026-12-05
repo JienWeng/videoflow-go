@@ -305,6 +305,9 @@
     refresh()
       .catch(e => (error = e.message))
       .finally(() => (loaded = true));
+    const onMutated = () => void refresh();
+    window.addEventListener('videoflow-workspace-mutated', onMutated);
+    return () => window.removeEventListener('videoflow-workspace-mutated', onMutated);
   });
 
   let providerModelInput = $state<Record<string, boolean>>({});

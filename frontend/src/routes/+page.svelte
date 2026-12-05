@@ -32,13 +32,16 @@
   import { Button } from '$lib/components/ui/button';
   import { palette } from '$lib/shell/palette.svelte';
   import type { Project } from '$lib/api-types';
+  import type { CompositionManifest } from '$lib/composition/types';
   import { subscribeJobs } from '$lib/sse';
   let canvas: EntityCanvas | undefined = $state(),
     details: NodePanel | undefined = $state(),
     chat: ChatPanel | undefined = $state();
   let assistantOpen = $state(true),
+    editAssistantOpen = $state(false),
     openAssistantButton: HTMLButtonElement | null = $state(null);
   function openAssistant() {
+    if (workspace === 'edit') editAssistantOpen = true;
     assistantOpen = true;
     mobileView = 'workbench';
     void tick().then(() => {
@@ -47,7 +50,8 @@
     });
   }
   function closeAssistant() {
-    assistantOpen = false;
+    if (workspace === 'edit') editAssistantOpen = false;
+    else assistantOpen = false;
     mobileView = 'canvas';
     void tick().then(() => openAssistantButton?.focus());
   }
@@ -245,13 +249,17 @@
   );
   let studioMounted = $state(false),
     overviewMounted = $state(false),
-    storyMounted = $state(false);
+    storyMounted = $state(false),
+    editMounted = $state(false);
+  let editingContext = $state<{ draft: CompositionManifest; selected: string; apply: (next: CompositionManifest) => void } | undefined>(undefined);
+  const showWorkbench = $derived(assistantOpen && (workspace !== 'edit' || editAssistantOpen));
   let story: StoryWorkspace | undefined = $state();
   let canvasRefreshPaused = $state(false);
   $effect(() => {
     if (workspace === 'studio') studioMounted = true;
     else if (workspace === 'story') storyMounted = true;
     else if (workspace === 'overview') overviewMounted = true;
+    else if (workspace === 'edit') editMounted = true;
   });
   let tab = $state('chat'),
     mobileView = $state('canvas'),
@@ -275,7 +283,7 @@
   async function refresh() {
     if (workspace === 'overview') await overview?.refresh();
     else if (workspace === 'story') await story?.reload();
-    else await refreshStudio();
+    else if (workspace === 'studio') await refreshStudio();
   }
   function setWorkspace(value: 'overview' | 'studio' | 'story') {
     if (page.url.pathname !== '/') return;
@@ -339,7 +347,8 @@
     palette.setHandlers({ onfocus: focusNode, onnewstory: startStory });
     const stop = subscribeJobs(refresh, refresh);
     const ask = () => {
-      setWorkspace('studio');
+      if (workspace === 'edit') editAssistantOpen = true;
+      else if (workspace === 'overview') setWorkspace('studio');
       tab = 'chat';
       openAssistant();
     };
@@ -370,11 +379,11 @@
         aria-current={workspace==='edit'?'page':undefined}>Edit video</a>
     </nav>
     <div class="ml-auto flex items-center gap-1">
-      {#if (workspace!=='studio'&&workspace!=='story')||!assistantOpen}<Button
+      {#if workspace==='overview' || !showWorkbench}<Button
         variant="ghost"
         class="max-sm:size-10 max-sm:px-0"
         aria-label="Assistant"
-        onclick={()=>{if(workspace!=='studio'&&workspace!=='story')setWorkspace('studio');tab='chat';openAssistant()}}><Bot
+        onclick={()=>{if(workspace==='overview')setWorkspace('studio');tab='chat';openAssistant()}}><Bot
           class="size-4 sm:hidden" /><span class="max-sm:sr-only">Assistant</span></Button>{/if}
       <Button
         data-tour="create-story"
@@ -400,19 +409,18 @@
       size="sm"
       disabled={details?.hasUnsavedChanges()}
       onclick={refreshStudio}>Refresh canvas</Button></div></div>{/if}
-  {#if workspace==='edit'}<section class="min-h-0 flex-1 overflow-auto" aria-label="Video editing workspace"><EditingWorkspace/></section>{/if}
   {#if overviewMounted}<section
     aria-label="Project overview"
     class="min-h-0 flex-1 overflow-auto {workspace==='overview'?'':'hidden'}"><ProjectOverview
     bind:this={overview}
     active={workspace==='overview'}
     onopenStudio={()=>setWorkspace('studio')} /></section>{/if}
-  {#if studioMounted || storyMounted}
-  <div class="shrink-0 border-b border-border {workspace==='studio'||workspace==='story'?'flex md:hidden':'hidden'}" aria-label="Studio view">
+  {#if studioMounted || storyMounted || editMounted}
+  <div class="shrink-0 border-b border-border {workspace==='studio'||workspace==='story'||workspace==='edit'?'flex md:hidden':'hidden'}" aria-label="Studio view">
     <button
       class="min-h-11 flex-1 text-sm {mobileView==='canvas'?'bg-accent font-semibold':''}"
       aria-pressed={mobileView==='canvas'}
-      onclick={()=>mobileView='canvas'}>{workspace==='story'?'Story':'Canvas'}</button>
+      onclick={()=>mobileView='canvas'}>{workspace==='edit'?'Editor':workspace==='story'?'Story':'Canvas'}</button>
     <button
       class="min-h-11 flex-1 text-sm {mobileView==='workbench'?'bg-accent font-semibold':''}"
       aria-pressed={mobileView==='workbench'}
@@ -427,8 +435,8 @@
     class:assistant-docked={windowMode==='docked'}
     class:assistant-floating={windowMode==='floating'}
     class:assistant-focus={chatFocus}
-    class:assistant-visible={assistantOpen}
-    class="studio-area relative min-h-0 flex-1 {workspace==='studio'||workspace==='story'?'flex':'hidden'}"
+    class:assistant-visible={showWorkbench}
+    class="studio-area relative min-h-0 flex-1 {workspace==='studio'||workspace==='story'||workspace==='edit'?'flex':'hidden'}"
     aria-label="Studio editing workspace">
     <section aria-label="Story canvas" class="canvas-pane relative min-w-0 flex-1 {workspace==='studio'?(mobileView==='canvas'?'block':'hidden md:block'):'hidden'} {chatFocus?'md:opacity-0 md:pointer-events-none':''}">
       {#if studioMounted}
@@ -459,6 +467,18 @@
         aria-label="Story workspace"
         class="story-pane canvas-pane min-h-0 min-w-0 flex-1 bg-background {workspace==='story'?(mobileView==='canvas'?'block':'hidden md:block'):'hidden'} {chatFocus?'md:opacity-0 md:pointer-events-none':''}"><StoryWorkspace embedded bind:this={story} onselectscene={sc => (storySelectedScene = sc)} /></section>
     {/if}
+    {#if editMounted}
+      <section
+        aria-label="Video editing workspace"
+        class="edit-pane canvas-pane min-h-0 min-w-0 flex-1 overflow-auto {workspace==='edit'?(mobileView==='canvas'?'block':'hidden md:block'):'hidden'} {chatFocus?'md:opacity-0 md:pointer-events-none':''}"><EditingWorkspace
+          oneditcontext={ctx => (editingContext = ctx)}
+          onassistant={() => {
+            editAssistantOpen = true;
+            tab = 'chat';
+            openAssistant();
+          }}
+        /></section>
+    {/if}
     <!-- A focusable WAI-ARIA window splitter is an interactive separator. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
@@ -470,7 +490,7 @@
       aria-valuemin={minPanelWidth}
       aria-valuemax={maxPanelWidth}
       aria-valuenow={panelWidth}
-      class="assistant-resizer hidden w-2 cursor-col-resize touch-none items-center justify-center rounded-lg hover:bg-accent focus-visible:bg-accent focus-visible:outline-2 focus-visible:outline-ring {assistantOpen&&!chatFocus?'md:flex':''}"
+      class="assistant-resizer hidden w-2 cursor-col-resize touch-none items-center justify-center rounded-lg hover:bg-accent focus-visible:bg-accent focus-visible:outline-2 focus-visible:outline-ring {showWorkbench&&!chatFocus?'md:flex':''}"
       onpointerdown={dragPanel}
       onkeydown={e => {
         if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
@@ -489,7 +509,7 @@
       data-tour="assistant"
       aria-label="Contextual workbench"
       style:--panel-width={panelWidth+'px'}
-      class="assistant-panel min-h-0 w-full shrink-0 flex-col overflow-hidden bg-card {assistantOpen?(mobileView==='workbench'?'flex':'hidden md:flex'):'hidden'}">
+      class="assistant-panel min-h-0 w-full shrink-0 flex-col overflow-hidden bg-card {showWorkbench?(mobileView==='workbench'?'flex':'hidden md:flex'):'hidden'}">
       <div use:draggableTitlebar data-assistant-titlebar class="window-titlebar flex shrink-0 items-start gap-1 px-3 pt-2.5 pb-1.5">
         <h2 class="sr-only">Story assistant</h2>
         <Button
@@ -587,6 +607,7 @@
         <div class="min-h-0 flex-1"><ChatPanel
           bind:this={chat}
           selected={context}
+          editing={workspace === 'edit' ? editingContext : undefined}
           hideExtras={hideChatExtras}
           wide={chatFocus}
           onclear={clear}
@@ -595,7 +616,7 @@
           onmutate={refresh} /></div>
       </div>
     </aside>
-    {#if windowMode==='floating'&&assistantOpen&&!chatFocus}<!-- Focusable ARIA window splitter, with required value and keyboard controls. -->
+    {#if windowMode==='floating'&&showWorkbench&&!chatFocus}<!-- Focusable ARIA window splitter, with required value and keyboard controls. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
       role="separator"
@@ -620,7 +641,7 @@
           );
         }
       }}><span class="h-0.5 w-8 rounded-full bg-muted-foreground/50"></span></div>{/if}
-    {#if !assistantOpen}<Button
+    {#if workspace!=='edit'&&!assistantOpen}<Button
       bind:ref={openAssistantButton}
       class="absolute right-4 bottom-4 z-20 min-h-11 rounded-xl shadow-lg"
       onclick={openAssistant}

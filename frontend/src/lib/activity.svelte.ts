@@ -73,9 +73,12 @@ export function initActivity(): () => void {
     () => void refresh(),
     () => void refresh()
   );
+  const onProjectChanged = () => void refresh();
+  window.addEventListener('videoflow:projects-changed', onProjectChanged);
   return () => {
     unsubscribe?.();
     unsubscribe = null;
+    window.removeEventListener('videoflow:projects-changed', onProjectChanged);
     initialized = false;
   };
 }

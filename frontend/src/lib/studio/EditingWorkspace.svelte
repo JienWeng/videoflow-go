@@ -7,7 +7,6 @@
   import ClipInspector from './ClipInspector.svelte';
   import ExportSheet from './ExportSheet.svelte';
   import { latestEdit, savedEditLabel } from '$lib/composition/ai-edit';
-  import ChatPanel from '$lib/chat/ChatPanel.svelte';
   import NleTimeline from './NleTimeline.svelte';
   import { Button } from '$lib/components/ui/button';
   import {
@@ -90,6 +89,25 @@
       recheckingRuntime = false;
     }
   }
+  let {
+    onassistant,
+    oneditcontext
+  }: {
+    onassistant?: () => void;
+    oneditcontext?: (ctx: { draft: Draft; selected: string; apply: (next: Draft) => void } | undefined) => void;
+  } = $props();
+  $effect(() => {
+    oneditcontext?.({
+      draft,
+      selected: activeClip,
+      apply: next => {
+        draft = next;
+        invalidate();
+      }
+    });
+  });
+  onDestroy(() => oneditcontext?.(undefined));
+
   let error = $state('');
   // Set when the export was refused because a clip in the edit is not approved.
   let needsApproval = $state(false);
@@ -1258,45 +1276,42 @@
    </div>
   </section>
 
-  <!-- Right: properties of the selected item, or the assistant. -->
+  <!-- Right: properties of the selected item, or open the shared assistant. -->
   <aside class="flex min-h-0 flex-col bg-card lg:border-l lg:border-border max-lg:order-4 {mobileTab==='media'?'max-lg:hidden':''}" aria-label="Properties and assistant">
    <div role="tablist" aria-label="Side panel" class="flex border-b border-border">
-    {#each [{id:'inspect',label:'Properties',icon:SlidersHorizontal},{id:'assistant',label:'Assistant',icon:Bot}] as tab}
-     {@const Icon = tab.icon}
-     <button
-      role="tab"
-      aria-selected={rightTab===tab.id}
-      class="flex min-h-11 flex-1 items-center justify-center gap-1.5 border-b-2 text-xs font-medium {rightTab===tab.id?'border-primary text-foreground':'border-transparent text-muted-foreground hover:text-foreground'}"
-      onclick={()=>{rightTab=tab.id;mobileTab=tab.id}}><Icon class="size-3.5"/>{tab.label}</button>{/each}
+    <button
+     role="tab"
+     aria-selected={rightTab==='inspect'}
+     class="flex min-h-11 flex-1 items-center justify-center gap-1.5 border-b-2 text-xs font-medium {rightTab==='inspect'?'border-primary text-foreground':'border-transparent text-muted-foreground hover:text-foreground'}"
+     onclick={()=>{rightTab='inspect';mobileTab='inspect'}}><SlidersHorizontal class="size-3.5"/>Properties</button>
+    <button
+     type="button"
+     class="flex min-h-11 flex-1 items-center justify-center gap-1.5 border-b-2 border-transparent text-xs font-medium text-muted-foreground hover:text-foreground"
+     onclick={() => onassistant?.()}><Bot class="size-3.5"/>Assistant</button>
    </div>
-   {#if rightTab==='assistant'}
-    <div class="min-h-0 flex-1 overflow-hidden max-lg:h-[70vh]"><ChatPanel
-      editing={{draft,selected:activeClip,apply:next=>{draft=next;invalidate()}}}/></div>
-   {:else}
-    <ClipInspector
-      bind:draft
-      {selTrack}
-      {selIndex}
-      bind:advanced
-      bind:advancedDirty
-      {visualSources}
-      {busy}
-      {assetName}
-      {fitLength}
-      {invalidate}
-      {adjust}
-      {splitSelected}
-      {duplicateSelected}
-      {move}
-      {deleteSelected}
-      onReplaceMedia={(i, id) => void replaceClipMedia(i, id)}
-      onUploadReplace={(i, file) => void uploadAndReplaceClip(i, file)}
-      onReplaceClipVoice={id => void replaceClipVoice(id)}
-      onDeselect={() => (activeClip = '')}
-      {dimensions}
-      {applyAdvanced}
-    />
-   {/if}
+   <ClipInspector
+     bind:draft
+     {selTrack}
+     {selIndex}
+     bind:advanced
+     bind:advancedDirty
+     {visualSources}
+     {busy}
+     {assetName}
+     {fitLength}
+     {invalidate}
+     {adjust}
+     {splitSelected}
+     {duplicateSelected}
+     {move}
+     {deleteSelected}
+     onReplaceMedia={(i, id) => void replaceClipMedia(i, id)}
+     onUploadReplace={(i, file) => void uploadAndReplaceClip(i, file)}
+     onReplaceClipVoice={id => void replaceClipVoice(id)}
+     onDeselect={() => (activeClip = '')}
+     {dimensions}
+     {applyAdvanced}
+   />
   </aside>
  </div>
 
@@ -1306,7 +1321,7 @@
    aria-label="Editor panels">{#each [{id:'media',label:'Media'},{id:'inspect',label:'Properties'},{id:'assistant',label:'Assistant'}] as tab}<button
    class="min-h-11 flex-1 text-xs {mobileTab===tab.id?'bg-accent font-semibold':''}"
    aria-pressed={mobileTab===tab.id}
-   onclick={()=>{mobileTab=tab.id;if(tab.id!=='media')rightTab=tab.id}}>{tab.label}</button>{/each}</nav>
+   onclick={()=>{if(tab.id==='assistant'){onassistant?.();return}mobileTab=tab.id;if(tab.id!=='media')rightTab=tab.id}}>{tab.label}</button>{/each}</nav>
 
  <!-- Bottom: timeline toolbar and tracks. -->
  <div class="max-lg:order-2 flex flex-col border-t border-border bg-card">

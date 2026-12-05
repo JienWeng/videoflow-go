@@ -7,9 +7,9 @@
   import { Button } from '$lib/components/ui/button';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import * as Dialog from '$lib/components/ui/dialog';
-  import * as Sheet from '$lib/components/ui/sheet';
+  import SessionSelector from '$lib/shell/SessionSelector.svelte';
   import ChatPanel from '$lib/chat/ChatPanel.svelte';
-  import { Bot, Menu, Search, PanelLeftClose, PanelLeftOpen, Ellipsis, Compass, Receipt } from '@lucide/svelte';
+  import { Bot, Menu, Search, PanelLeftClose, PanelLeftOpen, Ellipsis, Compass, Receipt, X } from '@lucide/svelte';
   import GuidePanel from '$lib/shell/GuidePanel.svelte';
   import Tour from '$lib/shell/Tour.svelte';
   import { guide } from '$lib/shell/guide.svelte';
@@ -40,18 +40,38 @@
     }
   }
 
+  let isMobile = $state(false);
+
   onMount(() => {
     try {
       sidebarCollapsed = localStorage.getItem('videoflow.sidebar.collapsed') === '1';
     } catch {
       /* Expanded is the safe default. */
     }
-    initActivity();
+    const mq = window.matchMedia('(max-width: 767px)');
+    isMobile = mq.matches;
+    const onMq = (ev: MediaQueryListEvent) => {
+      isMobile = ev.matches;
+    };
+    mq.addEventListener('change', onMq);
+
+    const stopActivity = initActivity();
+    const onAskAssistant = () => {
+      if (page.url.pathname !== '/') {
+        assistantDrawerOpen = true;
+      }
+    };
+    window.addEventListener('videoflow-ask-assistant', onAskAssistant);
     // Keep <html> in sync with the saved theme preference
     // (the Settings appearance toggle writes localStorage['videoflow.theme']).
     // app.html applied the initial value pre-paint; this reacts to changes.
     const stopTheme = watchTheme();
-    return stopTheme;
+    return () => {
+      mq.removeEventListener('change', onMq);
+      stopActivity();
+      window.removeEventListener('videoflow-ask-assistant', onAskAssistant);
+      stopTheme();
+    };
   });
 
   $effect(() => {
@@ -115,6 +135,9 @@
     if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
       e.preventDefault();
       palette.toggle();
+    } else if (e.key === 'Escape' && assistantDrawerOpen) {
+      e.preventDefault();
+      assistantDrawerOpen = false;
     }
   }
 </script>
@@ -181,7 +204,7 @@
         class="size-11"
         aria-label="Search"
         onclick={() => palette.toggle()}><Search class="size-5" /></Button>
-      <div class="w-11"><ActivityTray compact /></div>
+      <div class="h-11 w-11 shrink-0" aria-hidden="true"></div>
     </div>
   </header>
   <aside
@@ -223,11 +246,18 @@
       class="mb-2 min-h-11 w-full text-muted-foreground {sidebarCollapsed?'justify-center px-0':'justify-start'}"
       onclick={()=>palette.toggle()}><Search class="size-4 shrink-0" /><span
         class={sidebarCollapsed?'sr-only':''}>Search</span>{#if !sidebarCollapsed}<kbd
-        class="ml-auto text-xs">⌘ K</kbd>{/if}</Button><div data-tour="nav-activity"><ActivityTray compact={sidebarCollapsed} /></div></div>
+        class="ml-auto text-xs">⌘ K</kbd>{/if}</Button><div class="h-11 shrink-0" aria-hidden="true"></div></div>
   </aside>
   <main class="min-h-0 min-w-0 flex-1 overflow-auto">
     {@render children?.()}
   </main>
+</div>
+
+<div
+  data-tour="nav-activity"
+  class="fixed top-1.5 right-3 z-30 md:top-auto md:right-auto md:bottom-3 md:left-2.5 {isMobile || sidebarCollapsed ? 'w-11' : 'md:w-48'}"
+>
+  <ActivityTray compact={isMobile || sidebarCollapsed} />
 </div>
 
 <svelte:window onkeydown={onKeydown} />
@@ -244,22 +274,49 @@
 />
 
 <CreateStoryDialog />
-<Sheet.Root bind:open={assistantDrawerOpen}>
-  <Sheet.Content side="right" class="flex w-full max-w-md sm:max-w-lg flex-col gap-0 bg-background p-0">
-    <Sheet.Header class="border-b border-border px-4 py-3 pr-12">
-      <Sheet.Title class="text-base font-semibold">Story Assistant</Sheet.Title>
-      <Sheet.Description class="sr-only">Chat with the AI assistant from any page.</Sheet.Description>
-    </Sheet.Header>
-    <div class="min-h-0 flex-1 overflow-hidden">
-      {#if assistantDrawerOpen && page.url.pathname !== '/'}
+{#if page.url.pathname !== '/'}
+  <div
+    role="dialog"
+    aria-modal="true"
+    aria-label="Story Assistant"
+    aria-hidden={!assistantDrawerOpen}
+    class={assistantDrawerOpen ? 'fixed inset-0 z-50 flex justify-end' : 'hidden'}
+  >
+    <button
+      type="button"
+      aria-label="Close Story Assistant"
+      class="fixed inset-0 bg-black/50 backdrop-blur-[1px]"
+      onclick={() => {
+        assistantDrawerOpen = false;
+      }}
+    ></button>
+    <div class="relative z-10 flex h-full w-full max-w-md sm:max-w-lg flex-col border-l border-border bg-background shadow-xl">
+      <div class="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <div class="min-w-0 space-y-1">
+          <h2 class="text-base font-semibold">Story Assistant</h2>
+          <SessionSelector compact minimal />
+        </div>
+        <Button
+          variant="ghost"
+          size="icon"
+          class="size-8 shrink-0"
+          aria-label="Close Story Assistant"
+          onclick={() => {
+            assistantDrawerOpen = false;
+          }}
+        >
+          <X class="size-4" />
+        </Button>
+      </div>
+      <div class="min-h-0 flex-1 overflow-hidden">
         <ChatPanel
           hideExtras
           onmutate={() => {
             window.dispatchEvent(new CustomEvent('videoflow-workspace-mutated'));
           }}
         />
-      {/if}
+      </div>
     </div>
-  </Sheet.Content>
-</Sheet.Root>
+  </div>
+{/if}
 <Toaster richColors />

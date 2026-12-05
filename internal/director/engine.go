@@ -134,12 +134,10 @@ func turnArgs(request Request) ([]string, string, error) {
 func turnArgsWithImages(request Request, stagedDir string, stagedImages []string) ([]string, string, error) {
 	if request.Tools {
 		args, err := toolArgs(request)
-		if err == nil && ValidModel(request.Model) && ValidEffort(request.Engine, request.Effort) {
-			args = withModelArgs(request, args)
-		}
 		if err != nil {
 			return nil, "", err
 		}
+		args = withModelArgs(request, args)
 		if request.Engine == "agy" {
 			stdin, err := agyStreamInput(request.Prompt)
 			return args, stdin, err
@@ -170,13 +168,11 @@ func turnArgsWithImages(request Request, stagedDir string, stagedImages []string
 		if request.NativeID != "" {
 			args = append(args, "--conversation", request.NativeID)
 		}
-		if ValidModel(request.Model) && ValidEffort(request.Engine, request.Effort) {
-			args = withModelArgs(request, args)
-		}
+		args = withModelArgs(request, args)
 		stdin, err := agyStreamInput(prompt)
 		return args, stdin, err
 	}
-	if !request.ImageGeneration && ValidModel(request.Model) && ValidEffort(request.Engine, request.Effort) {
+	if !request.ImageGeneration {
 		args = withModelArgs(request, args)
 	}
 	if !request.ImageGeneration && len(request.Images) > 0 {
@@ -185,32 +181,40 @@ func turnArgsWithImages(request Request, stagedDir string, stagedImages []string
 	return args, request.Prompt, nil
 }
 
-// withModelArgs adds the chosen model and reasoning effort.
+// withModelArgs adds the chosen model and reasoning effort independently.
 func withModelArgs(request Request, args []string) []string {
+	model := ""
+	if ValidModel(request.Model) {
+		model = request.Model
+	}
+	effort := ""
+	if ValidEffort(request.Engine, request.Effort) {
+		effort = request.Effort
+	}
 	if request.Engine == "claude" {
-		if request.Model != "" {
-			args = append(args, "--model", request.Model)
+		if model != "" {
+			args = append(args, "--model", model)
 		}
-		if request.Effort != "" {
-			args = append(args, "--effort", request.Effort)
+		if effort != "" {
+			args = append(args, "--effort", effort)
 		}
 		return args
 	}
 	if request.Engine == "agy" {
-		if request.Model != "" {
-			args = append(args, "--model", request.Model)
+		if model != "" {
+			args = append(args, "--model", model)
 		}
-		if request.Effort != "" && !agyModelHasEffortSuffix(request.Model) {
-			args = append(args, "--effort", request.Effort)
+		if effort != "" && !agyModelHasEffortSuffix(model) {
+			args = append(args, "--effort", effort)
 		}
 		return args
 	}
 	overrides := []string{}
-	if request.Model != "" {
-		overrides = append(overrides, "-c", `model="`+request.Model+`"`)
+	if model != "" {
+		overrides = append(overrides, "-c", `model="`+model+`"`)
 	}
-	if request.Effort != "" {
-		overrides = append(overrides, "-c", `model_reasoning_effort="`+request.Effort+`"`)
+	if effort != "" {
+		overrides = append(overrides, "-c", `model_reasoning_effort="`+effort+`"`)
 	}
 	return append(overrides, args...) // global options go before "exec"
 }
@@ -290,6 +294,8 @@ type turnReader struct {
 type agyTurnEvent struct {
 	Event          string `json:"event"`
 	ConversationID string `json:"conversation_id"`
+	Error          string `json:"error"`
+	Message        string `json:"message"`
 	Result         *struct {
 		ConversationID string `json:"conversation_id"`
 		Status         string `json:"status"`
@@ -363,6 +369,16 @@ func (t *turnReader) readAgy(line []byte) error {
 		if err := t.saveNative(id); err != nil {
 			return err
 		}
+	}
+	if event.Event == "error" || (event.Event != "result" && strings.TrimSpace(event.Error) != "") {
+		msg := strings.TrimSpace(event.Error)
+		if msg == "" {
+			msg = strings.TrimSpace(event.Message)
+		}
+		if msg == "" {
+			return fmt.Errorf("%s couldn't answer. It may be signed out or out of usage: check it in Settings → AI connections, or switch the conversation to another AI, then try again", EngineLabel(t.engine))
+		}
+		return fmt.Errorf("%s error: %s", EngineLabel(t.engine), msg)
 	}
 	if event.Event == "result" {
 		if event.Result == nil || event.Result.Status != "SUCCESS" {
@@ -558,7 +574,7 @@ func ValidModel(model string) bool {
 
 // Efforts lists the reasoning levels each tool accepts, lowest first.
 func Efforts(engine string) []string {
-	if engine == "claude" {
+	if engine == "claude" || engine == "agy" {
 		return []string{"low", "medium", "high", "xhigh", "max"}
 	}
 	return []string{"low", "medium", "high", "xhigh"}
