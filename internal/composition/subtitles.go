@@ -3,10 +3,27 @@ package composition
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 )
+
+var subtitleBlockSplitRE = regexp.MustCompile(`\n[ \t]*\n+`)
+
+func sanitizeCueText(raw string) string {
+	norm := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
+	lines := strings.Split(norm, "\n")
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		t := strings.TrimSpace(l)
+		if t == "" {
+			continue
+		}
+		out = append(out, strings.ReplaceAll(t, "-->", "->"))
+	}
+	return strings.Join(out, "\n")
+}
 
 func formatSubTime(seconds float64, sep string) string {
 	if seconds < 0 {
@@ -62,7 +79,7 @@ func ExportSRT(cues []Cue) string {
 	var b strings.Builder
 	idx := 0
 	for _, c := range sorted {
-		text := strings.TrimSpace(c.Text)
+		text := sanitizeCueText(c.Text)
 		if text == "" || c.End <= c.Start {
 			continue
 		}
@@ -79,7 +96,7 @@ func ExportVTT(cues []Cue) string {
 	var b strings.Builder
 	b.WriteString("WEBVTT\n\n")
 	for _, c := range sorted {
-		text := strings.TrimSpace(c.Text)
+		text := sanitizeCueText(c.Text)
 		if text == "" || c.End <= c.Start {
 			continue
 		}
@@ -97,15 +114,16 @@ func ParseSRTOrVTT(data string) ([]Cue, error) {
 		return nil, fmt.Errorf("subtitle text is empty")
 	}
 
-	blocks := strings.Split(cleaned, "\n\n")
+	blocks := subtitleBlockSplitRE.Split(cleaned, -1)
 	cues := make([]Cue, 0, len(blocks))
+	usedIDs := make(map[string]bool, len(blocks))
 	for _, rawBlock := range blocks {
 		rawLines := strings.Split(strings.TrimSpace(rawBlock), "\n")
 		if len(rawLines) == 0 {
 			continue
 		}
 		first := strings.TrimSpace(rawLines[0])
-		if first == "" || strings.HasPrefix(first, "WEBVTT") || strings.HasPrefix(first, "NOTE") || strings.HasPrefix(first, "STYLE") || strings.HasPrefix(first, "REGION") {
+		if first == "" || strings.HasPrefix(first, "NOTE") || strings.HasPrefix(first, "STYLE") || strings.HasPrefix(first, "REGION") {
 			continue
 		}
 		arrowIdx := -1
@@ -115,9 +133,33 @@ func ParseSRTOrVTT(data string) ([]Cue, error) {
 				break
 			}
 		}
+		if strings.HasPrefix(first, "WEBVTT") {
+			if arrowIdx <= 0 {
+				continue
+			}
+			// Drop header line when the first cue sits directly beneath WEBVTT.
+			rawLines = rawLines[1:]
+			arrowIdx--
+		}
 		if arrowIdx < 0 {
 			continue
 		}
+		var cueID string
+		if arrowIdx > 0 {
+			candidate := strings.TrimSpace(rawLines[arrowIdx-1])
+			if ValidID(candidate) && !usedIDs[candidate] {
+				if _, isNum := strconv.Atoi(candidate); isNum != nil {
+					cueID = candidate
+				}
+			}
+		}
+		if cueID == "" {
+			cueID = fmt.Sprintf("cap-import-%d", len(cues)+1)
+		}
+		for usedIDs[cueID] {
+			cueID = fmt.Sprintf("cap-import-%d-%d", len(cues)+1, len(usedIDs))
+		}
+		usedIDs[cueID] = true
 		timingLine := rawLines[arrowIdx]
 		halves := strings.SplitN(timingLine, "-->", 2)
 		if len(halves) != 2 {
@@ -150,7 +192,7 @@ func ParseSRTOrVTT(data string) ([]Cue, error) {
 			continue
 		}
 		cues = append(cues, Cue{
-			ID:     fmt.Sprintf("cap-import-%d", len(cues)+1),
+			ID:     cueID,
 			Start:  start,
 			End:    end,
 			Text:   text,

@@ -239,3 +239,61 @@ func TestAIEditAndDirectorCompositionPlanAllowUserRequestedSpeedAndSpeechEdits(t
 	}
 	_ = time.Now()
 }
+
+func TestPhase2InstructionTighteningSpeedSpeechUnknownLang404AndCleanup(t *testing.T) {
+	// 1. Tightened instruction gating: bare words no longer bypass hard speech rules.
+	for _, benign := range []string{"add crossfade between shots", "make subtitle styling sharper", "fix slow fade in", "clean audio mix"} {
+		if instructionPermitsSpeechOrTimingEdit(benign) {
+			t.Fatalf("expected benign instruction %q NOT to bypass speech protection", benign)
+		}
+	}
+	for _, explicit := range []string{"speed up to 1.5x", "trim dialogue by 0.5s", "mute speech in clip 1", "shift caption 0.2s"} {
+		if !instructionPermitsSpeechOrTimingEdit(explicit) {
+			t.Fatalf("expected explicit instruction %q to permit speech/timing edit", explicit)
+		}
+	}
+
+	// 2. Speed-aware speech check: media length and caption timing scale by clip.Speed.
+	base := composition.Manifest{
+		Version:  1, Width: 720, Height: 1280, FPS: 24, Duration: 6,
+		Clips:    []composition.Clip{{ID: "c1", AssetID: "a1", Start: 0, Trim: 0, Duration: 6, Speed: 1}},
+		Captions: []composition.Cue{{ID: "cap1", UtteranceID: "line-1", Start: 1.5, End: 3.0, Text: "Hello!", Timing: timingHeard}},
+	}
+	proposal := base
+	proposal.Duration = 4
+	proposal.Clips = []composition.Clip{{ID: "c1", AssetID: "a1", Start: 0, Trim: 0, Duration: 4, Speed: 1.5}}
+	proposal.Captions = []composition.Cue{{ID: "cap1", UtteranceID: "line-1", Start: 1.0, End: 2.0, Text: "Hello!", Timing: timingHeard}}
+	reasons, warnings := checkAIEditProposalWithOptions(base, proposal, map[string]float64{"a1": 6}, map[string]bool{"a1": true}, true, "speed up 1.5x")
+	if len(reasons) > 0 || len(warnings) == 0 {
+		t.Fatalf("expected speed-scaled caption check to pass with speed warning only, got reasons=%v warnings=%v", reasons, warnings)
+	}
+	for _, w := range warnings {
+		if strings.Contains(w, "speech cut") || strings.Contains(w, "caption moved off") {
+			t.Fatalf("speed-aware check miscalculated scaled speech/caption timing: %q", w)
+		}
+	}
+
+	// 3. Unknown ?language= on captions export returns 404; pending base delete returns 409; discard cleans ai_edit_media.
+	f := newAIEditFixture(t)
+	if w404 := call(t, f.s, "GET", "/compositions/"+f.base+"/captions.srt?language=fr", ""); w404.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown caption language, got %d: %s", w404.Code, w404.Body.String())
+	}
+
+	f.useEditor(t, aiEditGood)
+	code, result, body := f.edit(t, `{"revision":"`+f.base+`"}`)
+	if code != 200 || result.Revision == "" {
+		t.Fatalf("expected ai edit proposal, got %d %s", code, body)
+	}
+	if len(f.aiEditAssets(t)) != 1 {
+		t.Fatalf("expected 1 imported ai_edit_media asset, got %d", len(f.aiEditAssets(t)))
+	}
+	if dw := call(t, f.s, "DELETE", "/compositions/"+f.base, ""); dw.Code != http.StatusConflict {
+		t.Fatalf("expected 409 deleting base edit while proposal is pending, got %d: %s", dw.Code, dw.Body.String())
+	}
+	if dec := call(t, f.s, "POST", "/compositions/"+result.Revision+"/ai-edit", `{"decision":"discard"}`); dec.Code != http.StatusOK {
+		t.Fatalf("discard failed: %d %s", dec.Code, dec.Body.String())
+	}
+	if rem := f.aiEditAssets(t); len(rem) != 0 {
+		t.Fatalf("expected orphaned ai_edit_media cleaned on discard, still found %+v", rem)
+	}
+}

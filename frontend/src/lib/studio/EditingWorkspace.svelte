@@ -113,10 +113,13 @@
   let aiEditOpen = $state(false);
   let aiScriptId = $state('');
   const openProposal = $derived(
-    savedEdits.find(e => e.revision === revision && e.ai_edit?.status === 'proposed') ? revision : ''
+    savedEdits.find(e => e.revision === revision && (e.ai_edit?.status === 'proposed' || e.ai_edit?.status === 'accepted'))
+      ? revision
+      : ''
   );
+  const openProposalNote = $derived(savedEdits.find(e => e.revision === openProposal)?.ai_edit);
   $effect(() => {
-    if (openProposal) aiEditOpen = true;
+    if (openProposalNote?.status === 'proposed') aiEditOpen = true;
   });
   async function toggleAIEdit() {
     aiEditOpen = !aiEditOpen;
@@ -645,7 +648,14 @@
               busy = false;
               const r = op.result_json ?? {};
               if (r.log) log = r.log;
-              error = op.status === 'canceled' ? 'Export stopped.' : op.error || 'Export failed.';
+              const msg = op.error || '';
+              if (retry && /source changed/.test(msg)) {
+                void save().then(again => {
+                  if (again) void run(operation, false);
+                });
+                return;
+              }
+              error = op.status === 'canceled' ? 'Export stopped.' : msg || 'Export failed.';
             }
           }
         );
@@ -706,6 +716,11 @@
       await deleteComposition(rev);
       if (revision === rev) {
         revision = '';
+        rendered = '';
+        snapshots = [];
+        log = '';
+        needsApproval = false;
+        aiEditOpen = false;
         dirty = true;
         const url = new URL(window.location.href);
         url.searchParams.delete('revision');
@@ -917,13 +932,17 @@
     }
   }
 
-  async function exportSubtitles(format: 'srt' | 'vtt') {
-    if (busy || !draft.captions.length) return;
+  async function exportSubtitles(format: 'srt' | 'vtt', language?: string) {
+    if (busy || (!draft.captions.length && !language)) return;
+    if (advancedDirty) {
+      error = 'Apply or revert Advanced JSON edits before exporting subtitles.';
+      return;
+    }
     const rev = dirty || !revision ? await save() : revision;
     if (!rev) return;
     const a = document.createElement('a');
-    a.href = exportCompositionCaptionsUrl(rev, format);
-    a.download = `captions.${format}`;
+    a.href = exportCompositionCaptionsUrl(rev, format, language || undefined);
+    a.download = language ? `captions-${language}.${format}` : `captions.${format}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -934,6 +953,9 @@
     const file = input.files?.[0];
     input.value = '';
     if (!file || busy) return;
+    if (draft.captions.length > 0 && !window.confirm('Replace the current captions with the imported subtitle file?')) {
+      return;
+    }
     busy = true;
     error = '';
     try {
@@ -1044,7 +1066,7 @@
  {#if aiEditOpen&&(aiScriptId||openProposal)}<section
    aria-label="AI edit"
    class="border-b border-border bg-muted/30 px-4 py-3"><div class="mb-2 flex items-center justify-between gap-2"><h2
-     class="text-sm font-medium">{openProposal?'AI edit proposal':'AI edit'}</h2><button
+     class="text-sm font-medium">{openProposalNote?.status === 'accepted' ? 'Accepted AI edit' : openProposal ? 'AI edit proposal' : 'AI edit'}</h2><button
      class="text-xs text-muted-foreground underline"
      onclick={()=>aiEditOpen=false}>Close</button></div>{#key openProposal||aiScriptId}<AIEditPanel
      scriptId={aiScriptId||savedEdits.find(e=>e.revision===openProposal)?.ai_edit?.script_id||''}
@@ -1353,4 +1375,5 @@
   oncancelExport={cancelExport}
   onapprove={approvePassedAndRender}
   onrecheckRuntime={recheckRuntime}
+  onexportSubtitles={exportSubtitles}
 />

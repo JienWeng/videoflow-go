@@ -194,8 +194,25 @@ func (s *Server) handleCompositionDelete(w http.ResponseWriter, r *http.Request)
 	}
 	if ops, err := s.database.ListOps(project, 20); err == nil {
 		for _, op := range ops {
-			if op.Status == models.StatusRunning && op.Kind == "composition_export" && strings.Contains(string(op.ResultJSON), revision) {
-				http.Error(w, "cannot delete a composition while it is exporting; stop the export first", 409)
+			if op.Status != models.StatusRunning {
+				continue
+			}
+			switch op.Kind {
+			case "composition_export", "ai_edit", "listen", "composition_listen", "autopilot":
+				if strings.Contains(string(op.ResultJSON), revision) {
+					http.Error(w, "cannot delete a composition while an active operation uses it; stop the operation first", 409)
+					return
+				}
+			}
+		}
+	}
+	if entries, err := os.ReadDir(filepath.Join(s.compositionRoot(), project)); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() || !composition.ValidID(e.Name()) || e.Name() == revision {
+				continue
+			}
+			if note := readAIEditNote(s.revisionDir(project, e.Name())); note != nil && note.Status == aiEditProposed && note.BaseRevision == revision {
+				http.Error(w, "cannot delete an edit while an AI proposal based on it is awaiting review; accept or discard the proposal first", 409)
 				return
 			}
 		}
@@ -205,6 +222,7 @@ func (s *Server) handleCompositionDelete(w http.ResponseWriter, r *http.Request)
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	s.cleanupOrphanedAIEditMedia(project)
 	s.broker.Publish(map[string]any{"type": "project_updated", "project_id": project, "deleted_revision": revision})
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "revision": revision})
 }
@@ -228,11 +246,17 @@ func (s *Server) handleCompositionCaptionsExport(w http.ResponseWriter, r *http.
 	}
 	cues := m.Captions
 	if lang := strings.TrimSpace(r.URL.Query().Get("language")); lang != "" {
+		found := false
 		for _, v := range m.CaptionVariants {
 			if strings.EqualFold(v.Language, lang) {
 				cues = v.Captions
+				found = true
 				break
 			}
+		}
+		if !found {
+			http.Error(w, fmt.Sprintf("caption language %q not found", lang), http.StatusNotFound)
+			return
 		}
 	}
 	var out string
@@ -468,9 +492,9 @@ func (s *Server) compositionSources(project string) (map[string]string, []compos
 		paths[id] = full
 		mediaKind := "unknown"
 		switch strings.ToLower(filepath.Ext(full)) {
-		case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+		case ".png", ".jpg", ".jpeg", ".webp":
 			mediaKind = "image"
-		case ".mp4", ".webm", ".mov", ".mkv":
+		case ".mp4", ".webm", ".mov":
 			mediaKind = "video"
 		case ".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus":
 			mediaKind = "audio"

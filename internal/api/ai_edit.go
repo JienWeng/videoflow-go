@@ -166,11 +166,14 @@ type aiEditRequest struct {
 	AllowSpeechEdits bool `json:"allow_speech_edits,omitempty"`
 	// DecidedBy records internal acceptance attribution (e.g. "auto" or "full_auto").
 	DecidedBy string `json:"-"`
+	// OnStage streams live AI editor stage updates to callers such as Autopilot.
+	OnStage func(stage string, skills, tools []string) `json:"-"`
 }
 
 type aiEditResult struct {
 	Stage        string        `json:"stage"`
 	Status       string        `json:"status"` // proposed, accepted, rejected or unchanged
+	OpID         string        `json:"op_id,omitempty"`
 	Engine       string        `json:"engine,omitempty"`
 	Skills       []string      `json:"skills,omitempty"`
 	Tools        []string      `json:"tools,omitempty"`
@@ -267,9 +270,12 @@ func (s *Server) refineProblem(project, revision string) string {
 
 // runAIEdit is one editing session from the current edit to a checked proposal.
 func (s *Server) runAIEdit(ctx context.Context, project, scriptID, opID string, body aiEditRequest) (aiEditResult, error) {
-	result := aiEditResult{Stage: "Preparing the editing session", ScriptID: scriptID, Pass: 1}
+	result := aiEditResult{Stage: "Preparing the editing session", ScriptID: scriptID, Pass: 1, OpID: opID}
 	stage := func(text string) {
 		result.Stage = text
+		if body.OnStage != nil {
+			body.OnStage(text, result.Skills, result.Tools)
+		}
 		if opID != "" {
 			raw, _ := json.Marshal(result)
 			_ = s.database.UpdateOp(opID, models.StatusRunning, raw, nil)
@@ -346,37 +352,50 @@ func (s *Server) runAIEdit(ctx context.Context, project, scriptID, opID string, 
 
 	stage("Checking the proposal")
 	proposal, media, reasons, warnings, err := s.readAIEditProposal(ctx, workspace, manifest, sources, body.AllowSpeechEdits, body.Instruction)
+	repaired := false
+	tryRepair := func(feedback string) error {
+		repaired = true
+		stage("Fixing proposal validation issues")
+		repairSummary, repairErr := s.runAIEditSession(budgetCtx, session.Engine, session.Model, session.Effort, workspace, tools, body.Instruction, body.AllowSpeechEdits, feedback)
+		if repairErr != nil {
+			return repairErr
+		}
+		if repairSummary != "" {
+			summary = repairSummary
+		}
+		stage("Checking the proposal")
+		proposal, media, reasons, warnings, err = s.readAIEditProposal(ctx, workspace, manifest, sources, body.AllowSpeechEdits, body.Instruction)
+		return nil
+	}
 	if (err != nil || len(reasons) > 0) && budgetCtx.Err() == nil && ctx.Err() == nil {
 		feedback := strings.Join(reasons, "; ")
 		if err != nil {
 			feedback = err.Error()
 		}
-		stage("Fixing proposal validation issues")
-		if repairSummary, repairErr := s.runAIEditSession(budgetCtx, session.Engine, session.Model, session.Effort, workspace, tools, body.Instruction, body.AllowSpeechEdits, feedback); repairErr != nil {
+		if repairErr := tryRepair(feedback); repairErr != nil {
 			return result, repairErr
-		} else if repairSummary != "" {
-			summary = repairSummary
 		}
-		stage("Checking the proposal")
-		proposal, media, reasons, warnings, err = s.readAIEditProposal(ctx, workspace, manifest, sources, body.AllowSpeechEdits, body.Instruction)
 	}
 	if err != nil {
 		return result, err
 	}
-	result.Warnings = warnings
-	if summary != "" {
-		result.Summary = summary
+	applyProposalResult := func() {
+		result.Warnings = warnings
+		if summary != "" {
+			result.Summary = summary
+		}
+		if proposal.Summary != "" {
+			result.Summary = proposal.Summary
+		}
+		result.Media = media
+		newMedia := map[string]aiEditMedia{}
+		for _, m := range media {
+			newMedia[m.AssetID] = m
+		}
+		diff := describeAIEdit(manifest, proposal.Manifest, newMedia)
+		result.Diff = &diff
 	}
-	if proposal.Summary != "" {
-		result.Summary = proposal.Summary
-	}
-	result.Media = media
-	newMedia := map[string]aiEditMedia{}
-	for _, m := range media {
-		newMedia[m.AssetID] = m
-	}
-	diff := describeAIEdit(manifest, proposal.Manifest, newMedia)
-	result.Diff = &diff
+	applyProposalResult()
 	if len(reasons) > 0 {
 		result.Status, result.Reasons, result.Stage = "rejected", reasons, "Not kept"
 		return result, fmt.Errorf("the AI edit was not kept: %s", strings.Join(reasons, "; "))
@@ -387,6 +406,21 @@ func (s *Server) runAIEdit(ctx context.Context, project, scriptID, opID string, 
 	}
 	stage("Saving the proposal")
 	revision, unchanged, err := s.saveAIEditProposal(project, proposal.Manifest, sources, media)
+	if err != nil && !repaired && budgetCtx.Err() == nil && ctx.Err() == nil {
+		if repairErr := tryRepair(err.Error()); repairErr != nil {
+			return result, repairErr
+		}
+		if err != nil {
+			return result, err
+		}
+		applyProposalResult()
+		if len(reasons) > 0 {
+			result.Status, result.Reasons, result.Stage = "rejected", reasons, "Not kept"
+			return result, fmt.Errorf("the AI edit was not kept: %s", strings.Join(reasons, "; "))
+		}
+		stage("Saving the proposal")
+		revision, unchanged, err = s.saveAIEditProposal(project, proposal.Manifest, sources, media)
+	}
 	if err != nil {
 		result.Status, result.Reasons, result.Stage = "rejected", []string{err.Error()}, "Not kept"
 		return result, fmt.Errorf("the AI edit was not kept: %w", err)
@@ -397,8 +431,10 @@ func (s *Server) runAIEdit(ctx context.Context, project, scriptID, opID string, 
 		result.Diff.Lines = []string{"No change: the proposal is an edit you already have"}
 		return result, nil
 	}
-	note := &aiEditNote{Label: aiEditLabel, Status: aiEditProposed, BaseRevision: base, ScriptID: scriptID, OpID: opID, Pass: result.Pass, Engine: session.Engine, Summary: result.Summary, Warnings: result.Warnings, Diff: diff, Media: media, CreatedAt: time.Now().UTC()}
+	note := &aiEditNote{Label: aiEditLabel, Status: aiEditProposed, BaseRevision: base, ScriptID: scriptID, OpID: opID, Pass: result.Pass, Engine: session.Engine, Summary: result.Summary, Warnings: result.Warnings, Diff: *result.Diff, Media: media, CreatedAt: time.Now().UTC()}
 	if err = writeAIEditNote(s.revisionDir(project, revision), note); err != nil {
+		_ = os.RemoveAll(s.revisionDir(project, revision))
+		s.cleanupOrphanedAIEditMedia(project)
 		return result, err
 	}
 	if body.Refine {
@@ -537,6 +573,7 @@ func (s *Server) prepareAIEditWorkspace(ctx context.Context, workspace, project,
 	} else {
 		tools.Note = strings.TrimSpace(tools.Note + " " + err.Error())
 	}
+	effectiveSpeechAllowed := allowSpeechEdits || instructionPermitsSpeechOrTimingEdit(instruction)
 	contextFile := map[string]any{
 		"film":               map[string]any{"revision": manifest.Revision, "duration": manifest.Duration, "width": manifest.Width, "height": manifest.Height, "fps": manifest.FPS, "caption_style": manifest.CaptionStyle},
 		"clips":              clips,
@@ -547,7 +584,7 @@ func (s *Server) prepareAIEditWorkspace(ctx context.Context, workspace, project,
 		"decisions":          decisions,
 		"sources":            sourceList,
 		"tools":              tools,
-		"allow_speech_edits": allowSpeechEdits,
+		"allow_speech_edits": effectiveSpeechAllowed,
 	}
 	if strings.TrimSpace(instruction) != "" {
 		contextFile["instruction"] = strings.TrimSpace(instruction)
@@ -849,7 +886,8 @@ func (s *Server) readAIEditProposal(ctx context.Context, workspace string, base 
 			c.Width, c.Height, c.HasAudio = width, height, audio
 			c.OriginalDuration = duration
 			if duration <= 0 {
-				c.OriginalDuration = c.Duration + c.Trim
+				spd := normalizedSpeed(c.Speed)
+				c.OriginalDuration = c.Duration*spd + c.Trim
 			}
 			seconds[c.AssetID] = duration
 		}
@@ -966,8 +1004,59 @@ func (s *Server) decideAIEdit(project, revision, decision, by string) (*aiEditNo
 	if err := writeAIEditNote(dir, note); err != nil {
 		return nil, err
 	}
+	if note.Status == aiEditDiscarded {
+		s.cleanupOrphanedAIEditMedia(project)
+	}
 	_, _ = s.database.SetDecision(project, "ai_edit:"+revision[:12], decision, by, false) // the log is advisory
 	return note, nil
+}
+
+// cleanupOrphanedAIEditMedia removes ai_edit_media assets and files no longer referenced
+// by any active or proposed (non-discarded) composition revision in the project.
+func (s *Server) cleanupOrphanedAIEditMedia(project string) {
+	if !composition.ValidID(project) {
+		return
+	}
+	root := s.compositionRoot()
+	entries, err := os.ReadDir(filepath.Join(root, project))
+	if err != nil {
+		entries = nil
+	}
+	referenced := map[string]bool{}
+	for _, e := range entries {
+		if !e.IsDir() || !composition.ValidID(e.Name()) {
+			continue
+		}
+		if note := readAIEditNote(s.revisionDir(project, e.Name())); note != nil && note.Status == aiEditDiscarded {
+			continue
+		}
+		m, loadErr := composition.Load(root, project, e.Name())
+		if loadErr != nil {
+			continue
+		}
+		for _, c := range m.Clips {
+			referenced[c.AssetID] = true
+		}
+		for _, c := range m.Audio {
+			referenced[c.AssetID] = true
+		}
+	}
+	assets, err := s.database.ListAssets(project)
+	if err != nil {
+		return
+	}
+	for _, a := range assets {
+		if a.Type != "ai_edit_media" || referenced[a.ID] {
+			continue
+		}
+		if err := s.database.DeleteAsset(a.ID); err == nil {
+			if full, pErr := s.storagePath(a.FilePath); pErr == nil {
+				_ = os.Remove(full)
+			} else if a.FilePath != "" {
+				_ = os.Remove(a.FilePath)
+			}
+		}
+	}
 }
 
 func (s *Server) handleGetAIEdit(w http.ResponseWriter, r *http.Request) {
@@ -1013,6 +1102,8 @@ func (s *Server) handleDecideAIEdit(w http.ResponseWriter, r *http.Request) {
 	if note.Status == aiEditDiscarded {
 		open = note.BaseRevision
 	}
+	s.broker.Publish(map[string]any{"type": "ai_edit_decided", "project_id": project, "revision": revision, "decision": note.Status, "open_revision": open})
+	s.broker.Publish(map[string]any{"type": "project_updated", "project_id": project, "revision": open})
 	writeJSON(w, 200, map[string]any{"revision": revision, "note": note, "open_revision": open})
 }
 

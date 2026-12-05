@@ -55,7 +55,7 @@ export async function runBackgroundOp<R = OpResult>(
 
   let settled = false;
   let failures = 0;
-  const deadline = Date.now() + 15 * 60 * 1000;
+  const deadline = Date.now() + 45 * 60 * 1000;
   let unsubscribe: (() => void) | null = null;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   const cleanup = () => {

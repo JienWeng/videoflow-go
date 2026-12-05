@@ -47,7 +47,7 @@ export type Cue = {
   source_clip_id?: string;
   /** How the time was found: when the words are heard in the clip, estimated per
    * shot, or when a voice-over line speaks it. */
-  timing?: 'heard' | 'estimated' | 'voice';
+  timing?: 'heard' | 'estimated' | 'voice' | 'imported';
   /** The script's wording when `text` shows what was actually said instead. */
   scripted?: string;
 };
@@ -158,6 +158,7 @@ export type AIEditNote = {
   refined_by?: string;
   engine: string;
   summary: string;
+  warnings?: string[];
   diff: AIEditDiff;
   media: AIEditMedia[];
   decided_by?: string;

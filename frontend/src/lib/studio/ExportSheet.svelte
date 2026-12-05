@@ -26,7 +26,8 @@
     onrun,
     oncancelExport,
     onapprove,
-    onrecheckRuntime
+    onrecheckRuntime,
+    onexportSubtitles
   }: {
     open: boolean;
     draft: Draft;
@@ -50,7 +51,9 @@
     oncancelExport?: () => Promise<void> | void;
     onapprove?: () => Promise<void> | void;
     onrecheckRuntime?: () => Promise<void> | void;
+    onexportSubtitles?: (format: 'srt' | 'vtt', language?: string) => Promise<void> | void;
   } = $props();
+  let captionLanguage = $state('');
 </script>
 
 <Sheet.Root bind:open>
@@ -100,6 +103,41 @@
             Free. Rendering runs on this server and adds the finished video to Videos → Edited videos and your Library.
           </p>
         </li>
+        {#if onexportSubtitles && (draft.captions.length || (draft.caption_variants?.length ?? 0) > 0)}
+          <li class="space-y-2">
+            <p class="font-medium">Subtitles (SRT / VTT)</p>
+            <div class="flex flex-wrap items-center gap-2">
+              {#if (draft.caption_variants?.length ?? 0) > 0}
+                <select
+                  aria-label="Subtitle language"
+                  class="rounded-md border border-border bg-background px-2 py-1.5 text-xs"
+                  bind:value={captionLanguage}
+                >
+                  <option value="">Default captions</option>
+                  {#each draft.caption_variants ?? [] as variant (variant.language)}
+                    <option value={variant.language}>{variant.language}</option>
+                  {/each}
+                </select>
+              {/if}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || advancedDirty || (!draft.captions.length && !captionLanguage)}
+                onclick={() => void onexportSubtitles('srt', captionLanguage)}
+              >
+                Download SRT
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || advancedDirty || (!draft.captions.length && !captionLanguage)}
+                onclick={() => void onexportSubtitles('vtt', captionLanguage)}
+              >
+                Download VTT
+              </Button>
+            </div>
+          </li>
+        {/if}
       </ol>
       <details class="text-xs">
         <summary class="cursor-pointer text-muted-foreground">Check before rendering (optional)</summary>

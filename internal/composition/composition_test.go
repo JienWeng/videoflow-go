@@ -292,3 +292,32 @@ func TestMutedClipAndVoiceLinesFittedToTheMillisecondSave(t *testing.T) {
 		t.Fatalf("a voice line past its file should be refused, got %v", err)
 	}
 }
+
+func TestValidateManifestAndTransitionCSS(t *testing.T) {
+	bad := Manifest{Version: 1, Width: 640, Height: 360, FPS: 24, Duration: 4, CaptionStyle: "neon"}
+	if err := ValidateManifest(&bad); err == nil || !strings.Contains(err.Error(), "caption style") {
+		t.Fatalf("expected caption style validation error, got %v", err)
+	}
+
+	short := Manifest{
+		Version: 1, Width: 640, Height: 360, FPS: 24, Duration: 1,
+		Clips: []Clip{{ID: "1clip", AssetID: "a1", Start: 0, Duration: 0.05, Speed: 1, Transition: "crossfade"}},
+	}
+	if err := ValidateManifest(&short); err != nil {
+		t.Fatalf("expected <0.1s clip with default transition_duration to normalize cleanly, got %v", err)
+	}
+
+	adj := Adjustments{Fit: "cover", Scale: 1.1, X: 50, Y: 50, Brightness: 1.3, Contrast: 1.1, Saturation: 0.9, Opacity: 0.7}
+	html := Document(Manifest{
+		Version: 1, Width: 640, Height: 360, FPS: 24, Duration: 2,
+		Clips: []Clip{{
+			ID: "1clip", Path: "assets/clip.mp4", Start: 0, Duration: 2, Speed: 1,
+			Transition: "crossfade", TransitionDuration: 0.4, Adjustments: &adj,
+		}},
+	})
+	for _, want := range []string{`[id="1clip"]`, `@property --vf-tr-opacity`, `var(--vf-tr-bright,1)`, `calc(0.7 * var(--vf-tr-opacity,1))`} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("expected %q in transition+adjustments Document HTML: %s", want, html)
+		}
+	}
+}

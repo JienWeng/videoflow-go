@@ -1322,8 +1322,22 @@ func (a *autopilotRunner) aiEditOnce(ctx context.Context, revision string) (stri
 	if a.body.FullAuto {
 		decidedBy = "full_auto"
 	}
-	result, err := a.s.runAIEdit(ctx, a.project, a.body.ScriptID, "", aiEditRequest{Revision: revision, AutoAccept: true, Instruction: steerNote, DecidedBy: decidedBy})
+	result, err := a.s.runAIEdit(ctx, a.project, a.body.ScriptID, "", aiEditRequest{
+		Revision:    revision,
+		AutoAccept:  true,
+		Instruction: steerNote,
+		DecidedBy:   decidedBy,
+		OnStage: func(st string, skills, tools []string) {
+			a.stage("AI editor: " + st)
+		},
+	})
 	note := map[string]any{"status": result.Status, "base_revision": revision, "summary": result.Summary, "reasons": result.Reasons}
+	if result.OpID != "" {
+		note["op_id"] = result.OpID
+	}
+	if len(result.Warnings) > 0 {
+		note["warnings"] = result.Warnings
+	}
 	if result.Engine != "" {
 		note["engine"] = result.Engine
 	}

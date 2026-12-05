@@ -33,3 +33,21 @@ func TestExportAndParseSRTAndVTT(t *testing.T) {
 		t.Fatalf("ParseSRTOrVTT(VTT) failed: %v %+v", err, parsedVTT)
 	}
 }
+
+func TestSubtitlesBlankLinesCueIDsAndSanitization(t *testing.T) {
+	vtt := "WEBVTT\n   \nintro-cue\n00:00:00.500 --> 00:00:02.000\nLine A\n\t\n00:00:02.500 --> 00:00:04.000\nLine B\n"
+	cues, err := ParseSRTOrVTT(vtt)
+	if err != nil || len(cues) != 2 || cues[0].ID != "intro-cue" || cues[1].Text != "Line B" {
+		t.Fatalf("ParseSRTOrVTT whitespace/cueID failed: err=%v cues=%+v", err, cues)
+	}
+
+	dirty := []Cue{{ID: "c1", Start: 0.5, End: 2.0, Text: "Hello\n\nworld --> next"}}
+	srt := ExportSRT(dirty)
+	if strings.Contains(srt, "world --> next") || strings.Contains(srt, "Hello\n\nworld") {
+		t.Fatalf("ExportSRT did not sanitize blank lines/arrow: %q", srt)
+	}
+	roundTrip, err := ParseSRTOrVTT(ExportVTT(dirty))
+	if err != nil || len(roundTrip) != 1 || !strings.Contains(roundTrip[0].Text, "-> next") {
+		t.Fatalf("sanitized roundTrip failed: err=%v cues=%+v", err, roundTrip)
+	}
+}

@@ -87,6 +87,9 @@ func (a Adjustments) Valid() bool {
 func (a Adjustments) CSS() string {
 	return fmt.Sprintf("object-fit:%s;object-position:%g%% %g%%;transform:scale(%g);transform-origin:%g%% %g%%;filter:brightness(%g) contrast(%g) saturate(%g);opacity:%g", a.Fit, a.X, a.Y, a.Scale, a.X, a.Y, a.Brightness, a.Contrast, a.Saturation, a.Opacity)
 }
+func (a Adjustments) CSSWithTransition() string {
+	return fmt.Sprintf("object-fit:%s;object-position:%g%% %g%%;transform:scale(%g);transform-origin:%g%% %g%%;filter:brightness(var(--vf-tr-bright,1)) brightness(%g) contrast(%g) saturate(%g);opacity:calc(%g * var(--vf-tr-opacity,1))", a.Fit, a.X, a.Y, a.Scale, a.X, a.Y, a.Brightness, a.Contrast, a.Saturation, a.Opacity)
+}
 
 type Clip struct {
 	Overlay            *OverlayBox  `json:"overlay,omitempty"`
@@ -153,9 +156,14 @@ func Load(root, project, revision string) (Manifest, error) {
 	}
 	return m, e
 }
-func Save(root, project string, m Manifest, sources map[string]string) (string, error) {
-	if !ValidID(project) || m.Version != 1 || m.Width < 16 || m.Width > 3840 || m.Height < 16 || m.Height > 3840 || m.FPS < 1 || m.FPS > 60 || !(m.Duration > 0 && m.Duration <= 600) {
-		return "", fmt.Errorf("invalid manifest dimensions, version or duration")
+// ValidateManifest normalizes optional defaults and validates all structural, timing,
+// transition, audio, overlay, adjustment, caption, text, and variant fields on m.
+func ValidateManifest(m *Manifest) error {
+	if m == nil {
+		return fmt.Errorf("missing manifest")
+	}
+	if m.Version != 1 || m.Width < 16 || m.Width > 3840 || m.Height < 16 || m.Height > 3840 || m.FPS < 1 || m.FPS > 60 || !(m.Duration > 0 && m.Duration <= 600) {
+		return fmt.Errorf("invalid manifest dimensions, version or duration")
 	}
 	if m.CaptionStyle == "" {
 		m.CaptionStyle = "default"
@@ -163,12 +171,10 @@ func Save(root, project string, m Manifest, sources map[string]string) (string, 
 	switch m.CaptionStyle {
 	case "default", "compact", "large":
 	default:
-		return "", fmt.Errorf("unsupported caption style; use default, compact or large")
+		return fmt.Errorf("unsupported caption style; use default, compact or large")
 	}
 	seen := map[string]bool{}
-	files := map[string][]byte{"assets/captions.woff2": captionFont}
-	var totalBytes int64
-	prepare := func(clips []Clip) error {
+	checkClips := func(clips []Clip) error {
 		for i := range clips {
 			c := &clips[i]
 			if !ValidID(c.ID) || seen[c.ID] {
@@ -183,6 +189,9 @@ func Save(root, project string, m Manifest, sources map[string]string) (string, 
 			if c.Speed < 0.5 || c.Speed > 2.0 {
 				return fmt.Errorf("clip %s speed %v must be between 0.5 and 2.0", c.ID, c.Speed)
 			}
+			if !(c.Start >= 0 && c.Trim >= 0 && c.Duration > 0) {
+				return fmt.Errorf("clip %s needs a start and trim of 0 or more and a length above 0 (start %.3fs, trim %.3fs, length %.3fs)", c.ID, c.Start, c.Trim, c.Duration)
+			}
 			switch c.Transition {
 			case "", "none":
 				c.Transition = ""
@@ -190,21 +199,21 @@ func Save(root, project string, m Manifest, sources map[string]string) (string, 
 			case "crossfade", "fade_black":
 				if c.TransitionDuration == 0 {
 					c.TransitionDuration = min(0.5, c.Duration/2)
-					if c.TransitionDuration < 0.1 {
-						c.TransitionDuration = min(0.1, c.Duration)
+				}
+				if c.Duration < 0.1 {
+					if c.TransitionDuration <= 0 || c.TransitionDuration > c.Duration+0.002 {
+						return fmt.Errorf("clip %s transition duration %.2gs must fit within clip duration %.2gs", c.ID, c.TransitionDuration, c.Duration)
 					}
-				}
-				if c.TransitionDuration < 0.1 || c.TransitionDuration > 2.0 {
-					return fmt.Errorf("clip %s transition duration %.2g must be between 0.1 and 2.0 seconds", c.ID, c.TransitionDuration)
-				}
-				if c.TransitionDuration > c.Duration+0.002 {
-					return fmt.Errorf("clip %s transition duration %.2gs exceeds clip duration %.2gs", c.ID, c.TransitionDuration, c.Duration)
+				} else {
+					if c.TransitionDuration < 0.1 || c.TransitionDuration > 2.0 {
+						return fmt.Errorf("clip %s transition duration %.2g must be between 0.1 and 2.0 seconds", c.ID, c.TransitionDuration)
+					}
+					if c.TransitionDuration > c.Duration+0.002 {
+						return fmt.Errorf("clip %s transition duration %.2gs exceeds clip duration %.2gs", c.ID, c.TransitionDuration, c.Duration)
+					}
 				}
 			default:
 				return fmt.Errorf("clip %s has unsupported transition %q; use crossfade, fade_black, or none", c.ID, c.Transition)
-			}
-			if !(c.Start >= 0 && c.Trim >= 0 && c.Duration > 0) {
-				return fmt.Errorf("clip %s needs a start and trim of 0 or more and a length above 0 (start %.3fs, trim %.3fs, length %.3fs)", c.ID, c.Start, c.Trim, c.Duration)
 			}
 			// Times are kept to milliseconds, so a clip may end a hair past a rounded length.
 			if c.Start+c.Duration > m.Duration+0.002 {
@@ -223,6 +232,57 @@ func Save(root, project string, m Manifest, sources map[string]string) (string, 
 				return fmt.Errorf("invalid overlay placement")
 			}
 			seen[c.ID] = true
+		}
+		return nil
+	}
+	if err := checkClips(m.Clips); err != nil {
+		return err
+	}
+	if err := checkClips(m.Audio); err != nil {
+		return err
+	}
+	for _, c := range m.Captions {
+		if !ValidID(c.ID) || seen[c.ID] || !(c.Start >= 0 && c.End > c.Start && c.End <= m.Duration+0.002) || strings.TrimSpace(c.Text) == "" {
+			return fmt.Errorf("captions require unique IDs and explicit valid timings")
+		}
+		seen[c.ID] = true
+	}
+	for _, t := range m.Texts {
+		if !t.Valid(m.Duration) || seen[t.ID] {
+			return fmt.Errorf("invalid text layer")
+		}
+		seen[t.ID] = true
+	}
+	if len(m.CaptionVariants) > 30 {
+		return fmt.Errorf("too many caption variants")
+	}
+	for _, variant := range m.CaptionVariants {
+		if strings.TrimSpace(variant.Language) == "" || len(variant.Language) > 80 || len(variant.Captions) > 500 {
+			return fmt.Errorf("invalid caption variant")
+		}
+		ids := map[string]bool{}
+		for _, cue := range variant.Captions {
+			if !ValidID(cue.ID) || ids[cue.ID] || !(cue.Start >= 0 && cue.End > cue.Start && cue.End <= m.Duration+0.002) || strings.TrimSpace(cue.Text) == "" {
+				return fmt.Errorf("invalid translated caption timings")
+			}
+			ids[cue.ID] = true
+		}
+	}
+	return nil
+}
+
+func Save(root, project string, m Manifest, sources map[string]string) (string, error) {
+	if !ValidID(project) {
+		return "", fmt.Errorf("invalid manifest dimensions, version or duration")
+	}
+	if err := ValidateManifest(&m); err != nil {
+		return "", err
+	}
+	files := map[string][]byte{"assets/captions.woff2": captionFont}
+	var totalBytes int64
+	prepare := func(clips []Clip) error {
+		for i := range clips {
+			c := &clips[i]
 			if c.OriginalDuration == 0 {
 				c.OriginalDuration = c.Duration
 			}
@@ -272,33 +332,6 @@ func Save(root, project string, m Manifest, sources map[string]string) (string, 
 	}
 	if e := prepare(m.Audio); e != nil {
 		return "", e
-	}
-	for _, c := range m.Captions {
-		if !ValidID(c.ID) || seen[c.ID] || !(c.Start >= 0 && c.End > c.Start && c.End <= m.Duration+0.002) || strings.TrimSpace(c.Text) == "" {
-			return "", fmt.Errorf("captions require unique IDs and explicit valid timings")
-		}
-		seen[c.ID] = true
-	}
-	for _, t := range m.Texts {
-		if !t.Valid(m.Duration) || seen[t.ID] {
-			return "", fmt.Errorf("invalid text layer")
-		}
-		seen[t.ID] = true
-	}
-	if len(m.CaptionVariants) > 30 {
-		return "", fmt.Errorf("too many caption variants")
-	}
-	for _, variant := range m.CaptionVariants {
-		if strings.TrimSpace(variant.Language) == "" || len(variant.Language) > 80 || len(variant.Captions) > 500 {
-			return "", fmt.Errorf("invalid caption variant")
-		}
-		ids := map[string]bool{}
-		for _, cue := range variant.Captions {
-			if !ValidID(cue.ID) || ids[cue.ID] || !(cue.Start >= 0 && cue.End > cue.Start && cue.End <= m.Duration+0.002) || strings.TrimSpace(cue.Text) == "" {
-				return "", fmt.Errorf("invalid translated caption timings")
-			}
-			ids[cue.ID] = true
-		}
 	}
 	m.Renderer = "videoflow-hyperframes-v1:" + SourceCommit
 	m.Revision = ""
@@ -361,30 +394,49 @@ func Document(m Manifest) string {
 	var transitionCSS strings.Builder
 	hasCrossfade, hasFadeBlack := false, false
 	for _, c := range m.Clips {
+		if c.Duration <= 0 {
+			continue
+		}
+		adjCSS := ""
+		if c.Adjustments == nil {
+			adjCSS = "opacity:var(--vf-tr-opacity,1);filter:brightness(var(--vf-tr-bright,1));"
+		}
 		switch c.Transition {
 		case "crossfade":
-			hasCrossfade = true
 			td := c.TransitionDuration
 			if td <= 0 {
 				td = min(0.5, c.Duration/2)
 			}
-			fmt.Fprintf(&transitionCSS, "#%s{animation:vf-crossfade %gs ease-out both;animation-delay:%gs}", c.ID, td, c.Start)
+			if td > c.Duration {
+				td = c.Duration
+			}
+			if td > 0 {
+				hasCrossfade = true
+				fmt.Fprintf(&transitionCSS, `[id="%s"]{%sanimation:vf-crossfade %gs ease-out both;animation-delay:%gs}`, html.EscapeString(c.ID), adjCSS, td, c.Start)
+			}
 		case "fade_black":
-			hasFadeBlack = true
 			td := c.TransitionDuration
 			if td <= 0 {
 				td = min(0.5, c.Duration/2)
 			}
-			fmt.Fprintf(&transitionCSS, "#%s{animation:vf-fade-black %gs ease-out both;animation-delay:%gs}", c.ID, td, c.Start)
+			if td > c.Duration {
+				td = c.Duration
+			}
+			if td > 0 {
+				hasFadeBlack = true
+				fmt.Fprintf(&transitionCSS, `[id="%s"]{%sanimation:vf-fade-black %gs ease-out both;animation-delay:%gs}`, html.EscapeString(c.ID), adjCSS, td, c.Start)
+			}
 		}
 	}
 	extraStyle := ""
 	if hasCrossfade || hasFadeBlack {
+		extraStyle += `@property --vf-tr-opacity{syntax:"<number>";inherits:false;initial-value:1}`
+		extraStyle += `@property --vf-tr-bright{syntax:"<number>";inherits:false;initial-value:1}`
 		if hasCrossfade {
-			extraStyle += "@keyframes vf-crossfade{from{opacity:0}to{opacity:1}}"
+			extraStyle += "@keyframes vf-crossfade{from{--vf-tr-opacity:0}to{--vf-tr-opacity:1}}"
 		}
 		if hasFadeBlack {
-			extraStyle += "@keyframes vf-fade-black{0%{opacity:0;filter:brightness(0)}100%{opacity:1;filter:brightness(1)}}"
+			extraStyle += "@keyframes vf-fade-black{0%{--vf-tr-opacity:0;--vf-tr-bright:0}100%{--vf-tr-opacity:1;--vf-tr-bright:1}}"
 		}
 		extraStyle += transitionCSS.String()
 	}
@@ -419,7 +471,11 @@ func Document(m Manifest) string {
 			}
 			style := ""
 			if c.Adjustments != nil && c.Adjustments.Valid() {
-				style = ` style="` + c.Adjustments.CSS() + `"`
+				adjStyle := c.Adjustments.CSS()
+				if c.Transition == "crossfade" || c.Transition == "fade_black" {
+					adjStyle = c.Adjustments.CSSWithTransition()
+				}
+				style = ` style="` + adjStyle + `"`
 			}
 			if c.Overlay != nil && c.Overlay.Valid() {
 				style = ` style="` + c.Overlay.CSS() + `;` + strings.TrimSuffix(strings.TrimPrefix(style, ` style="`), `"`) + `"`

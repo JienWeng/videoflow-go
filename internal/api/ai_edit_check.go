@@ -103,9 +103,35 @@ func overlaps(aStart, aEnd, bStart, bEnd float64) bool {
 	return aStart < bEnd-0.01 && aEnd > bStart+0.01
 }
 
-// sameTiming says whether a clip is in a proposal exactly as it was in the edit.
+func normalizedSpeed(s float64) float64 {
+	if s <= 0 {
+		return 1
+	}
+	return s
+}
+
+func adjustmentsEqual(a, b *composition.Adjustments) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// sameTiming says whether a clip is in a proposal identically to how it was in the edit.
 func sameTiming(a, b composition.Clip) bool {
-	return a.AssetID == b.AssetID && a.Start == b.Start && a.Trim == b.Trim && a.Duration == b.Duration && clipVolume(a) == clipVolume(b) && a.Muted == b.Muted && (a.Overlay == nil) == (b.Overlay == nil)
+	return a.AssetID == b.AssetID &&
+		a.Start == b.Start &&
+		a.Trim == b.Trim &&
+		a.Duration == b.Duration &&
+		normalizedSpeed(a.Speed) == normalizedSpeed(b.Speed) &&
+		a.Transition == b.Transition &&
+		a.TransitionDuration == b.TransitionDuration &&
+		a.FadeIn == b.FadeIn &&
+		a.FadeOut == b.FadeOut &&
+		clipVolume(a) == clipVolume(b) &&
+		a.Muted == b.Muted &&
+		(a.Overlay == nil) == (b.Overlay == nil) &&
+		adjustmentsEqual(a.Adjustments, b.Adjustments)
 }
 
 func quoteLine(text string) string {
@@ -130,9 +156,11 @@ func instructionPermitsSpeechOrTimingEdit(instruction string) bool {
 		return false
 	}
 	for _, kw := range []string{
-		"speed", "slow", "fast", "j-cut", "l-cut", "j cut", "l cut",
-		"cut speech", "trim speech", "caption", "subtitle", "replace audio",
-		"mute", "speech", "dialogue", "crossfade", "fade to black", "fade_black",
+		"speed up", "slow down", "playback speed",
+		"j-cut", "l-cut", "j cut", "l cut",
+		"cut speech", "trim speech", "trim dialogue", "cut dialogue",
+		"edit caption", "shift caption", "change caption", "remove caption",
+		"replace audio", "mute speech", "mute dialogue",
 	} {
 		if strings.Contains(lower, kw) {
 			return true
@@ -196,6 +224,9 @@ func checkAIEditProposalWithOptions(base, proposal composition.Manifest, mediaSe
 	if proposal.Duration < low || proposal.Duration > high {
 		add("length out of bounds: %.2f s, but the film must stay between %.2f s and %.2f s", proposal.Duration, low, high)
 	}
+	if err := composition.ValidateManifest(&proposal); err != nil {
+		add("%s", err.Error())
+	}
 	// Media: only the project's own, within its length and valid playback speed.
 	for _, track := range [][]composition.Clip{proposal.Clips, proposal.Audio} {
 		for _, c := range track {
@@ -255,14 +286,19 @@ func checkAIEditProposalWithOptions(base, proposal composition.Manifest, mediaSe
 			if c.AssetID != line.AssetID || (line.Track == "clips" && c.Overlay != nil) {
 				continue
 			}
-			if c.Trim > line.MediaStart+aiEditLineSlack || c.Trim+c.Duration < line.MediaEnd-aiEditLineSlack {
+			spd := normalizedSpeed(c.Speed)
+			if c.Trim > line.MediaStart+aiEditLineSlack || c.Trim+c.Duration*spd < line.MediaEnd-aiEditLineSlack {
 				continue
 			}
 			if c.Muted || clipVolume(c) < aiEditSpeechVolume {
 				muted = true
 				continue
 			}
-			covering = append(covering, placement{i, round3(c.Start + line.MediaStart - c.Trim), round3(c.Start + line.MediaEnd - c.Trim)})
+			covering = append(covering, placement{
+				i,
+				round3(c.Start + (line.MediaStart-c.Trim)/spd),
+				round3(c.Start + (line.MediaEnd-c.Trim)/spd),
+			})
 		}
 		if len(covering) == 0 {
 			if muted {

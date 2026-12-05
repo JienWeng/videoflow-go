@@ -80,13 +80,18 @@
   let liveSkills = $state<string[]>([]);
   let liveTools = $state<string[]>([]);
   let poll: ReturnType<typeof setInterval> | undefined;
-  onDestroy(() => clearInterval(poll));
+  let watchScope = new AbortController();
+  onDestroy(() => {
+    clearInterval(poll);
+    watchScope.abort();
+  });
 
   const effectiveAutoStart = $derived(autoStart ?? auto);
   const effectiveAutoAccept = $derived(autoAccept ?? auto);
   const shown = $derived(result?.revision ?? proposal);
   const status = $derived(note?.status ?? result?.status ?? '');
   const lines = $derived(result?.diff?.lines ?? note?.diff?.lines ?? []);
+  const warnings = $derived(result?.warnings?.length ? result.warnings : (note?.warnings ?? []));
   const summary = $derived(result?.summary ?? note?.summary ?? '');
   const headline = $derived(status === 'discarded' ? '' : aiEditHeadline({ ...(result ?? {}), status }));
   const refined = $derived((result?.pass ?? note?.pass ?? 1) >= 2 || !!note?.refined_by);
@@ -110,12 +115,12 @@
   }
 
   // The op's stage, read while it runs (the op stream only says when it ends).
-  function follow() {
+  function follow(opId: string) {
     clearInterval(poll);
+    if (!opId) return;
     poll = setInterval(async () => {
       try {
-        const ops = await get<Op<AIEditResult>[]>('/ops?kind=ai_edit&limit=1');
-        const op = ops[0];
+        const op = await get<Op<AIEditResult>>(`/ops/${encodeURIComponent(opId)}`);
         if (op?.status === 'running' && op.result_json) {
           if (op.result_json.stage) stage = op.result_json.stage;
           if (op.result_json.engine) liveEngine = op.result_json.engine;
@@ -134,7 +139,6 @@
     error = '';
     stage = 'Starting the AI editor';
     onstarted?.();
-    follow();
     const targetRev = explicitRevision ?? revision;
     const body = refine
       ? {
@@ -163,6 +167,8 @@
     try {
       await runBackgroundOp<AIEditResult>(`/scripts/${encodeURIComponent(scriptId)}/ai-edit`, body, {
         label: refine ? 'AI edit (refine by ear)' : 'AI edit',
+        signal: watchScope.signal,
+        onStarted: opId => follow(opId),
         onDone: settle,
         onFail: settle
       });
@@ -197,6 +203,7 @@
     try {
       await runBackgroundOp(`/compositions/${encodeURIComponent(shown)}/listen`, {}, {
         label: 'Listening to the film',
+        signal: watchScope.signal,
         onDone: () => {
           heard = true;
           listening = false;
@@ -272,9 +279,9 @@
   {#if lines.length}
     <ul class="list-disc pl-5 text-xs">{#each lines as line (line)}<li>{line}</li>{/each}</ul>
   {/if}
-  {#if result?.warnings?.length}
+  {#if warnings.length}
     <ul class="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-700 dark:text-amber-300">
-      {#each result.warnings as w (w)}<li>{w}</li>{/each}
+      {#each warnings as w (w)}<li>{w}</li>{/each}
     </ul>
   {/if}
   {#if result?.reasons?.length}

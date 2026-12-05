@@ -35,9 +35,10 @@ export function splitClip<T extends EditableClip>(clip: T, time: number, id: str
     throw Error('Place the playhead inside the selected clip to split.');
   }
   const offset = time - clip.start;
+  const mediaOffset = offset * (clip.speed || 1);
   return [
     { ...structuredClone(clip), duration: offset },
-    { ...structuredClone(clip), id, start: time, trim: (clip.trim ?? 0) + offset, duration: clip.duration - offset }
+    { ...structuredClone(clip), id, start: time, trim: (clip.trim ?? 0) + mediaOffset, duration: clip.duration - offset }
   ];
 }
 
