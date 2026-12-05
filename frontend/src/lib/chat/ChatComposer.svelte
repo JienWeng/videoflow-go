@@ -28,9 +28,10 @@
   import { decisionLabel } from './decision';
   import IconTip from './IconTip.svelte';
   import { reviewFindingsCount, stageNextChip } from './resume';
+  import type { ChatMode } from './policy';
   import type { ProjectDecision } from './types';
 
-  export type ChatMode = 'manual' | 'auto' | 'full';
+  export type { ChatMode };
   export interface AttachedItem {
     id: string;
     name: string;

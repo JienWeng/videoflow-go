@@ -3,6 +3,7 @@
   // seconds, and the worst case if the speech check flags clips and Full auto shortens
   // their lines and re-renders each scene once (internal/api/costs.go).
   import { get } from '$lib/api';
+  import { usd } from '$lib/format';
   import type { CostEstimate } from '$lib/api-types';
   let { seconds, aspect = '' }: { seconds: number; aspect?: string } = $props();
   let estimate = $state<CostEstimate | null>(null);
@@ -13,7 +14,6 @@
       .then(e => (estimate = e))
       .catch(() => (estimate = null)); // the text below still states the worst case in seconds
   });
-  const usd = (v: number) => '$' + v.toFixed(2);
   const text = $derived.by(() => {
     if (!seconds) return '';
     const retry = `if the speech check flags a clip, Full auto shortens its lines and re-renders that scene once, never more, so the worst case is ${seconds * 2} seconds of video`;

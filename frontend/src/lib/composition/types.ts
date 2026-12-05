@@ -78,7 +78,6 @@ export type CompositionManifest = {
   caption_variants?: { language: string; captions: Cue[] }[];
   renderer?: string;
   revision?: string;
-  caption_bindings?: unknown[];
 };
 
 /** A media item the editor can place (compositionSource), plus details GET /compositions/sources/{id} adds. */

@@ -1176,20 +1176,9 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 			if e := s.snapshotSceneEntry(sc.ID); e != nil {
 				undo = append(undo, *e)
 			}
-			replaceID := ""
-			for _, bid := range s.sceneBoundAssets(sc) {
-				if bid == st.AssetID {
-					replaceID = ""
-					break
-				}
-				if existing, gerr := s.database.GetAsset(bid); gerr == nil && isLocationType(existing.Type) && replaceID == "" {
-					replaceID = bid
-				}
-			}
-			if err := s.database.SetSceneReference(projectID, sc.ID, st.AssetID, true, replaceID, sc.UpdatedAt); err != nil {
+			if err := s.bindLocationToScene(projectID, sc.ID, st.AssetID, true); err != nil {
 				return nil, nil, err
 			}
-			s.broker.Publish(map[string]any{"type": "scene_references_changed", "scene_id": sc.ID, "project_id": projectID})
 		}
 		return map[string]any{"asset_id": st.AssetID, "scene_ids": sceneIDs}, undo, nil
 
@@ -1197,19 +1186,11 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 		if st.SceneID == "" || st.AssetID == "" {
 			return nil, nil, fmt.Errorf("scene_id and asset_id are required")
 		}
-		sc, err := s.database.GetScene(st.SceneID)
-		if err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
-			return nil, nil, fmt.Errorf("scene not found")
-		}
-		a, err := s.database.GetAsset(st.AssetID)
-		if err != nil || a.ProjectID == nil || *a.ProjectID != projectID {
-			return nil, nil, fmt.Errorf("asset not found")
-		}
 		if e := s.snapshotSceneEntry(st.SceneID); e != nil {
 			undo = append(undo, *e)
 		}
-		setSceneTransitionStoryboard(sc)
-		if _, err := s.attachStoryboard(sc, []models.Asset{*a}); err != nil {
+		sc, a, _, err := s.selectSceneStoryboard(ctx, projectID, st.SceneID, st.AssetID)
+		if err != nil {
 			return nil, nil, err
 		}
 		return map[string]any{"scene_id": sc.ID, "asset_id": a.ID}, undo, nil
@@ -1495,7 +1476,7 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 		if st.OpID == "" {
 			return nil, nil, fmt.Errorf("op_id is required")
 		}
-		op, err := s.cancelOpByID(projectID, st.OpID, false)
+		_, op, _, err := s.cancelOp(projectID, st.OpID, true, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1761,49 +1742,6 @@ func mergeUniqueStrings(base, extra []string) []string {
 		}
 	}
 	return out
-}
-
-func (s *Server) cancelOpByID(projectID, opID string, cancelRenderJobs bool) (*models.Op, error) {
-	op, err := s.database.GetOp(opID)
-	if err != nil {
-		return nil, fmt.Errorf("operation not found")
-	}
-	if op.ProjectID != nil && *op.ProjectID != projectID {
-		return nil, fmt.Errorf("operation belongs to another project")
-	}
-	if cancelRenderJobs {
-		jobs, _ := s.database.ListRenderJobs(projectID)
-		for _, j := range jobs {
-			if j.Active() {
-				s.cancelRenderJobBestEffort(j.ID)
-			}
-		}
-	}
-	if op.Status == models.StatusSucceeded || op.Status == models.StatusFailed || op.Status == models.StatusCanceled {
-		return op, nil
-	}
-	if fn, ok := s.opCancels.Load(opID); ok {
-		s.broker.Publish(map[string]any{
-			"type":   "op_progress",
-			"op_id":  opID,
-			"kind":   op.Kind,
-			"status": models.StatusRunning,
-			"stage":  "Stopping…",
-			"phase":  "stopping",
-		})
-		fn.(context.CancelFunc)()
-	} else {
-		op.Status = models.StatusCanceled
-		msg := "Stopped by user."
-		op.Error = &msg
-		_ = s.database.UpdateOp(opID, op.Status, op.ResultJSON, &msg)
-		s.broker.Publish(map[string]any{"type": "op_done", "op_id": opID, "kind": op.Kind, "status": op.Status, "error": msg, "project_id": projectID})
-	}
-	fresh, _ := s.database.GetOp(opID)
-	if fresh != nil {
-		return fresh, nil
-	}
-	return op, nil
 }
 
 func (s *Server) applyOpSteer(projectID, opID string, patch opSteerPatch) map[string]any {

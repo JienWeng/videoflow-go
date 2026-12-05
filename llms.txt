@@ -8,9 +8,9 @@ Release packages: https://github.com/JienWeng/videoflow-go/releases
 
 ## Availability
 
-The recommended runtime is Docker Compose from source (includes Go backend, SvelteKit frontend, HyperFrames composition renderer, Chromium, FFmpeg/FFprobe, Codex, and Claude Code). Native browser-launcher ZIPs (`v0.3.2-browser-preview.1`) are older previews without current local director, Gemini/Seedance/ArgoLink, or Full auto features.
+The recommended runtime is Docker Compose from source (includes Go backend, SvelteKit frontend, HyperFrames composition renderer, Chromium, FFmpeg/FFprobe, Codex, Claude Code, and Gemini AGY). Native browser-launcher ZIPs (`v0.3.2-browser-preview.1`) are older previews without current local director, Gemini/Seedance/ArgoLink, or Full auto features.
 
-Current source uses signed-in local Codex or Claude Code sessions for all text planning/writing (with Codex built-in image generation first when available). Image APIs (OpenAI, Google Gemini, fal.ai, OpenRouter) handle fallback/configured images; video generation supports fal.ai, BytePlus ModelArk, Google Gemini Omni Flash, OpenRouter, and ArgoLink (`seedance-2.0` / `2.5`); TTS supports Fish Audio, ElevenLabs, and Google Gemini; audio listening uses OpenAI Whisper or Gemini Transcribe; OpenRouter handles vision QA/reference analysis. See docs/PROVIDERS.md. AI generation and transcription need internet and can incur charges. Local installation and ordinary navigation do not require a paid generation.
+Current source uses signed-in local Codex, Claude Code, or Gemini (AGY) sessions for all text planning/writing (with Codex built-in image generation first when available). Image APIs (OpenAI, Google Gemini, fal.ai, OpenRouter) handle fallback/configured images; video generation supports fal.ai, BytePlus ModelArk, Google Gemini Omni Flash, OpenRouter, and ArgoLink (`seedance-2.0` / `2.5`); TTS supports Fish Audio, ElevenLabs, and Google Gemini; audio listening uses OpenAI Whisper or Gemini Transcribe; OpenRouter handles vision QA/reference analysis. See docs/PROVIDERS.md. AI generation and transcription need internet and can incur charges. Local installation and ordinary navigation do not require a paid generation.
 
 ## Install the browser version from source
 
@@ -25,10 +25,11 @@ Run these commands in a terminal:
 Open http://127.0.0.1:8080 in your browser.
 The frontend proxies the backend; do not use port 8000 for this Docker route.
 
-Docker builds include the pinned local HyperFrames composition renderer, Chromium and FFmpeg for manual video editing, plus Codex and Claude Code for local text planning. Sign in to your chosen engine inside the backend container from this project folder:
+Docker builds include the pinned local HyperFrames composition renderer, Chromium and FFmpeg for manual video editing, plus Codex, Claude Code, and Gemini (AGY) for local text planning. Sign in to your chosen engine inside the backend container from this project folder:
 
     docker compose exec backend codex login --device-auth
     docker compose exec backend claude auth login
+    docker compose exec backend agy acp --login
 
 Run the command for the engine you want, then complete its official account authorization. Codex device login must be enabled for your account/workspace. Installation detection does not verify sign-in or model access. The private videoflow-agent-auth volume retains credentials and native histories across restarts; do not share it or include it in project exports. Existing containers need a rebuild to receive these tools. Native desktop previews still require separately installed CLIs.
 
@@ -88,7 +89,7 @@ See docs/CONNECTED-VIDEO-WORKFLOW.md. Video & sound in chat and Scene Studio sel
 
 ## Edit and finish in Studio
 
-Open Studio → Edit video, or an Assemble / Trim & arrange handoff. The same workspace contains preview, playhead, visual/audio tracks, editable settings and the main Codex/Claude chat. Mobile switches between Editor and Assistant without changing the draft. Drag clips to move them with snapping; arrow keys nudge by one frame and Shift by one second. AI edits are proposals with changed fields: Apply checks that the draft has not changed, then Undo remains available. Unsaved drafts recover per project and source. Saving and local rendering remain explicit.
+Open Studio → Edit video, or an Assemble / Trim & arrange handoff. The same workspace contains preview, playhead, visual/audio tracks, editable settings (including clip speed `0.5–2.0` and transitions `none`/`crossfade`/`fade_black`) and the main Codex / Claude Code / Gemini (AGY) chat. Mobile switches between Editor and Assistant without changing the draft. Drag clips to move them with snapping; arrow keys nudge by one frame and Shift by one second. AI edits are proposals with changed fields: Apply checks that the draft has not changed, then Undo remains available. Unsaved drafts recover per project and source. Saving and local rendering remain explicit.
 
 Finish your video provides captions from the script, music/mix and Save & export. Captions take their words from each scene's script and their timing from listening to each clip (shot timing when a clip cannot be listened to); listening can consume credits. Captions remain editable. Export retries do not rerun video generation. Caption language variants preserve timings; translation uses the selected local session and does not dub speech or alter lips. Layouts & brand adds four title layouts, bounded logo overlays, project colors/font family and safe version-1 community layout JSON import/export. See docs/INTEGRATED-EDITING-STUDIO.md for APIs, verification and remaining capability boundaries.
 

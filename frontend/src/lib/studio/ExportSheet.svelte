@@ -16,7 +16,6 @@
     notice,
     error = '',
     needsApproval = false,
-    approving = false,
     recheckingRuntime = false,
     rendered,
     snapshots,
@@ -40,7 +39,6 @@
     notice: string;
     error?: string;
     needsApproval?: boolean;
-    approving?: boolean;
     recheckingRuntime?: boolean;
     rendered: string;
     snapshots: string[];
@@ -163,8 +161,8 @@
         <div role="alert" class="space-y-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-xs text-destructive">
           <p>{error}</p>
           {#if needsApproval && onapprove}
-            <Button size="sm" variant="outline" disabled={busy || approving} onclick={onapprove}>
-              {approving ? 'Approving…' : 'Approve all passed clips & render'}
+            <Button size="sm" variant="outline" disabled={busy} onclick={onapprove}>
+              Approve all passed clips & render
             </Button>
           {/if}
         </div>

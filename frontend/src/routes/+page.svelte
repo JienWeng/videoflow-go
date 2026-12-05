@@ -15,6 +15,7 @@
   import NodePanel from '$lib/canvas/NodePanel.svelte';
   import ChatPanel from '$lib/chat/ChatPanel.svelte';
   import SessionSelector from '$lib/shell/SessionSelector.svelte';
+  import { editHref } from '$lib/editor/links';
   import Onboarding from '$lib/shell/Onboarding.svelte';
   import ProjectOverview from '$lib/dashboard/ProjectOverview.svelte';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
@@ -375,7 +376,7 @@
         onclick={()=>setWorkspace('story')}>Story</button>
       <a
         class="min-h-10 flex-1 justify-center whitespace-nowrap rounded-md px-2 text-sm sm:px-3 inline-flex items-center sm:flex-none {workspace==='edit'?'bg-background font-semibold shadow-sm':'text-muted-foreground hover:text-foreground'}"
-        href="/?view=edit"
+        href={editHref}
         aria-current={workspace==='edit'?'page':undefined}>Edit video</a>
     </nav>
     <div class="ml-auto flex items-center gap-1">
@@ -525,7 +526,7 @@
           onkeydown={moveWindowWithKeys}><GripHorizontal class="size-4" /></Button><span
             id="assistant-move-help"
             class="sr-only">Drag to float and move, or use arrow keys. Hold Shift for larger moves. Home and End move to workspace corners.</span>
-        <div class="min-w-0 flex-1"><SessionSelector compact minimal /></div>
+        <div class="min-w-0 flex-1"><SessionSelector minimal /></div>
         <Button
           variant={hideChatExtras?'secondary':'ghost'}
           size="icon"

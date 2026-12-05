@@ -225,11 +225,6 @@ func (s *Server) handleDeleteShot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 }
 
-// Both entry points use the same validated, atomic scene-generation operation.
-func (s *Server) handleExpandScene(w http.ResponseWriter, r *http.Request) {
-	s.handleGenerateShots(w, r)
-}
-
 func (s *Server) handleGenerateShots(w http.ResponseWriter, r *http.Request) {
 	projectID, pErr := s.activeProjectID(r.Context())
 	sceneID := chi.URLParam(r, "id")

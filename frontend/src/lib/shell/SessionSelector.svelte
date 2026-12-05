@@ -8,8 +8,8 @@
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import { Button } from '$lib/components/ui/button';
   import type { DirectorSession, DirectorStatus } from '$lib/api-types';
-  import { directorEngineName } from '$lib/director/session-state';
-  let { compact = false, minimal = false }: { compact?: boolean; minimal?: boolean } = $props();
+  import { DIRECTOR_ENGINE_NAMES, directorEngineName } from '$lib/director/session-state';
+  let { minimal = false }: { minimal?: boolean } = $props();
   let sessions: DirectorSession[] = $state([]),
     engines: DirectorStatus['engines'] = $state([]),
     selected = $state(''),
@@ -152,7 +152,7 @@
               aria-label="New conversation AI"
               bind:value={engine}
               class="min-h-9 rounded-md border border-input bg-background px-2 text-sm"
-              disabled={busy}>{#each [['codex','Codex'],['claude','Claude Code'],['agy','Gemini (AGY)']] as [id,name]}<option
+              disabled={busy}>{#each Object.entries(DIRECTOR_ENGINE_NAMES) as [id,name]}<option
                 value={id}>{name}{engines.some(e=>e.engine===id&&e.signed_in)?' · connected':''}</option>{/each}</select>
             <input
               aria-label="New conversation name"
@@ -186,7 +186,7 @@
         aria-label="New session engine"
         bind:value={engine}
         class="min-h-10 rounded-lg border border-input bg-background px-2 text-sm"
-        disabled={busy}><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="agy">Gemini (AGY)</option></select>
+        disabled={busy}>{#each Object.entries(DIRECTOR_ENGINE_NAMES) as [id,name]}<option value={id}>{name}</option>{/each}</select>
       <Button size="sm" disabled={busy||!available} onclick={start}>{busy?'Creating…':'Start session'}</Button>
     </div>
     <p class="text-xs text-muted-foreground">{connected?'Connected and ready.':available?'Not connected yet.':'Not available on this server.'} {#if !connected}<a

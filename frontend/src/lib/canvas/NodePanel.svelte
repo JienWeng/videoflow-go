@@ -17,8 +17,8 @@
   import { Badge } from '$lib/components/ui/badge';
   import { Separator } from '$lib/components/ui/separator';
   import { toast } from 'svelte-sonner';
-  import { Captions, Clapperboard, History, RefreshCw, Sparkles, Star, Trash2, Upload, X } from '@lucide/svelte';
-  import { APIError, get, put, patch, post, del, upload, mediaUrl, isImage, selectRenderOutput } from '$lib/api';
+  import { Captions, History, RefreshCw, Sparkles, Star, Trash2, Upload, X } from '@lucide/svelte';
+  import { APIError, get, patch, post, del, upload, mediaUrl, isImage, revertRevision, selectRenderOutput } from '$lib/api';
   import { uploadProblem } from '$lib/upload-limits';
   import type { Asset, Character, EditRevision, GraphNodeData, RenderJob, RenderOutput, Scene, Shot } from '$lib/api-types';
 
@@ -459,7 +459,7 @@
     if (!shown) return;
     reverting = revisionId;
     try {
-      const entity = await post<Partial<Scene & Shot>>(`/revisions/${revisionId}/revert`);
+      const entity = await revertRevision<Partial<Scene & Shot>>(revisionId);
       seedForm(entity);
       remember();
       revisions = await get<EditRevision[]>(`/${kind}s/${shown.id}/revisions`);

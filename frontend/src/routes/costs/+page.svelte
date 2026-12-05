@@ -6,6 +6,8 @@
   import { subscribeJobs } from '$lib/sse';
   import { get } from '$lib/api';
   import { Button } from '$lib/components/ui/button';
+  import { costServiceName } from '$lib/costs/services';
+  import { usd as formatUsd } from '$lib/format';
   import { Badge } from '$lib/components/ui/badge';
   import { Skeleton } from '$lib/components/ui/skeleton';
   import * as Table from '$lib/components/ui/table';
@@ -56,25 +58,6 @@
     text: 'Text analysis'
   };
   const kindOne: Record<string, string> = { video: 'Video', image: 'Picture', voice: 'Voice', text: 'Text' };
-  // The names from Loopling on are services the app no longer uses; past costs still name them.
-  const services: Record<string, string> = {
-    fal: 'fal.ai',
-    openai: 'OpenAI',
-    gemini: 'Google Gemini',
-    fish: 'Fish Audio',
-    elevenlabs: 'ElevenLabs',
-    openrouter: 'OpenRouter',
-    codex: 'Codex',
-    claude: 'Claude Code',
-    agy: 'Gemini (AGY)',
-    byteplus: 'BytePlus',
-    argolink: 'ArgoLink',
-    loopling: 'Loopling',
-    replicate: 'Replicate',
-    kie: 'Kie.ai',
-    wavespeed: 'WaveSpeed',
-    runway: 'Runway'
-  };
   const how: Record<string, string> = {
     metered: 'Billed amount',
     rate: 'List price',
@@ -84,14 +67,14 @@
     unconfirmed: 'Not confirmed'
   };
   const priced = (e: Entry) => e.basis === 'metered' || e.basis === 'rate' || e.basis === 'estimate';
-  const usd = (v: number) => (v > 0 && v < 0.01 ? 'under $0.01' : '$' + v.toFixed(2));
+  const usd = (v: number) => formatUsd(v, { underCent: true });
   const dayKey = (v: string) => v.slice(0, 10);
   const date = (v?: string) =>
     v ? new Date(v).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
   const shortDay = (k: string) =>
     new Date(k + 'T00:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
   const sum = (list: Entry[]) => list.reduce((t, e) => t + e.amount, 0);
-  const serviceName = (p: string) => services[p] ?? p;
+  const serviceName = (p: string) => costServiceName(p);
   // What a row belongs to: a project in the all-projects view, an episode inside one project.
   const groupKey = (e: Entry) => (scope === 'all' ? e.project_id : e.script_id);
   function groupName(key: string) {

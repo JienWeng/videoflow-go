@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { errorMessage } from '$lib/errors';
-  import { get, post, patch, del, upload } from '$lib/api';
+  import { get, post, patch, del, isLocation, upload } from '$lib/api';
   import { runBackgroundOp } from '$lib/ops';
   import { UPLOAD_LIMIT_HINT, uploadProblem } from '$lib/upload-limits';
   import { protectDraft } from '$lib/protect-draft';
@@ -25,8 +25,6 @@
 
   const opScope = new AbortController();
   onDestroy(() => opScope.abort());
-
-  const isLocation = (a: Asset) => a.type === 'location' || a.type === 'background';
 
   let assets: Asset[] = $state([]);
   let scenes: Scene[] = $state([]);

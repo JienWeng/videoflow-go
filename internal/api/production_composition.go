@@ -246,57 +246,6 @@ func (s *Server) selectedCompleteScenePlan(jobs []models.RenderJob, sceneID stri
 		}
 		return out
 	}
-	return latestCompleteScenePlan(jobs, sceneID)
-}
-
-// latestCompleteScenePlan returns the newest render plan of a scene whose clips all
-// finished, in clip order. Jobs are listed newest first.
-func latestCompleteScenePlan(jobs []models.RenderJob, sceneID string) []struct {
-	job  models.RenderJob
-	unit renderUnit
-} {
-	type item = struct {
-		job  models.RenderJob
-		unit renderUnit
-	}
-	plans := map[string][]item{}
-	order := []string{}
-	for _, job := range jobs {
-		if job.SceneID == nil || *job.SceneID != sceneID {
-			continue
-		}
-		plan, unit, single, ok := scenePlanUnit(job)
-		if !ok || single {
-			continue
-		}
-		if _, seen := plans[plan]; !seen {
-			order = append(order, plan)
-		}
-		plans[plan] = append(plans[plan], item{job, unit})
-	}
-	for _, plan := range order {
-		items, byIndex := plans[plan], map[int]item{}
-		for _, it := range items {
-			if _, dup := byIndex[it.unit.Index]; !dup { // newest take of each clip
-				byIndex[it.unit.Index] = it
-			}
-		}
-		count := items[0].unit.Count
-		if len(byIndex) != count {
-			continue
-		}
-		out := make([]item, 0, count)
-		for i := 0; i < count; i++ {
-			it, ok := byIndex[i]
-			if !ok {
-				break
-			}
-			out = append(out, it)
-		}
-		if len(out) == count {
-			return out
-		}
-	}
 	return nil
 }
 

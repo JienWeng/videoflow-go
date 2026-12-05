@@ -1,4 +1,5 @@
 import { MarkerType, type Node, type Edge } from '@xyflow/svelte';
+import { isImage } from '$lib/api';
 import type { GraphNodeData } from '$lib/api-types';
 
 /** Per-kind accent colors — node left borders and minimap dots share these so
@@ -72,7 +73,7 @@ export function toFlow(g: ApiGraph): { nodes: Node[]; edges: Edge[] } {
               .slice()
               .reverse()
               .map((id: string) => assets.get(id))
-              .find(a => /\.(png|jpe?g|webp|gif)$/i.test(a?.data?.file_path ?? ''));
+              .find(a => isImage(a?.data?.file_path));
             return {
               reference_preview_path: image?.data?.file_path,
               reference_review: image?.data?.consistency_review

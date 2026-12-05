@@ -17,9 +17,8 @@
     scriptId,
     revision = '',
     proposal = '',
-    auto = false,
-    autoStart,
-    autoAccept,
+    autoStart = false,
+    autoAccept = false,
     initialInstruction = '',
     initialAllowSpeechEdits = false,
     dirty = false,
@@ -36,11 +35,9 @@
     revision?: string;
     /** A proposal to review instead of starting a new run. */
     proposal?: string;
-    /** Full auto: start at once, keep the proposal when every check passes, export. */
-    auto?: boolean;
-    /** Auto-start the delegated AI edit session on mount (defaults to `auto`). */
+    /** Auto-start the delegated AI edit session on mount. */
     autoStart?: boolean;
-    /** Auto-accept and export passing proposals (defaults to `auto`). */
+    /** Auto-accept and export passing proposals. */
     autoAccept?: boolean;
     /** Pre-filled editing direction from chat/planner. */
     initialInstruction?: string;
@@ -86,8 +83,8 @@
     watchScope.abort();
   });
 
-  const effectiveAutoStart = $derived(autoStart ?? auto);
-  const effectiveAutoAccept = $derived(autoAccept ?? auto);
+  const effectiveAutoStart = $derived(autoStart);
+  const effectiveAutoAccept = $derived(autoAccept);
   const shown = $derived(result?.revision ?? proposal);
   const status = $derived(note?.status ?? result?.status ?? '');
   const lines = $derived(result?.diff?.lines ?? note?.diff?.lines ?? []);

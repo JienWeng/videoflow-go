@@ -15,15 +15,13 @@
     assets,
     disabled = false,
     onchange,
-    onbusy,
-    onexport
+    onbusy
   }: {
     draft: CompositionManifest;
     assets: CompositionSource[];
     disabled?: boolean;
     onchange: (draft: CompositionManifest) => void;
     onbusy: (busy: boolean) => void;
-    onexport: () => Promise<void>;
   } = $props();
   let error = $state(''),
     notice = $state(''),
@@ -88,7 +86,6 @@
     const next = {
       ...draft,
       captions: translated.captions,
-      caption_bindings: [],
       caption_variants: [...variants.filter(v => v.language !== translated.language), translated]
     };
     change(next);

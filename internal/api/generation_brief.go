@@ -20,7 +20,6 @@ type generationBrief struct {
 	Audience           string          `json:"audience,omitempty"`
 	Platform           string          `json:"platform,omitempty"`
 	Resolution         string          `json:"resolution,omitempty"`
-	ReviewBeforeRender bool            `json:"review_before_render,omitempty"`
 	FirstImageOnly     bool            `json:"first_image_only,omitempty"`
 	PresetID           string          `json:"style_preset_id,omitempty"`
 	CreativePreset     *presets.Preset `json:"creative_preset,omitempty"`

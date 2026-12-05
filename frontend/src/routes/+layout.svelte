@@ -5,17 +5,16 @@
   import BrandLogo from '$lib/shell/BrandLogo.svelte';
   import { afterNavigate, replaceState } from '$app/navigation';
   import { Button } from '$lib/components/ui/button';
-  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import * as Dialog from '$lib/components/ui/dialog';
   import SessionSelector from '$lib/shell/SessionSelector.svelte';
   import ChatPanel from '$lib/chat/ChatPanel.svelte';
-  import { Bot, Menu, Search, PanelLeftClose, PanelLeftOpen, Ellipsis, Compass, Receipt, X } from '@lucide/svelte';
+  import { Bot, Menu, Search, PanelLeftClose, PanelLeftOpen, Compass, Receipt, X } from '@lucide/svelte';
   import GuidePanel from '$lib/shell/GuidePanel.svelte';
   import Tour from '$lib/shell/Tour.svelte';
   import { guide } from '$lib/shell/guide.svelte';
   import { page } from '$app/state';
   import { onMount, tick } from 'svelte';
-  import { Clapperboard, Image, Users, ListVideo, Film, FolderOpen, SlidersHorizontal } from '@lucide/svelte';
+  import { Clapperboard, Film, FolderOpen, SlidersHorizontal } from '@lucide/svelte';
   import { Toaster } from '$lib/components/ui/sonner';
   import ActivityTray from '$lib/components/ActivityTray.svelte';
   import CommandPalette from '$lib/shell/CommandPalette.svelte';
@@ -255,7 +254,7 @@
 
 <div
   data-tour="nav-activity"
-  class="fixed top-1.5 right-3 z-30 md:top-auto md:right-auto md:bottom-3 md:left-2.5 {isMobile || sidebarCollapsed ? 'w-11' : 'md:w-48'}"
+  class="fixed top-1.5 right-2 z-30 md:top-auto md:right-auto {isMobile || sidebarCollapsed ? 'md:bottom-2 md:left-2.5 w-11' : 'md:bottom-4 md:left-4 md:w-48'}"
 >
   <ActivityTray compact={isMobile || sidebarCollapsed} />
 </div>
@@ -294,7 +293,7 @@
       <div class="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
         <div class="min-w-0 space-y-1">
           <h2 class="text-base font-semibold">Story Assistant</h2>
-          <SessionSelector compact minimal />
+          <SessionSelector minimal />
         </div>
         <Button
           variant="ghost"

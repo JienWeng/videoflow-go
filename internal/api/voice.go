@@ -9,8 +9,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"net/http"
 	"strings"
-
-	"videoflow-go/internal/media"
 )
 
 // registerVoiceCaptionRoutes is called once during route setup. These routes keep
@@ -87,7 +85,7 @@ func (s *Server) primaryVoiceProvider() string {
 // voiceRequireMedia returns the length of a local audio or video file, or an error
 // when the file is not that kind of media.
 func voiceRequireMedia(ctx context.Context, path, kind string) (float64, error) {
-	return media.NewMediaEngine().InspectMedia(ctx, path, kind)
+	return sharedMediaEngine().InspectMedia(ctx, path, kind)
 }
 func (s *Server) handleVoiceState(w http.ResponseWriter, r *http.Request) {
 	project, ok := s.voiceProject(w, r)

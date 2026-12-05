@@ -199,8 +199,8 @@ export const applyChatPlan = (
 export const undoBatchRevision = (revisionId: string, options?: RequestOptions): Promise<{ reverted: number }> =>
   post<{ reverted: number }>('/revisions/undo-batch', { revision_id: revisionId }, options);
 
-export const revertRevision = (revisionId: string, options?: RequestOptions): Promise<unknown> =>
-  post(`/revisions/${encodeURIComponent(revisionId)}/revert`, {}, options);
+export const revertRevision = <T = unknown>(revisionId: string, options?: RequestOptions): Promise<T> =>
+  post<T>(`/revisions/${encodeURIComponent(revisionId)}/revert`, {}, options);
 
 export const cancelRenderJob = (
   jobId: string,
@@ -262,3 +262,5 @@ export function thumbUrl(filePath: string | null | undefined, width = 320): stri
 export const isImage = (p: string | null | undefined) => !!p && /\.(png|jpe?g|webp|gif)$/i.test(p);
 export const isVideo = (p: string | null | undefined) => !!p && /\.(mp4|webm|mov)$/i.test(p);
 export const isAudio = (p: string | null | undefined) => !!p && /\.(mp3|m4a|aac|wav|ogg|flac|opus)$/i.test(p);
+export const isLocation = (a: { type?: string | null } | null | undefined): boolean =>
+  a?.type === 'location' || a?.type === 'background';

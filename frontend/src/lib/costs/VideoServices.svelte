@@ -4,6 +4,7 @@
   // and choose between "always the cheapest" and one fixed service.
   import { onMount } from 'svelte';
   import { get, post, put } from '$lib/api';
+  import { usd } from '$lib/format';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
   import { Input } from '$lib/components/ui/input';
@@ -20,7 +21,6 @@
     resolution = $state('720p');
   let adding = $state(''),
     key = $state('');
-  const usd = (v: number, digits = 2) => '$' + v.toFixed(digits);
   const modelLabel = (f: { id: string; label: string }) =>
     f.id === 'seedance-2.0'
       ? `${f.label} (previous generation · recommended)`
@@ -162,7 +162,7 @@
       <span class="grid gap-0.5">
         <span class="font-medium">Always use the cheapest connected service</span>
         <span class="text-muted-foreground">
-          {#if data.routing === 'cheapest' && pick}Prices are compared each time a video is made. Right now that is {pick.label} at {usd(pick.per_second, 3)} per second.
+          {#if data.routing === 'cheapest' && pick}Prices are compared each time a video is made. Right now that is {pick.label} at {usd(pick.per_second, { digits: 3 })} per second.
           {:else if data.routing === 'cheapest'}No connected service sells this model, so videos keep using {data.current.label}.
           {:else}Off. Videos use {data.current.label}.{/if}
         </span>
@@ -184,7 +184,7 @@
               <span
                 class="block text-xs text-muted-foreground">{#if s.problem}{s.problem}{:else if s.checked_at}Price read from {s.label} {ago(s.checked_at)}{:else}Price not read yet{/if}</span>
             </Table.Cell>
-            <Table.Cell class="text-right tabular-nums">{usd(s.per_second, 3)}</Table.Cell>
+            <Table.Cell class="text-right tabular-nums">{usd(s.per_second, { digits: 3 })}</Table.Cell>
             <Table.Cell class="text-right tabular-nums">{usd(s.total)}</Table.Cell>
             <Table.Cell class="whitespace-normal">
               <div class="flex flex-wrap items-center gap-2">

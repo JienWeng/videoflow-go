@@ -106,11 +106,23 @@ func (s *Server) Database() *db.DB {
 	return s.database
 }
 
+var (
+	sharedMediaOnce sync.Once
+	sharedMedia     *media.MediaEngine
+)
+
+func sharedMediaEngine() *media.MediaEngine {
+	sharedMediaOnce.Do(func() {
+		sharedMedia = media.NewMediaEngine()
+	})
+	return sharedMedia
+}
+
 func (s *Server) mediaEngine() *media.MediaEngine {
 	if s != nil && s.media != nil {
 		return s.media
 	}
-	return media.NewMediaEngine()
+	return sharedMediaEngine()
 }
 
 func (s *Server) setupRoutes() {
@@ -261,7 +273,6 @@ func (s *Server) registerSceneRoutes() {
 	s.router.Put("/scenes/order", s.handleReorderScenes)
 	s.router.Get("/scenes/{id}", s.handleGetScene)
 	s.router.Patch("/scenes/{id}", s.handleUpdateScene)
-	s.router.Patch("/scenes/{id}/brief", s.handleUpdateSceneBrief)
 	s.router.Post("/scenes/{id}/split", s.handleSplitScene)
 	s.router.Post("/scenes/merge", s.handleMergeScenes)
 	s.router.Post("/scenes/{id}/duplicate", s.handleDuplicateScene)
@@ -272,7 +283,6 @@ func (s *Server) registerSceneRoutes() {
 	s.router.Get("/scenes/{id}/speech-fit", s.handleSceneSpeechFit)
 	s.router.Post("/scenes/{id}/speech-fit", s.handleSceneSpeechFit)
 	s.router.Delete("/scenes/{id}", s.handleDeleteScene)
-	s.router.Post("/scenes/{id}/generate", s.handleExpandScene)
 	s.router.Post("/scenes/{id}/refine", s.handleRefineScene)
 	s.router.Post("/scenes/{id}/render", s.handleRenderScene)
 	s.router.Get("/scenes/{id}/production", s.handleProductionPlan)
@@ -397,8 +407,6 @@ func (s *Server) registerPipelineRoutes() {
 	// Videos (Guided Pipeline)
 	s.router.Get("/videos/preflight", s.handleVideoPreflight)
 	s.router.Post("/videos/generate", s.handleGenerateVideo)
-	s.router.Post("/videos/generate/{id}/continue", s.handleContinueStory)
-	s.router.Post("/videos/generate/{id}/assets/exclude", s.handleExcludeStoryAsset)
 
 	// Ops
 	s.router.Get("/ops/{id}", s.handleGetOp)

@@ -111,6 +111,24 @@ func (s *Server) handleCompositionList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
+func probeClipMedia(ctx context.Context, c *composition.Clip, path string) (float64, error) {
+	duration, width, height, audio, err := composition.Probe(ctx, path)
+	if err != nil {
+		return 0, err
+	}
+	c.Width = width
+	c.Height = height
+	c.HasAudio = audio
+	c.Path = ""
+	c.SHA256 = ""
+	if duration > 0 {
+		c.OriginalDuration = duration
+	} else {
+		c.OriginalDuration = c.Duration*normalizedSpeed(c.Speed) + c.Trim
+	}
+	return duration, nil
+}
+
 func (s *Server) saveComposition(ctx context.Context, project string, m composition.Manifest) (composition.Manifest, int, error) {
 	sources, _, e := s.compositionSources(project)
 	if e != nil {
@@ -123,21 +141,8 @@ func (s *Server) saveComposition(ctx context.Context, project string, m composit
 			if !ok {
 				return composition.Manifest{}, 400, fmt.Errorf("source asset not in active project")
 			}
-			duration, width, height, audio, err := composition.Probe(ctx, path)
-			if err != nil {
+			if _, err := probeClipMedia(ctx, c, path); err != nil {
 				return composition.Manifest{}, 422, err
-			}
-			c.Width = width
-			c.Height = height
-			c.HasAudio = audio
-			if duration > 0 {
-				c.OriginalDuration = duration
-			} else {
-				spd := c.Speed
-				if spd <= 0 {
-					spd = 1
-				}
-				c.OriginalDuration = c.Duration*spd + c.Trim
 			}
 		}
 	}

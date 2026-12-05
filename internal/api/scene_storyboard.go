@@ -269,60 +269,43 @@ func (s *Server) generateSceneStoryboard(ctx context.Context, sceneID, projectID
 	return out, nil
 }
 
-func (s *Server) handleSelectStoryboard(w http.ResponseWriter, r *http.Request) {
-	sceneID := chi.URLParam(r, "id")
-	scene, projectID, err := s.activeProjectScene(r.Context(), sceneID)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
+func (s *Server) selectSceneStoryboard(ctx context.Context, projectID, sceneID, assetID string) (*models.Scene, *models.Asset, int, error) {
+	scene, err := s.database.GetScene(sceneID)
+	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
+		return nil, nil, http.StatusNotFound, fmt.Errorf("scene not found")
 	}
-	var body struct {
-		AssetID string `json:"asset_id"`
-	}
-	if err := decodeJSON(w, r, &body, 4096); err != nil || strings.TrimSpace(body.AssetID) == "" {
-		http.Error(w, "asset_id is required", http.StatusBadRequest)
-		return
-	}
-	asset, err := s.database.GetAsset(strings.TrimSpace(body.AssetID))
+	asset, err := s.database.GetAsset(strings.TrimSpace(assetID))
 	if err != nil || asset.ProjectID == nil || *asset.ProjectID != projectID || asset.Type != "storyboard" || !assetBelongsToScene(scene, asset) {
-		http.Error(w, "storyboard not found for this scene", http.StatusNotFound)
-		return
+		return nil, nil, http.StatusNotFound, fmt.Errorf("storyboard not found for this scene")
 	}
 	if !models.ReferenceApproved(asset.MetadataJSON) {
-		http.Error(w, "rejected scene images cannot be selected; choose another version", http.StatusConflict)
-		return
+		return nil, nil, http.StatusConflict, fmt.Errorf("rejected scene images cannot be selected; choose another version")
 	}
 	if _, err := s.imageURL(asset); err != nil {
-		http.Error(w, "storyboard image file is unavailable", http.StatusConflict)
-		return
+		return nil, nil, http.StatusConflict, fmt.Errorf("storyboard image file is unavailable")
 	}
 
 	unlock, err := s.lockSceneRender(sceneID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
-		return
+		return nil, nil, http.StatusConflict, err
 	}
 	defer unlock()
 
-	latest, _, err := s.activeProjectScene(r.Context(), sceneID)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
+	latest, err := s.database.GetScene(sceneID)
+	if err != nil || latest.ProjectID == nil || *latest.ProjectID != projectID {
+		return nil, nil, http.StatusNotFound, fmt.Errorf("scene not found")
 	}
 	asset, err = s.database.GetAsset(asset.ID)
-	if err != nil {
-		http.Error(w, "storyboard not found", http.StatusNotFound)
-		return
+	if err != nil || asset.ProjectID == nil || *asset.ProjectID != projectID {
+		return nil, nil, http.StatusNotFound, fmt.Errorf("storyboard not found")
 	}
 	inputRevision, err := s.sceneInputRevision(latest)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, nil, http.StatusInternalServerError, err
 	}
-	_, snapshot, err := s.directorGenerationContext(guidedStoryContext(r.Context(), projectID, nil), latest.ProjectID, latest.ID, nil)
+	_, snapshot, err := s.directorGenerationContext(guidedStoryContext(ctx, projectID, nil), latest.ProjectID, latest.ID, nil)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, nil, http.StatusInternalServerError, err
 	}
 	var fields map[string]any
 	_ = json.Unmarshal(asset.MetadataJSON, &fields)
@@ -336,16 +319,36 @@ func (s *Server) handleSelectStoryboard(w http.ResponseWriter, r *http.Request) 
 	fields["consistency_review"] = "approved"
 	asset.MetadataJSON, _ = json.Marshal(fields)
 	if err := s.database.UpdateAsset(asset); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, nil, http.StatusInternalServerError, err
 	}
 
 	setSceneTransitionStoryboard(latest)
 	if _, err := s.attachStoryboard(latest, []models.Asset{*asset}); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, nil, http.StatusInternalServerError, err
 	}
 	s.broker.Publish(map[string]any{"type": "scene_references_changed", "scene_id": latest.ID})
+	return latest, asset, http.StatusOK, nil
+}
+
+func (s *Server) handleSelectStoryboard(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
+	sceneID := chi.URLParam(r, "id")
+	var body struct {
+		AssetID string `json:"asset_id"`
+	}
+	if err := decodeJSON(w, r, &body, 4096); err != nil || strings.TrimSpace(body.AssetID) == "" {
+		http.Error(w, "asset_id is required", http.StatusBadRequest)
+		return
+	}
+	latest, asset, status, err := s.selectSceneStoryboard(r.Context(), projectID, sceneID, body.AssetID)
+	if err != nil {
+		http.Error(w, err.Error(), status)
+		return
+	}
 
 	state, _ := s.sceneReferenceState(r.Context(), latest)
 	writeJSON(w, http.StatusOK, map[string]any{

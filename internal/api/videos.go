@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"videoflow-go/internal/models"
 )
@@ -96,35 +95,18 @@ func (s *Server) handleGenerateVideo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": fmt.Sprint(missing[0]["reason"]), "missing": missing})
 		return
 	}
-	select {
-	case s.operationSlots <- struct{}{}:
-	default:
-		http.Error(w, "Three background operations are already running. Check Activity before starting another.", 429)
-		return
-	}
-	op := &models.Op{Kind: "video_generation", Status: models.StatusRunning, ProjectID: &project}
-	if err = s.database.CreateOp(op); err != nil {
-		<-s.operationSlots
-		http.Error(w, "failed to save operation", 500)
-		return
-	}
+	op := &models.Op{Kind: "video_generation", ProjectID: &project}
 	run := &videoGeneration{
 		s: s, op: op, project: project, brief: brief, routes: routes,
 		stages: []string{}, createdCharacters: []string{}, savedSceneIDs: []string{}, cast: []string{},
 		characterReferences: []string{}, storyAssets: []string{}, assetDecisions: []plannedAsset{},
 	}
-	binding := r.Context().Value(directorBindingKey{})
-	ctx, cancel := context.WithTimeout(s.ctx, 45*time.Minute)
-	unregister := s.registerOpCancel(op.ID, cancel)
-	s.tasks.Add(1)
+	ctx, cleanup, ok := s.beginAsyncOp(w, r, op, "Three background operations are already running. Check Activity before starting another.", nil)
+	if !ok {
+		return
+	}
 	go func() {
-		defer s.tasks.Done()
-		defer func() { <-s.operationSlots }()
-		defer unregister()
-		defer cancel()
-		if binding != nil {
-			ctx = context.WithValue(ctx, directorBindingKey{}, binding)
-		}
+		defer cleanup()
 		ctx = guidedStoryContext(ctx, project, brief.CharacterIDs)
 		ctx = context.WithValue(brief.context(ctx), mediaRoutesKey{}, routes)
 		if err := run.run(ctx); err != nil {

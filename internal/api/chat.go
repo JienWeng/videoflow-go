@@ -1009,7 +1009,7 @@ func chatGuardSelection(turn *chatTurn, res *agents.ChatIntentResponse, action s
 		return action
 	}
 	// Outside the selection only a clearly named target or a project-level step may run.
-	named := action == "generate_script" || action == "insert_scenes" || action == "create_character" || action == "delete_episode" || action == "reorder_scenes" || action == "generate_image" || action == "style_ingest" || action == "generate_storyboards" || (action == "set_scene_background" && (strings.TrimSpace(res.AssetID) != "" || len(res.SceneIDs) > 0))
+	named := action == "generate_script" || (action == "set_scene_background" && (strings.TrimSpace(res.AssetID) != "" || len(res.SceneIDs) > 0))
 	for _, scene := range turn.scenes {
 		if sceneScopedAction(action) && res.SceneID != "" && (scene.ID == res.SceneID || strings.EqualFold(strings.TrimSpace(res.SceneID), strings.TrimSpace(scene.Title))) {
 			named = true
@@ -1046,11 +1046,6 @@ func chatGuardSelection(turn *chatTurn, res *agents.ChatIntentResponse, action s
 	}
 	if action == "retry_render" || action == "delete_output" || action == "select_take" || action == speechRepairAction {
 		if oid, _ := intent["output_id"].(string); oid != "" && strings.TrimSpace(res.OutputID) != "" {
-			named = true
-		}
-	}
-	if action == "run_selfcheck" || action == "accept_selfcheck" {
-		if (res.OutputID != "" && intent["output_id"] != "") || (res.AssetID != "" && intent["asset_id"] != "") {
 			named = true
 		}
 	}

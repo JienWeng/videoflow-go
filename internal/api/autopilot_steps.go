@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 
-	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
 )
 
@@ -129,7 +128,7 @@ var tailFrameExtractor = extractTailFrame
 // extractTailFrame extracts one full-resolution lossless PNG frame at cutAt seconds (or the
 // final frame of videoPath when cutAt <= 0).
 func extractTailFrame(ctx context.Context, videoPath string, cutAt float64) ([]byte, error) {
-	return media.NewMediaEngine().ExtractTailFramePNG(ctx, videoPath, cutAt)
+	return sharedMediaEngine().ExtractTailFramePNG(ctx, videoPath, cutAt)
 }
 
 // clipTailFrame returns a lossless PNG data URL for the end (or cutAt) of a rendered clip.

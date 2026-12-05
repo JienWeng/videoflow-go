@@ -1,7 +1,8 @@
 <script lang="ts">
   import { errorAction, friendlyError } from '$lib/errors';
-  import { editOutputHref } from '$lib/editor/links';
+  import { editHref, editOutputHref } from '$lib/editor/links';
   import { get } from '$lib/api';
+  import { relativeTime } from '$lib/format';
   import type { PendingGenerationRequest } from '$lib/api-types';
   import { onMount } from 'svelte';
   import { fade } from 'svelte/transition';
@@ -60,7 +61,7 @@
       return { label: 'Open Text panel', href: '/?view=edit&panel=text' };
     }
     if (item.kind === 'ai_edit') {
-      return { label: 'Open AI editor', href: '/?view=edit' };
+      return { label: 'Open AI editor', href: editHref };
     }
     return { label: 'Retry', href: '/render' };
   }
@@ -185,17 +186,7 @@
     return KIND_ICONS[item.kind] ?? History;
   }
 
-  function timeAgo(iso: string): string {
-    const ms = Date.now() - new Date(iso.endsWith('Z') ? iso : iso + 'Z').getTime();
-    if (!Number.isFinite(ms) || ms < 0) return 'now';
-    const s = Math.floor(ms / 1000);
-    if (s < 60) return `${s}s ago`;
-    const m = Math.floor(s / 60);
-    if (m < 60) return `${m}m ago`;
-    const h = Math.floor(m / 60);
-    if (h < 24) return `${h}h ago`;
-    return `${Math.floor(h / 24)}d ago`;
-  }
+  const timeAgo = (iso: string) => relativeTime(iso) || 'now';
 
   function isRunning(item: ActivityItem): boolean {
     return item.status === 'running' || item.status === 'pending';

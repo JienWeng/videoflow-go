@@ -47,7 +47,7 @@ func TestAuditSceneExpansionHonorsCast(t *testing.T) {
 	r = call(t, s, "POST", "/scenes", `{"title":"Scene","summary":"Cat story"}`)
 	var scene models.Scene
 	json.Unmarshal(r.Body.Bytes(), &scene)
-	r = call(t, s, "POST", "/scenes/"+scene.ID+"/generate", `{"character_ids":["`+c.ID+`"]}`)
+	r = call(t, s, "POST", "/scenes/"+scene.ID+"/shots/generate", `{"character_ids":["`+c.ID+`"]}`)
 	if r.Code != 200 {
 		t.Fatal(r.Code, r.Body.String())
 	}

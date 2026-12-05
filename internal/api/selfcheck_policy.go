@@ -166,63 +166,6 @@ func clipReviewAsk(d chatDecision, action string, clipFlagged bool) bool {
 
 // --- Clips the project currently uses ---
 
-// currentSceneClipJobs is, by scene, the finished scene-level jobs of the newest complete
-// render: every unit of one render plan, or a single job made without a plan.
-func currentSceneClipJobs(jobs []models.RenderJob) map[string][]models.RenderJob {
-	type group struct {
-		scene  string
-		count  int
-		units  map[int]models.RenderJob
-		single bool
-	}
-	groups := map[string]*group{}
-	for _, job := range jobs {
-		plan, unit, single, ok := scenePlanUnit(job)
-		if !ok {
-			continue
-		}
-		if single {
-			groups["job:"+job.ID] = &group{scene: *job.SceneID, count: 1, units: map[int]models.RenderJob{0: job}, single: true}
-			continue
-		}
-		key := *job.SceneID + ":" + plan
-		g := groups[key]
-		if g == nil {
-			g = &group{scene: *job.SceneID, count: unit.Count, units: map[int]models.RenderJob{}}
-			groups[key] = g
-		}
-		if g.count == unit.Count {
-			if old, ok := g.units[unit.Index]; !ok || job.UpdatedAt.After(old.UpdatedAt) {
-				g.units[unit.Index] = job
-			}
-		}
-	}
-	newest := map[string]*group{}
-	newestAt := func(g *group) (latest models.RenderJob) {
-		for _, j := range g.units {
-			if j.UpdatedAt.After(latest.UpdatedAt) {
-				latest = j
-			}
-		}
-		return latest
-	}
-	for _, g := range groups {
-		if len(g.units) != g.count {
-			continue
-		}
-		if best := newest[g.scene]; best == nil || newestAt(g).UpdatedAt.After(newestAt(best).UpdatedAt) {
-			newest[g.scene] = g
-		}
-	}
-	out := map[string][]models.RenderJob{}
-	for scene, g := range newest {
-		for i := 0; i < g.count; i++ {
-			out[scene] = append(out[scene], g.units[i])
-		}
-	}
-	return out
-}
-
 func preferredOutput(outs []models.RenderOutput) *models.RenderOutput {
 	for i := range outs {
 		if outs[i].Selected {

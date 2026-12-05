@@ -1,17 +1,8 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import {
-    applyChatPlan,
-    del as apiDel,
-    get,
-    post as apiPost,
-    put as apiPut,
-    undoBatchRevision
-  } from '$lib/api';
+  import { applyChatPlan, undoBatchRevision } from '$lib/api';
   import { errorMessage } from '$lib/errors';
   import { runBackgroundOp, type Op } from '$lib/ops';
-  import type { Asset, Scene } from '$lib/api-types';
-  import type { CompositionManifest, SavedComposition } from '$lib/composition/types';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
   import * as Item from '$lib/components/ui/item';
@@ -22,16 +13,10 @@
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import X from '@lucide/svelte/icons/x';
   import { toast } from 'svelte-sonner';
+  import { ACTION_LABELS, videoOptionLabel, type OpHandle } from './action-helpers';
+  import { executeSharedChatStep, navHrefFor, proposalPath } from './executors';
   import {
-    ACTION_LABELS,
-    DESTRUCTIVE_ACTIONS,
-    EDITOR_PANELS,
-    videoOptionLabel,
-    type OpHandle
-  } from './action-helpers';
-  import { latestEdit } from '$lib/composition/ai-edit';
-  import { applyVoiceSound } from '$lib/studio/speech';
-  import {
+    DESTRUCTIVE_ACTION_SET,
     actionCostClass,
     partitionPlanSteps,
     resolveStepVariables,
@@ -162,18 +147,9 @@
 
   const selectedCount = $derived(checked.filter(Boolean).length);
   const hasDestructiveSelected = $derived(
-    steps.some((s, i) => checked[i] && DESTRUCTIVE_ACTIONS.has(s.action))
+    steps.some((s, i) => checked[i] && DESTRUCTIVE_ACTION_SET.has(s.action))
   );
   const anyUndoable = $derived(!undone && batchRevisionIds.length > 0);
-
-  function proposalPath(path: string): string {
-    return intent.director_proposal
-      ? `${path}${path.includes('?') ? '&' : '?'}director_proposal=${encodeURIComponent(intent.director_proposal)}`
-      : path;
-  }
-  const post = <T = unknown>(path: string, body?: unknown) => apiPost<T>(proposalPath(path), body);
-  const del = <T = unknown>(path: string, body?: unknown) => apiDel<T>(proposalPath(path), body);
-  const put = <T = unknown>(path: string, body: unknown) => apiPut<T>(proposalPath(path), body);
 
   function costBadge(action: string): { label: string; variant: 'secondary' | 'outline' | 'destructive' } {
     const cls = actionCostClass(action);
@@ -207,63 +183,6 @@
     return parts.join(' · ');
   }
 
-  function navHrefFor(step: ChatActionStep): string | null {
-    switch (step.action) {
-      case 'open_voices':
-        return step.character_id
-          ? `/voices?character_id=${encodeURIComponent(step.character_id)}`
-          : '/voices';
-      case 'watch_videos':
-        return '/render';
-      case 'open_settings':
-        return '/settings';
-      case 'open_editor': {
-        const panel = step.editor_panel
-          ? (EDITOR_PANELS[step.editor_panel]?.panel ?? step.editor_panel)
-          : '';
-        const params = new URLSearchParams({ view: 'edit' });
-        if (step.scene_id) params.set('scene_id', step.scene_id);
-        if (panel) params.set('panel', panel);
-        return `/?${params.toString()}`;
-      }
-      default:
-        return null;
-    }
-  }
-
-  async function resolveManifestForStep(step: ChatActionStep): Promise<{
-    revision: string;
-    manifest: CompositionManifest;
-  }> {
-    if (step.composition_revision) {
-      const m = await get<CompositionManifest>(
-        `/compositions/${encodeURIComponent(step.composition_revision)}`
-      );
-      return { revision: m.revision ?? step.composition_revision, manifest: m };
-    }
-    const saved = await get<SavedComposition[]>('/compositions').catch(() => [] as SavedComposition[]);
-    const latest = latestEdit(saved) ?? saved[0];
-    if (latest) {
-      const m = await get<CompositionManifest>(`/compositions/${encodeURIComponent(latest.revision)}`);
-      return { revision: m.revision ?? latest.revision, manifest: m };
-    }
-    if (step.script_id) {
-      const draft = await get<CompositionManifest>(
-        `/scripts/${encodeURIComponent(step.script_id)}/composition-draft`
-      );
-      const created = await apiPost<CompositionManifest>('/compositions', draft);
-      return { revision: created.revision ?? '', manifest: created };
-    }
-    if (step.scene_id) {
-      const draft = await get<CompositionManifest>(
-        `/scenes/${encodeURIComponent(step.scene_id)}/composition-draft`
-      );
-      const created = await apiPost<CompositionManifest>('/compositions', draft);
-      return { revision: created.revision ?? '', manifest: created };
-    }
-    throw new Error('No saved edit or story composition found yet. Open Edit video first.');
-  }
-
   function runBg(
     path: string,
     body: unknown,
@@ -272,7 +191,7 @@
   ): Promise<Op> {
     return new Promise((resolve, reject) => {
       const handle = onop?.(label, ctx);
-      void runBackgroundOp(proposalPath(path), body, {
+      void runBackgroundOp(proposalPath(path, intent.director_proposal), body, {
         label,
         onStarted: opId => handle?.started?.(opId),
         onDone: async op => {
@@ -288,443 +207,17 @@
   }
 
   async function executeSingleStep(step: ChatActionStep): Promise<Record<string, unknown>> {
-    const ctx: RunContext = {
-      action: step.action,
-      characterId: step.character_id ?? undefined,
-      sceneId: step.scene_id ?? undefined,
-      shotId: step.shot_id ?? undefined,
-      assetId: step.asset_id,
-      scriptId: step.script_id,
-      outputId: step.output_id ?? undefined
-    };
-    const nav = navHrefFor(step);
-    if (nav) {
-      return { navigated: nav };
+    const res = await executeSharedChatStep(step, {
+      proposal: intent.director_proposal,
+      mode,
+      options,
+      runBg,
+      onautopilot
+    });
+    if (!res.handled) {
+      throw new Error(`Unsupported step action: ${step.action}`);
     }
-    switch (step.action) {
-      case 'update_brand': {
-        const current = await get<Record<string, unknown>>('/studio/brand');
-        const next = {
-          ...current,
-          ...(step.brand_changes ?? {}),
-          revision: current.revision
-        };
-        const updated = await put<Record<string, unknown>>('/studio/brand', next);
-        return updated ?? {};
-      }
-      case 'auto_assign_voices': {
-        const res = await post<Record<string, unknown>>('/voice/auto-assign', {
-          enable_voice_first: false
-        });
-        return res ?? {};
-      }
-      case 'generate_character_bible': {
-        if (!step.character_id) throw new Error('Character is required.');
-        const res = await post<Record<string, unknown>>(
-          `/characters/${encodeURIComponent(step.character_id)}/bible`,
-          { notes: step.instruction ?? '' }
-        );
-        return res ?? {};
-      }
-      case 'conversationalize_scenes': {
-        const sceneIds = step.scene_ids?.length
-          ? step.scene_ids
-          : step.scene_id
-            ? [step.scene_id]
-            : undefined;
-        const op = await runBg(
-          '/scenes/conversationalize',
-          {
-            ...(sceneIds ? { scene_ids: sceneIds } : {}),
-            instruction: step.instruction ?? '',
-            include_shots: true
-          },
-          'Conversationalize scenes',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? {};
-      }
-      case 'regenerate_asset': {
-        if (!step.asset_id) throw new Error('Asset is required.');
-        const asset = await get<Asset>(`/assets/${encodeURIComponent(step.asset_id)}`);
-        const op = await runBg(
-          `/assets/${encodeURIComponent(step.asset_id)}/regenerate`,
-          {
-            expected_updated_at: asset.updated_at,
-            replace_in_scenes: step.asset_review?.replace_in_scenes ?? true
-          },
-          'Regenerate asset',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? {};
-      }
-      case 'recognise_asset': {
-        if (!step.asset_id) throw new Error('Asset is required.');
-        const res = await post<Record<string, unknown>>(
-          `/assets/${encodeURIComponent(step.asset_id)}/recognise`,
-          { description: step.instruction ?? '' }
-        );
-        return res ?? {};
-      }
-      case 'run_selfcheck': {
-        const targetId = step.output_id || step.asset_id;
-        if (!targetId) throw new Error('Select a clip or image to check.');
-        let kind = 'clip';
-        if (!step.output_id && step.asset_id) {
-          const asset = await get<Asset>(`/assets/${encodeURIComponent(step.asset_id)}`);
-          if (asset.type === 'character_reference') kind = 'character_sheet';
-          else if (asset.type === 'prop' || asset.type === 'location' || asset.type === 'background') {
-            kind = 'reference_asset';
-          } else {
-            kind = 'scene_picture';
-          }
-        }
-        const res = await post<Record<string, unknown>>('/selfcheck', {
-          kind,
-          id: targetId,
-          force: true
-        });
-        return res ?? {};
-      }
-      case 'generate_image': {
-        const app = await get<{ default_aspect_ratio?: string }>('/settings/app').catch(() => null);
-        const op = await runBg(
-          '/assets/generate',
-          {
-            prompt: (step.instruction || step.summary || '').trim(),
-            aspect_ratio: app?.default_aspect_ratio || '16:9',
-            type: step.asset_type || 'location'
-          },
-          'Generate image',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? {};
-      }
-      case 'generate_character_reference': {
-        if (!step.character_id) throw new Error('Character is required.');
-        const op = await runBg(
-          `/characters/${encodeURIComponent(step.character_id)}/reference-sheets`,
-          {},
-          'Character reference',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? { character_id: step.character_id };
-      }
-      case 'generate_character_references': {
-        const op = await runBg(
-          '/characters/reference-sheets',
-          { character_ids: step.character_ids ?? [] },
-          'Character pictures',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? {};
-      }
-      case 'replace_real_people': {
-        const op = await runBg(
-          '/characters/stand-ins',
-          { character_ids: step.character_ids ?? [] },
-          'Replace real people',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? {};
-      }
-      case 'tweak_asset': {
-        if (!step.asset_id) throw new Error('Asset is required.');
-        const op = await runBg(
-          `/assets/${encodeURIComponent(step.asset_id)}/tweak`,
-          { instruction: step.instruction ?? '' },
-          'Tweak image',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? { asset_id: step.asset_id };
-      }
-      case 'storyboard': {
-        if (!step.scene_id) throw new Error('Scene is required.');
-        const op = await runBg(
-          `/scenes/${encodeURIComponent(step.scene_id)}/storyboard`,
-          {
-            ...(step.instruction ? { instruction: step.instruction } : {}),
-            ...(typeof step.edit_current === 'boolean' ? { edit_current: step.edit_current } : {})
-          },
-          'Scene image',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? { scene_id: step.scene_id };
-      }
-      case 'audit_storyboard': {
-        if (!step.scene_id) throw new Error('Scene is required.');
-        const op = await runBg(
-          `/scenes/${encodeURIComponent(step.scene_id)}/storyboard/audit`,
-          { repair: true },
-          'Audit storyboard',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? {};
-      }
-      case 'generate_shots': {
-        if (!step.scene_id) throw new Error('Scene is required.');
-        const op = await runBg(
-          `/scenes/${encodeURIComponent(step.scene_id)}/shots/generate`,
-          { auto_assets: true },
-          'Generate shots',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? { scene_id: step.scene_id };
-      }
-      case 'generate_scenes': {
-        if (!step.scene_id) throw new Error('Scene is required.');
-        const scene = await post<Scene>(`/scenes/${encodeURIComponent(step.scene_id)}/generate`, {});
-        return { id: scene.id, scene_id: scene.id };
-      }
-      case 'generate_assets': {
-        if (!step.scene_id) throw new Error('Scene is required.');
-        const op = await runBg(
-          `/scenes/${encodeURIComponent(step.scene_id)}/assets/generate`,
-          { instruction: step.instruction ?? '', max_assets: 3 },
-          'Generate assets',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? {};
-      }
-      case 'insert_scenes': {
-        const op = await runBg(
-          '/scenes/insert',
-          {
-            ...(step.script_id ? { script_id: step.script_id } : {}),
-            ...(step.after_scene_id ? { after_scene_id: step.after_scene_id } : {}),
-            scene_count: step.scene_count ?? 1,
-            instruction: step.instruction ?? ''
-          },
-          'Add scenes',
-          ctx
-        );
-        const rj = (op.result_json as Record<string, unknown> & { scene_ids?: string[] }) ?? {};
-        return { ...rj, ...(rj.scene_ids?.[0] ? { id: rj.scene_ids[0] } : {}) };
-      }
-      case 'refine_scene': {
-        if (!step.scene_id) throw new Error('Scene is required.');
-        const r = await post<{ scene: Scene }>(`/scenes/${encodeURIComponent(step.scene_id)}/refine`, {
-          instruction: step.instruction ?? ''
-        });
-        return { id: r.scene?.id ?? step.scene_id, scene_id: step.scene_id };
-      }
-      case 'refine_shot': {
-        if (!step.shot_id) throw new Error('Shot is required.');
-        const r = await post<{ shot: { id: string } }>(`/shots/${encodeURIComponent(step.shot_id)}/refine`, {
-          instruction: step.instruction ?? ''
-        });
-        return { id: r.shot?.id ?? step.shot_id };
-      }
-      case 'make_voice_tracks': {
-        if (!step.scene_id) throw new Error('Scene is required.');
-        const op = await runBg(
-          `/scenes/${encodeURIComponent(step.scene_id)}/voice-tracks`,
-          {},
-          'Voice tracks',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? {};
-      }
-      case 'render_scene': {
-        if (!step.scene_id) throw new Error('Scene is required.');
-        const op = await runBg(
-          `/scenes/${encodeURIComponent(step.scene_id)}/render`,
-          { use_scene_cast: true },
-          'Render scene',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? {};
-      }
-      case 'render_shot': {
-        if (!step.scene_id || !step.shot_id) throw new Error('Scene and shot are required.');
-        const started = await post<{ job_id: string }>('/render/from-shot', {
-          scene_id: step.scene_id,
-          shot_id: step.shot_id
-        });
-        return started ?? {};
-      }
-      case 'retry_render': {
-        if (!step.output_id) throw new Error('Output take is required.');
-        const started = await post<{ job_id: string }>(
-          `/outputs/${encodeURIComponent(step.output_id)}/retry`
-        );
-        return started ?? {};
-      }
-      case 'finish_video':
-      case 'render_scenes':
-      case 'generate_storyboards':
-      case 'resync_export': {
-        await onautopilot?.({
-          script_id: step.script_id,
-          scene_ids: step.scene_ids,
-          videos_only: step.action === 'render_scenes',
-          keyframes_only: step.action === 'generate_storyboards',
-          resync_export: step.action === 'resync_export'
-        });
-        return { started: true };
-      }
-      case 'edit_timeline': {
-        const { manifest } = await resolveManifestForStep(step);
-        const planned = await post<{ manifest: CompositionManifest }>('/director/composition-plan', {
-          instruction: step.instruction ?? '',
-          manifest,
-          allow_speech_edits: !!step.allow_speech_edits
-        });
-        const saved = await apiPost<CompositionManifest>('/compositions', planned.manifest);
-        return { revision: saved.revision };
-      }
-      case 'generate_captions': {
-        const { manifest } = await resolveManifestForStep(step);
-        const generated = await post<{ captions?: CompositionManifest['captions'] }>(
-          '/compositions/captions/from-script',
-          { clips: manifest.clips, audio: manifest.audio }
-        );
-        const saved = await apiPost<CompositionManifest>('/compositions', {
-          ...manifest,
-          captions: generated.captions ?? manifest.captions
-        });
-        return { revision: saved.revision, caption_count: generated.captions?.length ?? 0 };
-      }
-      case 'localize_captions': {
-        const { manifest } = await resolveManifestForStep(step);
-        const captions = manifest.captions?.length
-          ? manifest.captions
-          : (
-              await post<{ captions?: CompositionManifest['captions'] }>(
-                '/compositions/captions/from-script',
-                { clips: manifest.clips, audio: manifest.audio }
-              )
-            ).captions ?? [];
-        if (!captions.length) throw new Error('No captions to translate.');
-        const lang = step.target_language || 'English';
-        const loc = await post<{ captions: CompositionManifest['captions']; language: string }>(
-          '/compositions/localize',
-          { language: lang, captions }
-        );
-        const variants = [
-          ...(manifest.caption_variants ?? []).filter(v => v.language !== lang),
-          { language: lang, captions: loc.captions }
-        ];
-        const saved = await apiPost<CompositionManifest>('/compositions', {
-          ...manifest,
-          captions: loc.captions,
-          caption_variants: variants
-        });
-        return { revision: saved.revision, language: lang };
-      }
-      case 'generate_voiceover': {
-        const { manifest } = await resolveManifestForStep(step);
-        const res = await post<{
-          items?: Array<{ asset_id: string; start: number; duration: number; original_duration?: number }>;
-          mode?: 'keep' | 'replace';
-          native_clip_ids?: string[];
-          mute_clip_ids?: string[];
-        }>('/compositions/voiceover', { clips: manifest.clips, mode: 'replace', speed_up: true });
-        const existingAudio = manifest.audio.filter(a => !String(a.asset_id).startsWith('voiceover_'));
-        const newAudio = (res.items ?? []).map((item, idx) => ({
-          id: `voice-${Date.now()}-${idx}`,
-          asset_id: item.asset_id,
-          start: item.start,
-          trim: 0,
-          duration: item.duration,
-          original_duration: item.original_duration ?? item.duration,
-          speed: 1,
-          has_audio: true,
-          volume: 1
-        }));
-        const voiced = applyVoiceSound(manifest.clips, [...existingAudio, ...newAudio], {
-          mode: res.mode ?? 'replace',
-          native: res.native_clip_ids ?? [],
-          mute: res.mute_clip_ids ?? [],
-          lowerMusic: true
-        });
-        const saved = await apiPost<CompositionManifest>('/compositions', {
-          ...manifest,
-          clips: voiced.clips,
-          audio: voiced.audio
-        });
-        return { revision: saved.revision, voiceover_count: newAudio.length };
-      }
-      case 'accept_ai_edit':
-      case 'discard_ai_edit': {
-        const rev = step.composition_revision || step.revision_id;
-        if (!rev) throw new Error('Composition revision is required.');
-        const res = await post<Record<string, unknown>>(
-          `/compositions/${encodeURIComponent(rev)}/ai-edit`,
-          { decision: step.action === 'accept_ai_edit' ? 'accept' : 'discard' }
-        );
-        return res ?? {};
-      }
-      case 'listen_composition': {
-        const { revision } = await resolveManifestForStep(step);
-        const op = await runBg(
-          `/compositions/${encodeURIComponent(revision)}/listen`,
-          {},
-          'Listen to film',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? { revision };
-      }
-      case 'export_composition': {
-        const { revision } = await resolveManifestForStep(step);
-        const op = await runBg(
-          `/compositions/${encodeURIComponent(revision)}/run`,
-          { operation: 'render', revision },
-          'Export video',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? { revision };
-      }
-      case 'ai_edit': {
-        const sid = step.script_id || options?.episodes?.at(-1)?.script_id;
-        if (!sid) throw new Error('Story script is required for AI edit.');
-        const op = await runBg(
-          `/scripts/${encodeURIComponent(sid)}/ai-edit`,
-          {
-            ...(step.composition_revision ? { revision: step.composition_revision } : {}),
-            ...(step.instruction ? { instruction: step.instruction } : {}),
-            ...(step.allow_speech_edits ? { allow_speech_edits: true } : {}),
-            auto_accept: mode === 'full',
-            export: mode === 'full'
-          },
-          'AI edit',
-          ctx
-        );
-        return (op.result_json as Record<string, unknown>) ?? {};
-      }
-      case 'delete_character': {
-        if (!step.character_id) throw new Error('Character is required.');
-        await del(`/characters/${encodeURIComponent(step.character_id)}`);
-        return { deleted: step.character_id };
-      }
-      case 'delete_scene': {
-        if (!step.scene_id) throw new Error('Scene is required.');
-        return await del<Record<string, unknown>>(`/scenes/${encodeURIComponent(step.scene_id)}`);
-      }
-      case 'delete_shot': {
-        if (!step.shot_id) throw new Error('Shot is required.');
-        await del(`/shots/${encodeURIComponent(step.shot_id)}`);
-        return { deleted: step.shot_id };
-      }
-      case 'delete_asset': {
-        if (!step.asset_id) throw new Error('Asset is required.');
-        await del(`/assets/${encodeURIComponent(step.asset_id)}?force=1`);
-        return { deleted: step.asset_id };
-      }
-      case 'delete_episode': {
-        if (!step.script_id) throw new Error('Episode is required.');
-        return await del<Record<string, unknown>>(
-          `/scripts/${encodeURIComponent(step.script_id)}`
-        );
-      }
-      case 'delete_output': {
-        if (!step.output_id) throw new Error('Output take is required.');
-        await del(`/outputs/${encodeURIComponent(step.output_id)}`);
-        return { deleted: step.output_id };
-      }
-      default:
-        throw new Error(`Unsupported step action: ${step.action}`);
-    }
+    return res;
   }
 
   async function applySelected() {

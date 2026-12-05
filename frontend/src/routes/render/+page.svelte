@@ -2,10 +2,11 @@
   import { page } from '$app/state';
   import { errorMessage } from '$lib/errors';
   import { friendlyError } from '$lib/errors';
-  import { editOutputHref } from '$lib/editor/links';
+  import { editHref, editOutputHref } from '$lib/editor/links';
   import { sceneStoryPositions } from '$lib/scenes/order';
   import { onMount } from 'svelte';
-  import { get, post, del, API_BASE, mediaUrl, thumbUrl } from '$lib/api';
+  import { get, post, del, API_BASE, mediaUrl, selectRenderOutput, thumbUrl } from '$lib/api';
+  import { relativeTime } from '$lib/format';
   import { subscribeJobs } from '$lib/sse';
   import VideoPreview from '$lib/components/VideoPreview.svelte';
   import SelfCheck from '$lib/selfcheck/SelfCheck.svelte';
@@ -68,19 +69,6 @@
     return m > 0 ? `${m}m ${sec}s` : `${sec}s`;
   }
 
-  function relativeTime(iso: string | null): string {
-    if (!iso) return '';
-    const t = new Date(iso.endsWith('Z') ? iso : iso + 'Z').getTime();
-    if (Number.isNaN(t)) return '';
-    const s = Math.max(0, Math.round((Date.now() - t) / 1000));
-    if (s < 60) return `${s}s ago`;
-    const m = Math.round(s / 60);
-    if (m < 60) return `${m}m ago`;
-    const h = Math.round(m / 60);
-    if (h < 24) return `${h}h ago`;
-    return `${Math.round(h / 24)}d ago`;
-  }
-
   function statusVariant(status: string): 'default' | 'destructive' | 'secondary' | 'outline' {
     if (status === 'succeeded') return 'default';
     if (status === 'failed') return 'destructive';
@@ -118,7 +106,7 @@
     if (choosingTakeId) return;
     choosingTakeId = outputId;
     try {
-      await post(`/outputs/${encodeURIComponent(outputId)}/select`, {});
+      await selectRenderOutput(outputId);
       toast.success('Updated chosen take.');
       await refresh();
     } catch (e) {
@@ -474,7 +462,7 @@
           disabled={approving}
           title="Approve every finished clip whose checks passed. The final video renders only from approved clips."
           onclick={approveAll}><CheckCheck class="size-4" />{approving ? 'Approving…' : 'Approve all passed clips'}</Button><Button
-          variant="ghost" href="/voices">Voices</Button><Button href="/?view=edit"><Clapperboard class="size-4" />Edit & combine</Button></div>
+          variant="ghost" href="/voices">Voices</Button><Button href={editHref}><Clapperboard class="size-4" />Edit & combine</Button></div>
     </div>
   </div>
   <PaneGroup direction="horizontal" class="flex-1 min-h-0 border-t border-border">
@@ -600,7 +588,7 @@
           <div class="p-5">
             <div class="mb-4 flex flex-wrap items-center gap-2"><h2
               class="truncate text-base font-semibold">Edited videos</h2><Button size="sm" variant="ghost"
-              href="/?view=edit">Open editor</Button><Badge variant="secondary"
+              href={editHref}>Open editor</Button><Badge variant="secondary"
               class="ml-auto">{editedVideos.length} video{editedVideos.length === 1 ? '' : 's'}</Badge></div>
             <div class="flex flex-wrap gap-4">
               {#each editedVideos as v (v.id)}

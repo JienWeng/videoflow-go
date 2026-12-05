@@ -47,10 +47,13 @@ Write exactly these, nothing else counts:
 
 ## What you may change
 
-- **Order and trims** of clips within their media: `start`, `trim`, `duration` (normal
-  speed only, `speed` stays 1).
-- **Transitions**: short audio `fade_in` / `fade_out` on clips and music, and visual
-  transitions as rendered HyperFrames clips placed between or over scenes.
+- **Order, trims, and speed** of clips within their media: `start`, `trim`, `duration`, and
+  `speed` (`0.5–2.0`, default `1`; use non-`1` speeds on silent clips or when
+  `allow_speech_edits` is enabled).
+- **Transitions**: clip `transition` (`none`, `crossfade`, `fade_black`) with
+  `transition_duration` (`0.1–2.0` s), short audio `fade_in` / `fade_out` on clips and
+  music, and custom visual transitions as rendered HyperFrames clips placed between or
+  over scenes.
 - **Titles and text layers** (`texts`): id, text, start, end, size 12-160, color
   `#rrggbb`, background `transparent` or `#rrggbb`, font `sans-serif|serif|monospace`,
   position `top|center|bottom`.
@@ -69,9 +72,13 @@ Write exactly these, nothing else counts:
 1. **Never cut inside a spoken line.** Every spoken line in `context.json` must still
    play whole: some clip of the same media must cover the line's media time
    (`media_start` to `media_end`), unmuted, at volume 0.5 or more.
-2. **Keep scripted speech timing.** A line plays at normal speed with its clip; moving
-   a clip moves its lines with it, nothing else.
-3. **Keep the heard caption times.** Keep every caption (same `id` and `text`). A
+2. **Keep scripted speech timing (unless `allow_speech_edits` is true in `context.json`).**
+   By default a line plays at normal speed with its clip; moving a clip moves its lines with
+   it, nothing else. When `allow_speech_edits` is true per explicit user `instruction`, you
+   may adjust speech/caption timing, J/L cuts, or clip speed while keeping valid media bounds
+   and unique IDs.
+3. **Keep the heard caption times (unless `allow_speech_edits` is true).** Keep every
+   caption (same `id` and `text`). Unless `allow_speech_edits` permits retiming, a
    caption's `start` and `end` must stay on its line: new start = clip start +
    (line `media_start` - clip trim), within 0.05 s. Moving a clip means moving its
    captions by the same amount.

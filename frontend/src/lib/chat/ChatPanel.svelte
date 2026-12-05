@@ -45,8 +45,7 @@
   } from './types';
   // Auto: the assistant carries out free planning steps itself. Manual: every step waits for a click.
   // Full auto: after one confirmation the app also renders, edits and exports the video.
-  type Mode = 'manual' | 'auto' | 'full';
-  let mode = $state<Mode>('manual');
+  let mode = $state<ChatMode>('manual');
   try {
     const saved = localStorage.getItem('videoflow.chat.mode');
     mode =
@@ -57,7 +56,7 @@
           : 'manual';
   } catch {}
   const autoMode = $derived(mode !== 'manual');
-  function setMode(next: Mode) {
+  function setMode(next: ChatMode) {
     mode = next;
     try {
       localStorage.setItem('videoflow.chat.mode', next);
@@ -602,8 +601,8 @@
     attachError = $state(''),
     dragging = $state(false);
   const attachKind = (path: string, mime = '') => {
-    if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(path)) return 'image';
-    if (mime.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|flac|aac|opus)$/i.test(path)) return 'audio';
+    if (mime.startsWith('image/') || isImage(path)) return 'image';
+    if (mime.startsWith('audio/') || isAudio(path)) return 'audio';
     return 'video';
   };
   function attached(asset: Asset, mime = '') {
@@ -745,7 +744,7 @@
   }
   import { completeSceneRenders } from '$lib/production/completion';
   import { conversationTurns, conversationView } from './history';
-  import { answerChips, assumptionLine, decisionLabel, isAsking, normalizeDecision, rejectionKey } from './decision';
+  import { answerChips, assumptionLine, isAsking, normalizeDecision, rejectionKey } from './decision';
   import {
     autopilotFailureChips,
     isStaleAutopilotMessage,
@@ -756,27 +755,26 @@
   } from './resume';
   import type { DecisionAnswer, ProjectDecision } from './types';
   import { subscribeJobs } from '$lib/sse';
-  import { cancelOp, runBackgroundOp } from '$lib/ops';
-  import { workflowNext, storyReferencesApproved, hasPendingSceneReferences } from './workflow';
+  import { cancelOp } from '$lib/ops';
+  import { workflowNext, hasPendingSceneReferences } from './workflow';
   import { protectDraft } from '$lib/protect-draft';
   import { onMount, tick } from 'svelte';
-  import { API_BASE, APIError, del, get, mediaUrl, post, put, thumbUrl } from '$lib/api';
+  import { API_BASE, APIError, del, get, isAudio, isImage, mediaUrl, post, put, thumbUrl } from '$lib/api';
   import { A2UIRunError, A2UIUnavailable, CARD_RESULT_ACTION, CARD_ID, REPLY_ACTION, actionEvent, localSurface, runA2UI, stepsActivity } from '$lib/a2ui/a2ui';
   import type { Surface } from '$lib/a2ui/a2ui';
   import A2UINode from '$lib/a2ui/A2UINode.svelte';
   import ActionCard from '$lib/chat/ActionCard.svelte';
   import PlanCard from '$lib/chat/PlanCard.svelte';
-  import { EXTENDED_PLAN_ACTIONS, nextQueuedMessage, shouldAutoRunPlan } from './policy';
+  import type { OpHandle } from './action-helpers';
+  import { EXTENDED_PLAN_ACTIONS, nextQueuedMessage, shouldAutoRunPlan, type ChatMode } from './policy';
   import ChatComposer, { type MentionItem } from '$lib/chat/ChatComposer.svelte';
   import ChatEditProposal from '$lib/chat/ChatEditProposal.svelte';
   import Response from '$lib/components/ai-elements/response/response.svelte';
   import { Button } from '$lib/components/ui/button';
-  import * as Tooltip from '$lib/components/ui/tooltip';
   import * as Message from '$lib/components/ui/message';
   import * as Bubble from '$lib/components/ui/bubble';
   import * as MessageScroller from '$lib/components/ui/message-scroller';
   import ScrollFollow from './ScrollFollow.svelte';
-  import * as Trace from '$lib/components/ui/trace';
   import * as Marker from '$lib/components/ui/marker';
   import ActivityView from './ActivityView.svelte';
   import { normalizeActivity } from './activity';
@@ -795,7 +793,6 @@
   import Bookmark from '@lucide/svelte/icons/bookmark';
   import BookmarkCheck from '@lucide/svelte/icons/bookmark-check';
   import CornerDownLeft from '@lucide/svelte/icons/corner-down-left';
-  import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import Sparkles from '@lucide/svelte/icons/sparkles';
   import Square from '@lucide/svelte/icons/square';
   import Check from '@lucide/svelte/icons/check';
@@ -849,11 +846,6 @@
     retryAction?: { label: string; href: string } | null;
     cardBusy?: boolean;
     storyOperationId?: string;
-    storyStage?: string;
-    storyReady?: boolean;
-    storyMissingRefs?: { label: string; href: string }[];
-    storyCheckError?: string;
-    referenceIds?: string[];
     castIds?: string[];
     repairContext?: boolean;
     activity?: unknown[];
@@ -1057,20 +1049,6 @@
       reviewMode = false;
   }
 
-  /**
-   * Follow the user's language for our canned UI copy (hints, the new-story
-   * seed): true when the most recent user turn contains CJK characters. The
-   * project is bilingual, so this keeps prompts and hints in step with the
-   * person typing. Defaults to Chinese — the seeded content is Chinese-first.
-   */
-  const userPrefersZh = $derived.by(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role !== 'user') continue;
-      return /[一-鿿]/.test(messages[i].text);
-    }
-    return false;
-  });
-
   // ---------------------------------------------------------------------
   // Session persistence: messages survive navigating away from Studio.
   // Keyed per project; restore on mount (last 30), save on every change.
@@ -1108,9 +1086,6 @@
       briefSuperseded,
       repairContext,
       storyOperationId,
-      storyStage,
-      storyReady,
-      referenceIds,
       castIds,
       surface
     } = m;
@@ -1142,9 +1117,6 @@
       briefSuperseded,
       repairContext,
       storyOperationId,
-      storyStage,
-      storyReady,
-      referenceIds,
       castIds,
       // The surface's layout and card; the shared state and request status are not kept.
       surface: surface && { ...surface, data: { intent: surface.data?.intent, result: surface.data?.result } }
@@ -1274,17 +1246,6 @@
         /* in-memory clear still works */
       }
     }
-  }
-
-  /**
-   * Called from the command palette ("New story"): seed the composer with a
-   * fresh-story prompt in the user's language and focus it, so a new project
-   * is one keystroke from a script. We pre-fill rather than auto-send — the
-   * user still types the actual idea.
-   */
-  export function startNewStory() {
-    input = userPrefersZh ? 'Write a new story: ' : 'Write a new story: ';
-    inputWrapper?.querySelector('textarea')?.focus();
   }
 
   let graphData = $state<ApiGraph | null>(null);
@@ -1613,7 +1574,6 @@
       progressData = progress;
       stageData = stages;
       if (stages?.summary) stageSummary = stages.summary;
-      await refreshStoryApprovals();
       styleData = style;
     } catch {
       graphData = null;
@@ -1684,14 +1644,6 @@
   // user clicks them (the one sanctioned navigation).
   // ---------------------------------------------------------------------
 
-  /** Result handed to ActionCard so it can settle the progress row. */
-  interface OpHandle {
-    /** The op is running; its id is known. */
-    started?: (opId: string) => unknown;
-    done: (op: Op) => unknown;
-    fail: (op: { id?: string; error?: string | null }) => unknown;
-  }
-
   /** Map generated asset ids to image thumbnails (cap 4, click → Library). */
   async function assetThumbs(ids: string[]): Promise<{ src: string; alt: string }[]> {
     if (!ids.length) return [];
@@ -1728,15 +1680,11 @@
     }
     if (ctx.action === 'generate_script') {
       m.storyOperationId = result?.id ?? m.storyOperationId;
-      m.storyStage = rj.status;
       m.castIds = rj.cast_character_ids ?? [];
-      m.referenceIds = rj.story_asset_ids ?? [];
-      m.text =
-        rj.status === 'awaiting_character_review'
-          ? 'Your saved story can continue to storyboarding. Images do not need approval.'
-          : ['awaiting_reference_review', 'ready_to_render'].includes(rj.status ?? '')
-            ? 'Your story and images are ready. You can adjust them or render a scene.'
-            : 'Story planning completed. Review the saved work before continuing.';
+      const ready = ['awaiting_reference_review', 'ready_to_render'].includes(rj.status ?? '');
+      m.text = ready
+        ? 'Your story and images are ready. You can adjust them or render a scene.'
+        : 'Story planning completed. Review the saved work before continuing.';
       m.chips = [
         {
           label: 'Open story progress',
@@ -1746,23 +1694,12 @@
       const scene = rj.scene_ids?.[0];
       if (scene)
         m.chips.push({ label: 'Show story on canvas', focusId: scene, fill: 'What is the next step for this story?' });
-      await refreshStoryApprovals();
-      if (!restored) {
+      if (!restored && ready) {
         if (mode === 'auto') {
-          if (rj.status === 'awaiting_character_review' && m.storyReady) {
-            m.text = 'Characters are ready. Generating opening scene photo(s) for you to review…';
-            void continueStory(m);
-          } else if (['awaiting_reference_review', 'ready_to_render'].includes(rj.status ?? '')) {
-            m.text = 'Your story and opening photo(s) are ready. Review or tweak images, backgrounds, or transitions before rendering video.';
-          }
-        } else if (mode === 'full') {
-          if (rj.status === 'awaiting_character_review' && m.storyReady) {
-            m.text = 'Characters are ready. Continuing to the scene pictures…';
-            void continueStory(m);
-          } else if (['awaiting_reference_review', 'ready_to_render'].includes(rj.status ?? '') && rj.script_id) {
-            m.text = 'Your story and pictures are ready. Full auto is now making the video.';
-            void startAutopilot(rj.script_id);
-          }
+          m.text = 'Your story and opening photo(s) are ready. Review or tweak images, backgrounds, or transitions before rendering video.';
+        } else if (mode === 'full' && rj.script_id) {
+          m.text = 'Your story and pictures are ready. Full auto is now making the video.';
+          void startAutopilot(rj.script_id);
         }
       }
       return;
@@ -1822,7 +1759,6 @@
     }
   }
 
-  let checkingStoryRefs = $state(false);
   let recheckingStoryboards = $state(false);
   async function recheckStoryboards(m: Msg) {
     if (!m.intent || recheckingStoryboards) return;
@@ -1847,81 +1783,6 @@
       recheckingStoryboards = false;
     }
   }
-  async function refreshStoryApprovals() {
-    const pending = messages.filter(m => m.storyStage === 'awaiting_character_review');
-    if (!pending.length) return;
-    checkingStoryRefs = true;
-    try {
-      const generation = conversationGeneration;
-      const [characters, assets, ops] = await Promise.all([
-        get<Character[]>('/characters'),
-        get<Asset[]>('/assets'),
-        Promise.all(
-          pending.map(m =>
-            m.storyOperationId ? get<Op>(`/ops/${encodeURIComponent(m.storyOperationId)}`) : Promise.resolve(null)
-          )
-        )
-      ]);
-      if (generation !== conversationGeneration) return;
-      const charById = new Map(characters.map(c => [c.id, c]));
-      const assetById = new Map(assets.map(a => [a.id, a]));
-      pending.forEach((m, i) => {
-        const op = ops[i],
-          state = op?.result_json;
-        m.storyCheckError = undefined;
-        if (state?.status === 'awaiting_character_review') {
-          m.referenceIds = state.story_asset_ids ?? [];
-          m.castIds = state.cast_character_ids ?? [];
-        }
-        if (op?.status === 'succeeded' && (state?.status === 'awaiting_reference_review' || state?.status === 'ready_to_render')) {
-          m.storyStage = state.status;
-          m.storyMissingRefs = [];
-          m.text = 'Your story and images are ready. You can adjust them or render a scene.';
-          return;
-        }
-        const missing: { label: string; href: string }[] = [];
-        for (const cid of m.castIds ?? []) {
-          const ch = charById.get(cid);
-          if (!ch || !ch.reference_asset_ids_json?.length) {
-            missing.push({
-              label: ch ? `${ch.name} (needs reference image)` : 'Missing character',
-              href: `/characters/${encodeURIComponent(cid)}#np-character-references`
-            });
-          } else {
-            for (const rid of ch.reference_asset_ids_json) {
-              const a = assetById.get(rid);
-              if (!a || a.metadata_json?.consistency_review === 'rejected') {
-                missing.push({
-                  label: `${ch.name} reference${a ? ` · ${a.name}` : ''} (excluded/missing)`,
-                  href: `/characters/${encodeURIComponent(cid)}#np-character-references`
-                });
-                break;
-              }
-            }
-          }
-        }
-        for (const aid of m.referenceIds ?? []) {
-          const a = assetById.get(aid);
-          if (!a || a.metadata_json?.consistency_review === 'rejected') {
-            missing.push({
-              label: `${a?.name || 'Scene asset'} (excluded/missing)`,
-              href: '/library?tab=media'
-            });
-          }
-        }
-        m.storyMissingRefs = missing;
-        m.storyReady =
-          op?.status !== 'running' && storyReferencesApproved(m.castIds ?? [], m.referenceIds ?? [], characters, assets);
-      });
-    } catch (e) {
-      for (const m of pending) {
-        m.storyCheckError = errorMessage(e);
-        m.storyReady = false;
-      }
-    } finally {
-      checkingStoryRefs = false;
-    }
-  }
   async function restoreGuidedOperation() {
     const generation = conversationGeneration;
     try {
@@ -1937,7 +1798,7 @@
       const op = ops?.[0];
       if (
         op?.status !== 'succeeded' ||
-        !['awaiting_character_review', 'awaiting_reference_review', 'ready_to_render'].includes(op.result_json?.status ?? '') ||
+        !['awaiting_reference_review', 'ready_to_render'].includes(op.result_json?.status ?? '') ||
         messages.some(m => m.storyOperationId === op.id)
       )
         return;
@@ -1952,48 +1813,6 @@
       await attachOpResults(messages[messages.length - 1], { action: 'generate_script' }, op, true);
     } catch {
       /* Regular chat stays usable if progress cannot be restored. */
-    }
-  }
-  let continuingStory = $state(false);
-  async function continueStory(m: Msg) {
-    if (!m.storyOperationId || continuingStory || !m.storyReady) return;
-    continuingStory = true;
-    const generation = conversationGeneration;
-    m.op = { id: m.storyOperationId, label: 'Storyboard images', status: 'running' };
-    const settle = () => {
-      continuingStory = false;
-    };
-    try {
-      await runBackgroundOp(
-        `/videos/generate/${m.storyOperationId}/continue`,
-        {},
-        {
-          label: 'Storyboard images',
-          onDone: async op => {
-            settle();
-            if (generation !== conversationGeneration) return;
-            if (m.op) m.op.status = 'done';
-            await attachOpResults(m, { action: 'generate_script' }, op);
-            await onmutate?.();
-            await refreshChips();
-          },
-          onFail: op => {
-            settle();
-            if (generation !== conversationGeneration) return;
-            if (m.op) {
-              m.op.status = 'failed';
-              m.op.detail = op.error ?? 'Storyboarding needs attention.';
-            }
-            m.text = op.error ?? 'Storyboarding needs attention. Review the existing work before retrying.';
-          }
-        }
-      );
-    } catch (e) {
-      settle();
-      if (generation === conversationGeneration) {
-        if (m.op) m.op.status = 'failed';
-        m.text = errorMessage(e);
-      }
     }
   }
 
@@ -2179,47 +1998,6 @@
     if (follow) messages.push(follow);
   }
 
-  function intentSummary(intent: ChatIntent, options: ChatOptions | undefined): string {
-    const lines: string[] = [`Proposed action: ${String(intent.action).replaceAll('_', ' ')}`];
-    if (intent.scene_id) {
-      const s = options?.scenes?.find(x => x.id === intent.scene_id);
-      lines.push(`Scene: ${s?.title ?? 'Selected scene'}`);
-    }
-    if (intent.after_scene_id) {
-      const after =
-        intent.after_scene_id === 'start'
-          ? 'Start of episode'
-          : (options?.scenes?.find(x => x.id === intent.after_scene_id)?.title ?? intent.after_scene_id);
-      lines.push(`Insert after: ${after}`);
-    }
-    if (intent.character_id) {
-      const c = options?.characters?.find(x => x.id === intent.character_id);
-      lines.push(`Character: ${c?.name ?? 'Selected character'}`);
-    }
-    if (intent.asset_id) {
-      const a = options?.assets?.find(x => x.id === intent.asset_id);
-      lines.push(`Asset: ${intent.asset_name ?? a?.name ?? intent.asset_id}`);
-    }
-    if (intent.script_id && intent.episode_title) {
-      lines.push(`Episode: ${intent.episode_title}`);
-    }
-    if (intent.operation) lines.push(`Operation: ${intent.operation}`);
-    if (intent.shot_id) lines.push('Shot: selected shot');
-    if (intent.shot_ids?.length) lines.push(`Shots: ${intent.shot_ids.length}`);
-    if (intent.scene_ids?.length) lines.push(`Scenes: ${intent.scene_ids.length}`);
-    if (intent.output_id) {
-      const o = options?.outputs?.find(x => x.id === intent.output_id);
-      const file = o?.video?.split('/').pop();
-      lines.push(`Output: ${file ?? 'Selected output'}`);
-    }
-    if (intent.style) lines.push(`style: ${intent.style}`);
-    if (intent.language) lines.push(`language: ${intent.language}`);
-    if (intent.idea) lines.push(`idea: ${intent.idea}`);
-    if (intent.scene_count != null) lines.push(`scenes: ${intent.scene_count}`);
-    if (intent.confidence != null) lines.push(`confidence: ${intent.confidence}`);
-    return lines.join('\n\n');
-  }
-
   /** Return keyboard focus to the composer (scoped: card textareas live
    * outside `inputWrapper`, so this can't grab one of them). */
   async function focusComposer() {
@@ -2323,7 +2101,7 @@
     try {
       if (editing) {
         const base = JSON.stringify(editing.draft);
-        const result = await post<{ manifest: CompositionManifest; warnings?: string[] }>(
+        const result = await post<{ manifest: CompositionManifest }>(
           '/director/composition-plan',
           {
             instruction: message,
@@ -2341,8 +2119,7 @@
           editProposal: {
             base,
             manifest: result.manifest,
-            changes: editChanges(JSON.parse(base), result.manifest),
-            ...(result.warnings?.length ? { warnings: result.warnings } : {})
+            changes: editChanges(JSON.parse(base), result.manifest)
           }
         });
         return;
@@ -2730,31 +2507,6 @@
               class="mt-2"
               disabled={busy||repairingContext}
               onclick={()=>repairContext(m)}>{#if repairingContext}<LoaderCircle class="size-3.5 animate-spin motion-reduce:animate-none" />{:else}<Wrench class="size-3.5" />{/if}{repairingContext?'Repairing…':'Repair chat context'}</Button>{/if}
-            {#if m.storyStage==='awaiting_character_review'}<div class="space-y-2">
-              {#if m.storyCheckError}
-                <p role="alert" class="text-xs text-destructive">Could not check references: {m.storyCheckError}</p>
-              {:else}
-                <p class="text-xs text-muted-foreground">{m.storyReady?'References ready. Continue to scene images.':'Fix missing or excluded references before continuing:'}</p>
-                {#if !m.storyReady && m.storyMissingRefs?.length}
-                  <div class="flex flex-wrap gap-1.5">
-                    {#each m.storyMissingRefs as ref (ref.href + ref.label)}
-                      <a href={ref.href} class="inline-flex items-center rounded-md border border-border px-2 py-0.5 text-xs hover:bg-accent">{ref.label}</a>
-                    {/each}
-                  </div>
-                {/if}
-              {/if}
-              <div class="flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  disabled={!m.storyReady||continuingStory||busy||checkingStoryRefs}
-                  onclick={()=>continueStory(m)}>{#if continuingStory}<LoaderCircle class="size-3.5 animate-spin motion-reduce:animate-none" />{:else}<ArrowRight class="size-3.5" />{/if}{continuingStory?'Creating storyboard images…':'Continue storyboarding'}</Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={checkingStoryRefs||continuingStory}
-                  onclick={()=>refreshStoryApprovals()}>{checkingStoryRefs?'Checking…':'Recheck references'}</Button>
-              </div>
-            </div>{/if}
             {#if m.retry&&!m.repairContext}<div class="mt-2 flex flex-wrap items-center gap-2">
               <Button
                 variant="outline"

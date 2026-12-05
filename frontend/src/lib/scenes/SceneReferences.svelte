@@ -1,7 +1,7 @@
 <script lang="ts">
   import { errorMessage } from '../errors';
   import { onMount, onDestroy } from 'svelte';
-  import { get, post, del, upload, mediaUrl, thumbUrl } from '$lib/api';
+  import { get, post, del, upload, isLocation, mediaUrl, thumbUrl } from '$lib/api';
   import { runBackgroundOp } from '$lib/ops';
   import { typeLabel } from '$lib/library/catalog';
   import { subscribeJobs } from '$lib/sse';
@@ -37,7 +37,6 @@
   } = $props();
 
   const opScope = new AbortController();
-  const isLocation = (a: Asset) => a.type === 'location' || a.type === 'background';
 
   let referenceState = $state<SceneReferenceState | null>(null),
     library: Asset[] = $state([]),

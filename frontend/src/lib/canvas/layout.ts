@@ -1,13 +1,13 @@
 import type { Node, Edge } from '@xyflow/svelte';
+import { isImage } from '../api.ts';
 const W = 180,
   H = 60;
-const IMG_RE = /\.(png|jpe?g|webp|gif)$/i;
 export function nodeSize(n: Node): { w: number; h: number } {
   const d = (n.data ?? {}) as Record<string, unknown>;
   const kind = String(d.kind ?? '');
   let h = H;
   const hasPreview =
-    (kind === 'asset' && IMG_RE.test(String(d.file_path ?? ''))) ||
+    (kind === 'asset' && isImage(String(d.file_path ?? ''))) ||
     (kind === 'output' && !!d.thumbnail_path) ||
     (kind === 'character' && !!d.reference_preview_path);
   if (hasPreview) h += 70;

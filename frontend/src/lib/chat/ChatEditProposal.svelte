@@ -8,7 +8,6 @@
     base: string;
     manifest: CompositionManifest;
     changes: string[];
-    warnings?: string[];
     applied?: boolean;
     error?: string;
   }
@@ -33,13 +32,6 @@
   </ul>
   {#if !proposal.changes.length}
     <p class="text-xs text-muted-foreground">No changes differ from your current edit yet — ask for a fresh proposal if you expected changes.</p>
-  {/if}
-  {#if proposal.warnings?.length}
-    <ul class="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-700 dark:text-amber-300">
-      {#each proposal.warnings as warning (warning)}
-        <li>{warning}</li>
-      {/each}
-    </ul>
   {/if}
   {#if editing}
     <div class="flex flex-wrap items-center gap-2">

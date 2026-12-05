@@ -244,11 +244,6 @@ func (s *Server) clipTranscript(ctx context.Context, out *models.RenderOutput, j
 	return hearing, nil
 }
 
-// listenCost is what listening to seconds of a clip costs with the chosen listener.
-func (s *Server) listenCost(seconds float64) float64 {
-	return costs.Listen(s.listener(), seconds)
-}
-
 // Caption timing when a line is heard.
 const (
 	// captionLead shows a caption a moment before the first word; captionHold keeps it

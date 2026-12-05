@@ -22,7 +22,6 @@
   import {
     ACTION_LABELS,
     AUTO_ASKED,
-    DESTRUCTIVE_ACTIONS,
     EDITOR_PANELS,
     SCENE_SELECT_ACTIONS,
     composeDevelopedIdea,
@@ -31,7 +30,8 @@
     type IdeaOptions,
     type OpHandle
   } from './action-helpers';
-  import { shouldAutoRunAction, type ChatMode } from './policy';
+  import { executeSharedChatStep, proposalPath as buildProposalPath } from './executors';
+  import { DESTRUCTIVE_ACTION_SET, shouldAutoRunAction, type ChatMode } from './policy';
   import { runBackgroundOp, type Op } from '$lib/ops';
   import type {
     Asset,
@@ -47,7 +47,7 @@
     SpeechRepair,
     StyleFields
   } from '$lib/api-types';
-  import type { ChatIntent, ChatOptions, RunContext, VoiceTrack } from './types';
+  import type { ChatActionStep, ChatIntent, ChatOptions, RunContext, VoiceTrack } from './types';
 
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
@@ -97,11 +97,7 @@
   } = $props();
 
   let intent = $derived(normalizeChatIntent(rawIntent));
-  function proposalPath(path: string): string {
-    return intent.director_proposal
-      ? `${path}${path.includes('?') ? '&' : '?'}director_proposal=${encodeURIComponent(intent.director_proposal)}`
-      : path;
-  }
+  const proposalPath = (path: string) => buildProposalPath(path, intent.director_proposal);
   const post = <T = unknown>(path: string, body?: unknown) => apiPost<T>(proposalPath(path), body);
   const del = <T = unknown>(path: string, body?: unknown) => apiDel<T>(proposalPath(path), body);
   const patch = <T = unknown>(path: string, body: unknown) => apiPatch<T>(proposalPath(path), body);
@@ -171,7 +167,7 @@
   let shotDuration = $state(
     untrack(() => {
       const d = Number(intent.shot_details?.duration);
-      return Number.isFinite(d) && d > 0 ? Math.max(1, Math.min(12, Math.round(d))) : 4;
+      return Number.isFinite(d) && d > 0 ? Math.max(1, Math.min(15, Math.round(d))) : 4;
     })
   );
   let shotCamera = $state(untrack(() => intent.shot_details?.camera ?? ''));
@@ -250,7 +246,6 @@
     return copy;
   }
   let maxAssets = $state(4);
-  let autoAssets = $state(true);
   let plannedAssets = $state<PlannedAsset[] | null>(null);
   // fit_script: the scene's lines before and after, shown until the owner saves them.
   let scriptFit = $state<ScriptFit | null>(null);
@@ -648,6 +643,24 @@
     onautostart?.();
     untrack(() => void run());
   });
+  function runBgPromise(path: string, body: unknown, label: string, ctx: RunContext): Promise<Op> {
+    return new Promise((resolve, reject) => {
+      const handle = onop?.(label, ctx);
+      void runBackgroundOp(proposalPath(path), body, {
+        label,
+        onStarted: opId => handle?.started?.(opId),
+        onDone: async op => {
+          await handle?.done(op);
+          resolve(op);
+        },
+        onFail: op => {
+          handle?.fail(op);
+          reject(new Error(op.error || `${label} failed.`));
+        }
+      }).catch(reject);
+    });
+  }
+
   async function run() {
     const ctx: RunContext = {
       action: intent.action,
@@ -673,7 +686,6 @@
             ...brief,
             character_ids: castIds,
             create_characters: true,
-            review_before_render: true,
             ...(full ? { first_image_only: true } : {})
           },
           'Story & reference images',
@@ -681,14 +693,6 @@
           ctx
         );
       }
-      case 'generate_image':
-        return runInBackground(
-          '/assets/generate',
-          { prompt: idea.trim(), aspect_ratio: storyFormat, type: imageType },
-          'Image generation',
-          op => op.result_json?.asset_ids?.[0],
-          ctx
-        );
       case 'update_character': {
         const changes: Record<string, unknown> = {
           ...Object.fromEntries(
@@ -757,129 +761,65 @@
         }
         return;
       }
-      case 'make_voice_tracks':
-        return runInBackground(
-          `/scenes/${encodeURIComponent(sceneId)}/voice-tracks`,
-          {},
-          'Voice tracks',
-          op => {
-            if (!unmounted) voiceTracks = ((op.result_json as { tracks?: VoiceTrack[] } | undefined)?.tracks ?? []);
-            return sceneId;
-          },
-          ctx
-        );
-      case 'replace_real_people':
-        return runInBackground(
-          '/characters/stand-ins',
-          { character_ids: intent.character_ids ?? [] },
-          'Fictional characters',
-          () => intent.character_ids?.[0],
-          ctx
-        );
-      case 'generate_character_references':
-        return runInBackground(
-          '/characters/reference-sheets',
-          { character_ids: intent.character_ids ?? [], expected_image_calls: intent.image_calls },
-          'Character pictures',
-          () => intent.character_ids?.[0],
-          ctx
-        );
-      case 'generate_character_reference':
-        return runInBackground(
-          `/characters/${characterId}/reference-sheets`,
-          {},
-          'Character reference',
-          () => characterId,
-          ctx
-        );
-      case 'audit_storyboard':
-        return runInBackground(
-          `/scenes/${sceneId}/storyboard/audit`,
-          { repair: repairStoryboard },
-          'Storyboard visual audit',
-          op => op.result_json?.asset_id ?? sceneId,
-          ctx
-        );
-      case 'storyboard': {
-        const trimmed = idea.trim();
-        const body =
-          trimmed || hasExistingBoard
-            ? {
-                instruction: trimmed,
-                edit_current: hasExistingBoard && editCurrent,
-                ...(currentBoardAsset?.id ? { source_asset_id: currentBoardAsset.id } : {})
-              }
-            : undefined;
-        return runInBackground(
-          `/scenes/${sceneId}/storyboard`,
-          body,
-          isTweakMode ? 'Tweak scene image' : 'Scene image',
-          op => op.result_json?.asset_id ?? op.scene_id ?? sceneId,
-          ctx
-        );
-      }
-      case 'render_scene': {
-        const quote = { ...renderQuote };
-        const anotherVersion = newRenderVersion;
-        newRenderVersion = false;
-        return runInBackground(
-          `/scenes/${sceneId}/render`,
-          {
-            use_scene_cast: true,
-            new_version: anotherVersion,
-            confirmed_plan_id: renderPlanId,
-            confirmed_calls: quote.calls,
-            confirmed_seconds: quote.seconds,
-            confirmed_storyboard_calls: quote.storyboards
-          },
-          'Render scene',
-          op => op.result_json?.job_id,
-          ctx
-        );
-      }
-      case 'generate_shots':
-        return runInBackground(
-          `/scenes/${sceneId}/shots/generate`,
-          { auto_assets: autoAssets },
-          'Shot generation',
-          op => op.result_json?.scene_id ?? op.scene_id ?? sceneId,
-          ctx
-        );
-      case 'generate_assets':
-        return runInBackground(
-          `/scenes/${sceneId}/assets/generate`,
-          { instruction: idea.trim(), max_assets: maxAssets },
-          'Asset generation',
-          op => op.result_json?.asset_ids?.[0],
-          ctx
-        );
-      case 'insert_scenes': {
-        const count = Math.max(1, Math.min(6, Math.round(Number(insertCount) || 1)));
-        return runInBackground(
-          '/scenes/insert',
-          {
-            script_id: intent.script_id || undefined,
-            after_scene_id: insertAfter || undefined,
-            scene_count: count,
-            instruction: idea.trim(),
-            ...(intent.target_duration ? { target_duration: intent.target_duration } : {})
-          },
-          count === 1 ? 'Adding scene' : `Adding ${count} scenes`,
-          op => op.result_json?.scene_ids?.[0],
-          ctx
-        );
-      }
-      case 'tweak_asset':
-        return runInBackground(
-          `/assets/${encodeURIComponent(assetId)}/tweak`,
-          { instruction: idea.trim() },
-          'Tweak image',
-          () => assetId,
-          ctx
-        );
     }
+    const mode: ChatMode = full ? 'full' : auto ? 'auto' : 'manual';
+    const stepForExec: ChatActionStep = {
+      action: intent.action,
+      summary: intent.instruction || intent.idea || '',
+      scene_id: sceneId || undefined,
+      scene_ids: intent.scene_ids,
+      shot_id: shotId || undefined,
+      character_id: characterId || undefined,
+      character_ids: intent.character_ids,
+      asset_id: assetId || undefined,
+      asset_type: imageType,
+      output_id: outputId || undefined,
+      script_id: scriptId || undefined,
+      after_scene_id: insertAfter || undefined,
+      scene_count: Math.max(1, Math.min(6, Math.round(Number(insertCount) || 1))),
+      target_duration: intent.target_duration,
+      instruction: idea.trim()
+    };
     busy = true;
     try {
+      const shared = await executeSharedChatStep(
+        stepForExec,
+        {
+          proposal: intent.director_proposal,
+          mode,
+          options,
+          runBg: runBgPromise
+        },
+        {
+          aspectRatio: storyFormat,
+          assetType: imageType,
+          expectedImageCalls: intent.image_calls,
+          repairStoryboard,
+          editCurrent: hasExistingBoard && editCurrent,
+          sourceAssetId: currentBoardAsset?.id,
+          keepEpisodeScenes: !deleteEpisodeScenes,
+          renderConfirm: (() => {
+            const anotherVersion = newRenderVersion;
+            newRenderVersion = false;
+            return {
+              new_version: anotherVersion,
+              confirmed_plan_id: renderPlanId,
+              confirmed_calls: renderQuote.calls,
+              confirmed_seconds: renderQuote.seconds,
+              confirmed_storyboard_calls: renderQuote.storyboards
+            };
+          })()
+        }
+      );
+      if (shared.handled) {
+        if (!unmounted && intent.action === 'make_voice_tracks') {
+          voiceTracks = (shared.tracks as VoiceTrack[] | undefined) ?? [];
+        }
+        if (shared.message) toast.success(String(shared.message));
+        await onran?.(shared, ctx);
+        if (shared.focusId) onfocus?.(String(shared.focusId));
+        return;
+      }
       let result: unknown;
       let focusId: string | undefined;
       switch (intent.action) {
@@ -915,12 +855,6 @@
               }
             );
           }
-          break;
-        }
-        case 'delete_character': {
-          await del(`/characters/${encodeURIComponent(characterId)}`);
-          result = { deleted: characterId };
-          toast.success(`${selectedCharacterOption?.name ?? 'Character'} deleted`);
           break;
         }
         case 'manage_scene_cast': {
@@ -963,7 +897,7 @@
           break;
         }
         case 'create_shot': {
-          const dur = Math.max(1, Math.min(12, Math.round(Number(shotDuration) || 4)));
+          const dur = Math.max(1, Math.min(15, Math.round(Number(shotDuration) || 4)));
           const created = await post<Shot>(`/scenes/${encodeURIComponent(sceneId)}/shots`, {
             prompt: idea.trim(),
             duration: dur,
@@ -973,13 +907,6 @@
           result = created;
           focusId = created?.id ?? sceneId;
           toast.success('Shot added');
-          break;
-        }
-        case 'delete_shot': {
-          await del(`/shots/${encodeURIComponent(shotId)}`);
-          result = { deleted: shotId, scene_id: sceneId };
-          focusId = sceneId;
-          toast.success('Shot deleted');
           break;
         }
         case 'reorder_shots': {
@@ -1015,64 +942,6 @@
           toast.success('Asset saved');
           break;
         }
-        case 'delete_asset': {
-          await del(`/assets/${encodeURIComponent(assetId)}?force=1`);
-          result = { deleted: assetId };
-          toast.success(`${selectedAssetOption?.name ?? 'Asset'} deleted`);
-          break;
-        }
-        case 'delete_episode': {
-          const deleted = await del<{ deleted_scenes?: number }>(
-            `/scripts/${encodeURIComponent(scriptId)}${deleteEpisodeScenes ? '' : '?keep_scenes=1'}`
-          );
-          result = deleted;
-          toast.success(`Episode deleted${deleteEpisodeScenes ? ` (${deleted?.deleted_scenes ?? 0} scenes removed)` : ' (scenes kept)'}`);
-          break;
-        }
-        case 'delete_output': {
-          await del(`/outputs/${encodeURIComponent(outputId)}`);
-          result = { deleted: outputId };
-          toast.success('Video take deleted');
-          break;
-        }
-        case 'generate_scenes': {
-          const scene = await post<Partial<Scene>>(`/scenes/${sceneId}/generate`, {});
-          result = scene;
-          focusId = scene.id ?? sceneId;
-          toast.success('Scene expanded');
-          break;
-        }
-        case 'render_shot': {
-          const started = await post<{ job_id: string }>('/render/from-shot', { scene_id: sceneId, shot_id: shotId });
-          result = started;
-          focusId = started.job_id;
-          toast.success(`Render started — job ${started.job_id}`);
-          break;
-        }
-        case 'refine_scene': {
-          const refined = await post<{ scene: Scene; note?: string }>(`/scenes/${sceneId}/refine`, {
-            instruction: idea.trim()
-          });
-          result = refined;
-          focusId = sceneId;
-          toast.success(refined.note || 'Scene refined');
-          break;
-        }
-        case 'refine_shot': {
-          const refined = await post<{ shot: Shot; note?: string }>(`/shots/${shotId}/refine`, {
-            instruction: idea.trim()
-          });
-          result = refined;
-          focusId = shotId;
-          toast.success(refined.note || 'Shot refined');
-          break;
-        }
-        case 'delete_scene': {
-          const deleted = await del<{ shots_deleted?: number }>(`/scenes/${sceneId}`);
-          result = deleted;
-          toast.success(`Scene deleted — ${deleted.shots_deleted ?? 0} shots removed`);
-          break;
-        }
         case 'style_ingest':
           result = await post('/style/ingest', intent.asset_ids?.length ? { asset_ids: intent.asset_ids } : {});
           toast.success('Style updated');
@@ -1103,33 +972,13 @@
           scriptFit = fit;
           break;
         }
-        case 'retry_render': {
-          const started = await post<{ job_id: string }>(`/outputs/${outputId}/retry`);
-          result = started;
-          focusId = started.job_id;
-          toast.success(`Corrective re-render started — job ${started.job_id}`);
-          break;
-        }
-        case 'set_scene_background': {
-          const targetIds = intent.scene_ids?.length ? intent.scene_ids : sceneId ? [sceneId] : [];
-          const updated = await post<{ asset_id: string; updated_scene_ids: string[] }>('/scenes/batch-background', {
-            asset_id: intent.asset_id,
-            scene_ids: targetIds,
-            replace_existing: true
-          });
-          result = updated;
-          focusId = updated.updated_scene_ids?.[0] ?? targetIds[0];
-          const n = updated.updated_scene_ids?.length ?? targetIds.length;
-          toast.success(`Background applied to ${n} ${n === 1 ? 'scene' : 'scenes'}`);
-          break;
-        }
       }
       await onran?.(result, ctx); // let the canvas refresh before zooming to the new node
       if (focusId) onfocus?.(focusId);
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
-      busy = false;
+      if (!unmounted) busy = false;
     }
   }
 
@@ -1416,13 +1265,6 @@
           onOpenShots={() => (window.location.href = `/?view=story&scene_id=${encodeURIComponent(sceneId)}&focus=shots`)}
           onstate={s=>{sceneSetupBlocking=s.blocking||s.loading;speechHold=s.speechHold}}
           onask={text=>onsuggest?.(text)}/>{/if}{/if}
-      {#if intent.action === 'generate_shots'}
-        <label class="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
-          <input type="checkbox" class="w-auto" bind:checked={autoAssets} />
-          auto props
-        </label>
-      {/if}
-
       {#if intent.action === 'insert_scenes'}
         <div class="space-y-2.5">
           <div>
@@ -1603,7 +1445,7 @@
           <div class="grid grid-cols-3 gap-2">
             <div>
               <label class={labelClass} for="shot-dur">Seconds</label>
-              <input id="shot-dur" type="number" min="1" max="12" bind:value={shotDuration} disabled={busy} class={selectClass} />
+              <input id="shot-dur" type="number" min="1" max="15" bind:value={shotDuration} disabled={busy} class={selectClass} />
             </div>
             <div>
               <label class={labelClass} for="shot-cam">Camera (optional)</label>
@@ -1890,14 +1732,14 @@
           {:else}
             <Button
               size="sm"
-              variant={DESTRUCTIVE_ACTIONS.has(intent.action) ? 'destructive' : 'default'}
+              variant={DESTRUCTIVE_ACTION_SET.has(intent.action) ? 'destructive' : 'default'}
               class="rounded-full px-4"
               disabled={busy || !ready || (intent.action==='render_scene'&&sceneSetupBlocking)}
               onclick={run}
             >
               {#if busy}
                 <LoaderCircle class="size-4 mr-1 animate-spin" />
-              {:else if DESTRUCTIVE_ACTIONS.has(intent.action)}
+              {:else if DESTRUCTIVE_ACTION_SET.has(intent.action)}
                 <Trash2 class="size-4 mr-1" />
               {:else}
                 <Play class="size-4 mr-1" />

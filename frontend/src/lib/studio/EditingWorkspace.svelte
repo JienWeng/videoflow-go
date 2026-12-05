@@ -1,5 +1,6 @@
 <script lang="ts">
   import { errorMessage } from '../errors';
+  import { fmtTimestamp } from '$lib/format';
   import { randomId } from '../ids';
   import FinishingPanel from './FinishingPanel.svelte';
   import VoiceoverPanel from './VoiceoverPanel.svelte';
@@ -173,7 +174,6 @@
     }, 8000);
     return () => clearTimeout(timer);
   });
-  let autoStarted = false;
   let playhead = $state(0);
   let activeClip = $state('');
   let undoStack = $state<string[]>([]);
@@ -369,7 +369,6 @@
               draft = await get<Draft>('/scripts/' + encodeURIComponent(scripts[0].id) + '/composition-draft');
               resetHistory();
               dirty = false;
-              autoStarted = true;
               notice =
                 'Your finished scene videos are on the timeline in story order. Add music or captions, then Export.';
             }
@@ -587,13 +586,6 @@
     [draft.width, draft.height] = value.split('x').map(Number);
     invalidate();
   }
-  function addCaption() {
-    draft.captions = [
-      ...draft.captions,
-      { id: uid('cue'), utterance_id: '', start: 0, end: Math.min(2, draft.duration), text: '' }
-    ];
-    invalidate();
-  }
   function applyAdvanced() {
     try {
       const parsed = JSON.parse(advanced);
@@ -807,7 +799,7 @@
         ? 'Edit · ' + firstClipName
         : 'New edit'
   );
-  const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
+  const fmt = (t: number) => fmtTimestamp(t, 2);
   function fitLength() {
     draft.duration = Math.ceil(contentEnd(draft) * 1000) / 1000;
   }
@@ -933,7 +925,6 @@
         return;
       }
       draft.captions = r.captions;
-      draft.caption_bindings = [];
       fitLength();
       invalidate();
       scriptNote =
@@ -980,7 +971,6 @@
       const text = await file.text();
       const res = await importCompositionCaptions({ text });
       draft.captions = res.cues ?? [];
-      draft.caption_bindings = [];
       fitLength();
       invalidate();
       notice = `Imported ${draft.captions.length} caption${draft.captions.length === 1 ? '' : 's'} from ${file.name}.`;
@@ -1245,12 +1235,7 @@
        {assets}
        disabled={busy}
        onbusy={value=>busy=value}
-       onchange={next=>{draft=next;invalidate()}}
-       onexport={async () => {
-         exportOpen = true;
-         const saved = await save();
-         if (saved) await run('render');
-       }}/>
+       onchange={next=>{draft=next;invalidate()}} />
     {/if}
    </div>
   </aside>
@@ -1379,7 +1364,6 @@
   {notice}
   {error}
   {needsApproval}
-  approving={busy}
   {recheckingRuntime}
   {rendered}
   {snapshots}

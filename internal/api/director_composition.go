@@ -59,17 +59,11 @@ func (s *Server) handleDirectorCompositionPlan(w http.ResponseWriter, r *http.Re
 			if clip.Speed == 0 {
 				clip.Speed = 1
 			}
-			duration, width, height, audio, e := composition.Probe(r.Context(), paths[clip.AssetID])
+			duration, e := probeClipMedia(r.Context(), clip, paths[clip.AssetID])
 			if e != nil || (duration > 0 && clip.Trim+clip.Duration*clip.Speed > duration+.02) {
 				http.Error(w, "proposed edit exceeds its source media", 422)
 				return
 			}
-			clip.OriginalDuration = duration
-			clip.Width = width
-			clip.Height = height
-			clip.HasAudio = audio
-			clip.Path = ""
-			clip.SHA256 = ""
 		}
 	}
 	planned.Revision = ""

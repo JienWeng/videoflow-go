@@ -13,20 +13,6 @@ import (
 	"videoflow-go/internal/models"
 )
 
-type sceneBriefPatch struct {
-	StorytellingID   *string `json:"storytelling_id,omitempty"`
-	Resolution       *string `json:"resolution,omitempty"`
-	Language         *string `json:"language,omitempty"`
-	ConversationMode *string `json:"conversation_mode,omitempty"`
-	Tone             *string `json:"tone,omitempty"`
-	Audience         *string `json:"audience,omitempty"`
-	Platform         *string `json:"platform,omitempty"`
-	Music            *string `json:"music,omitempty"`
-	Style            *string `json:"style,omitempty"`
-	PresetID         *string `json:"style_preset_id,omitempty"`
-	Instruction      *string `json:"instruction,omitempty"`
-}
-
 func (s *Server) cancelRenderJobBestEffort(jobID string) {
 	job, err := s.database.GetRenderJob(jobID)
 	if err != nil || !job.Active() || job.Status == models.StatusReconciliationRequired {
@@ -129,90 +115,6 @@ func (s *Server) insertSceneAfter(projectID string, base *models.Scene, created 
 		_ = s.database.ReorderScenes(projectID, ordered)
 	}
 	return nil
-}
-
-func (s *Server) handleUpdateSceneBrief(w http.ResponseWriter, r *http.Request) {
-	projectID, err := s.activeProjectID(r.Context())
-	if err != nil {
-		http.Error(w, "no active project", http.StatusBadRequest)
-		return
-	}
-	id := chi.URLParam(r, "id")
-	var patch sceneBriefPatch
-	if err := decodeJSON(w, r, &patch, 32768); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
-		return
-	}
-	updated, err := s.applySceneBriefPatch(projectID, id, patch)
-	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			http.Error(w, err.Error(), http.StatusNotFound)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	writeJSON(w, http.StatusOK, updated)
-}
-
-func (s *Server) applySceneBriefPatch(projectID, sceneID string, patch sceneBriefPatch) (*models.Scene, error) {
-	scene, err := s.database.GetScene(sceneID)
-	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
-		return nil, fmt.Errorf("scene not found")
-	}
-	if snap, err := json.Marshal(scene); err == nil {
-		_, _ = s.database.CreateRevision("scene", scene.ID, snap)
-	}
-	brief := sceneBrief(scene)
-	if patch.StorytellingID != nil {
-		brief.StorytellingID = strings.TrimSpace(*patch.StorytellingID)
-	}
-	if patch.Resolution != nil {
-		res := strings.TrimSpace(*patch.Resolution)
-		if res == "" {
-			res = "auto"
-		}
-		brief.Resolution = res
-	}
-	if patch.Language != nil {
-		brief.Language = strings.TrimSpace(*patch.Language)
-	}
-	if patch.ConversationMode != nil {
-		brief.ConversationMode = strings.TrimSpace(*patch.ConversationMode)
-	}
-	if patch.Tone != nil {
-		brief.Tone = strings.TrimSpace(*patch.Tone)
-	}
-	if patch.Audience != nil {
-		brief.Audience = strings.TrimSpace(*patch.Audience)
-	}
-	if patch.Platform != nil {
-		brief.Platform = strings.TrimSpace(*patch.Platform)
-	}
-	if patch.Music != nil {
-		brief.Music = strings.TrimSpace(*patch.Music)
-	}
-	if patch.Style != nil {
-		brief.Style = strings.TrimSpace(*patch.Style)
-	}
-	if patch.PresetID != nil {
-		brief.PresetID = strings.TrimSpace(*patch.PresetID)
-	}
-	if patch.Instruction != nil {
-		brief.Instruction = strings.TrimSpace(*patch.Instruction)
-	}
-	var doc map[string]json.RawMessage
-	_ = json.Unmarshal(scene.SceneJSON, &doc)
-	if doc == nil {
-		doc = map[string]json.RawMessage{}
-	}
-	doc["generation_brief"], _ = json.Marshal(brief)
-	scene.SceneJSON, _ = json.Marshal(doc)
-	if err := s.database.UpdateScene(scene); err != nil {
-		return nil, err
-	}
-	s.broker.Publish(map[string]any{"type": "scene_updated", "scene_id": scene.ID, "project_id": projectID})
-	return scene, nil
 }
 
 func (s *Server) handleSplitScene(w http.ResponseWriter, r *http.Request) {

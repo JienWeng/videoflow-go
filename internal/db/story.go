@@ -413,21 +413,6 @@ func (d *DB) GetScript(id string) (*models.Script, error) {
 	return &s, nil
 }
 
-func (d *DB) UpdateScriptTitle(projectID, id, title string) (*models.Script, error) {
-	now := time.Now().UTC()
-	res, err := d.conn.Exec(
-		`UPDATE scripts SET title = ?, updated_at = ? WHERE id = ? AND project_id = ?`,
-		title, now, id, projectID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return nil, sql.ErrNoRows
-	}
-	return d.GetScript(id)
-}
-
 func (d *DB) UpdateScript(projectID, id string, title, idea, summary *string, draftJSON []byte) (*models.Script, error) {
 	cur, err := d.GetScript(id)
 	if err != nil {

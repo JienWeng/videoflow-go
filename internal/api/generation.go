@@ -32,6 +32,42 @@ func (s *Server) registerOpCancel(opID string, cancel context.CancelFunc) func()
 	return func() { s.opCancels.Delete(opID) }
 }
 
+// beginAsyncOp reserves a background slot, persists the running op, wires cancellation,
+// and returns the work context and deferred cleanup function.
+func (s *Server) beginAsyncOp(w http.ResponseWriter, r *http.Request, op *models.Op, busyMsg string, onFailCreate func()) (context.Context, func(), bool) {
+	select {
+	case s.operationSlots <- struct{}{}:
+	default:
+		if onFailCreate != nil {
+			onFailCreate()
+		}
+		http.Error(w, busyMsg, 429)
+		return nil, nil, false
+	}
+	op.Status = models.StatusRunning
+	if err := s.database.CreateOp(op); err != nil {
+		<-s.operationSlots
+		if onFailCreate != nil {
+			onFailCreate()
+		}
+		http.Error(w, err.Error(), 500)
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 45*time.Minute)
+	if binding := r.Context().Value(directorBindingKey{}); binding != nil {
+		ctx = context.WithValue(ctx, directorBindingKey{}, binding)
+	}
+	unregister := s.registerOpCancel(op.ID, cancel)
+	s.tasks.Add(1)
+	cleanup := func() {
+		defer s.tasks.Done()
+		defer func() { <-s.operationSlots }()
+		defer unregister()
+		defer cancel()
+	}
+	return ctx, cleanup, true
+}
+
 // operation preserves the existing synchronous/background API contract and records failures.
 func (s *Server) operation(w http.ResponseWriter, r *http.Request, op *models.Op, work func(context.Context) (any, error)) {
 	if r.URL.Query().Get("background") != "true" {
@@ -43,31 +79,14 @@ func (s *Server) operation(w http.ResponseWriter, r *http.Request, op *models.Op
 		writeJSON(w, 200, result)
 		return
 	}
-	select {
-	case s.operationSlots <- struct{}{}:
-	default:
+	ctx, cleanup, ok := s.beginAsyncOp(w, r, op, "Three background operations are already running. Wait for Activity before starting another.", func() {
 		s.clearAutopilotOp(op.ID)
-		http.Error(w, "Three background operations are already running. Wait for Activity before starting another.", 429)
+	})
+	if !ok {
 		return
 	}
-	op.Status = models.StatusRunning
-	if err := s.database.CreateOp(op); err != nil {
-		<-s.operationSlots
-		s.clearAutopilotOp(op.ID)
-		http.Error(w, err.Error(), 500)
-		return
-	}
-	ctx, cancel := context.WithTimeout(s.ctx, 45*time.Minute)
-	if binding := r.Context().Value(directorBindingKey{}); binding != nil {
-		ctx = context.WithValue(ctx, directorBindingKey{}, binding)
-	}
-	unregister := s.registerOpCancel(op.ID, cancel)
-	s.tasks.Add(1)
 	go func() {
-		defer s.tasks.Done()
-		defer func() { <-s.operationSlots }()
-		defer unregister()
-		defer cancel()
+		defer cleanup()
 		result, err := work(ctx)
 		status := models.StatusSucceeded
 		var errorText *string
@@ -370,40 +389,32 @@ func (s *Server) handleGetOp(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, op)
 }
 
-// handleCancelOp interrupts a running background operation cleanly so the user can pause,
-// edit, or abort between orchestration stages while keeping completed work. Optionally cancels
-// active render jobs in the same project when cancel_render_jobs is true.
-func (s *Server) handleCancelOp(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	op, err := s.database.GetOp(id)
+// cancelOp interrupts a running background operation cleanly (and optionally active render jobs
+// scoped to that operation) so both HTTP POST /ops/{id}/cancel and chat_plan share one path.
+func (s *Server) cancelOp(projectFilter, opID string, enforceProjectMatch, cancelRenderJobs bool) (map[string]any, *models.Op, int, error) {
+	op, err := s.database.GetOp(opID)
 	if err != nil {
-		http.Error(w, "op not found", http.StatusNotFound)
-		return
-	}
-	var body struct {
-		CancelRenderJobs bool `json:"cancel_render_jobs"`
-	}
-	if err := decodeOptionalJSON(w, r, &body, 4096); err != nil {
-		http.Error(w, "invalid cancel payload", http.StatusBadRequest)
-		return
+		return nil, nil, http.StatusNotFound, fmt.Errorf("op not found")
 	}
 	targetProject := ""
 	if op.ProjectID != nil {
 		targetProject = *op.ProjectID
 	}
-	if proj, perr := s.activeProjectID(r.Context()); perr == nil && targetProject != "" && targetProject != proj {
-		http.Error(w, "operation belongs to another project", http.StatusNotFound)
-		return
+	if projectFilter != "" && targetProject != "" && targetProject != projectFilter {
+		return nil, nil, http.StatusNotFound, fmt.Errorf("operation belongs to another project")
+	}
+	if enforceProjectMatch && projectFilter != "" && (op.ProjectID == nil || *op.ProjectID != projectFilter) {
+		return nil, nil, http.StatusNotFound, fmt.Errorf("operation belongs to another project")
 	}
 	canceledJobs := 0
 	scopeScenes := s.opTargetScenes(op, targetProject)
 	cancelProjectRenders := func() {
-		if !body.CancelRenderJobs || targetProject == "" {
+		if !cancelRenderJobs || targetProject == "" {
 			return
 		}
 		jobs, _ := s.database.ListRenderJobs(targetProject)
 		for _, j := range jobs {
-			if j.Status != models.StatusPending && j.Status != models.StatusRunning {
+			if !j.Active() {
 				continue
 			}
 			if len(scopeScenes) > 0 && (j.SceneID == nil || !scopeScenes[*j.SceneID]) {
@@ -416,14 +427,13 @@ func (s *Server) handleCancelOp(w http.ResponseWriter, r *http.Request) {
 	if op.Status != models.StatusRunning {
 		s.clearAutopilotOp(op.ID)
 		cancelProjectRenders()
-		writeJSON(w, http.StatusOK, map[string]any{
+		return map[string]any{
 			"op_id":                op.ID,
 			"status":               op.Status,
 			"canceled":             op.Status == models.StatusCanceled,
 			"already_finished":     true,
 			"canceled_render_jobs": canceledJobs,
-		})
-		return
+		}, op, http.StatusOK, nil
 	}
 	if fn, ok := s.opCancels.Load(op.ID); ok {
 		s.clearAutopilotOp(op.ID)
@@ -437,27 +447,54 @@ func (s *Server) handleCancelOp(w http.ResponseWriter, r *http.Request) {
 		})
 		fn.(context.CancelFunc)()
 		cancelProjectRenders()
-		writeJSON(w, http.StatusOK, map[string]any{
+		if fresh, ferr := s.database.GetOp(op.ID); ferr == nil && fresh != nil {
+			op = fresh
+		}
+		return map[string]any{
 			"op_id":                op.ID,
 			"status":               "canceling",
 			"canceled":             true,
 			"canceled_render_jobs": canceledJobs,
-		})
-		return
+		}, op, http.StatusOK, nil
 	}
 	// Orphaned running row (for instance after a server restart): mark canceled cleanly.
 	s.clearAutopilotOp(op.ID)
 	msg := "Stopped by user."
 	raw, _ := json.Marshal(map[string]any{"stage": "Stopped by user", "interrupted": true})
 	_ = s.database.UpdateOp(op.ID, models.StatusCanceled, raw, &msg)
-	s.broker.Publish(map[string]any{"type": "op_done", "op_id": op.ID, "kind": op.Kind, "status": models.StatusCanceled, "scene_id": op.SceneID, "output_id": op.OutputID, "error": &msg})
+	s.broker.Publish(map[string]any{"type": "op_done", "op_id": op.ID, "kind": op.Kind, "status": models.StatusCanceled, "scene_id": op.SceneID, "output_id": op.OutputID, "error": &msg, "project_id": targetProject})
 	cancelProjectRenders()
-	writeJSON(w, http.StatusOK, map[string]any{
+	op.Status = models.StatusCanceled
+	return map[string]any{
 		"op_id":                op.ID,
 		"status":               models.StatusCanceled,
 		"canceled":             true,
 		"canceled_render_jobs": canceledJobs,
-	})
+	}, op, http.StatusOK, nil
+}
+
+// handleCancelOp interrupts a running background operation cleanly so the user can pause,
+// edit, or abort between orchestration stages while keeping completed work. Optionally cancels
+// active render jobs in the same project when cancel_render_jobs is true.
+func (s *Server) handleCancelOp(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var body struct {
+		CancelRenderJobs bool `json:"cancel_render_jobs"`
+	}
+	if err := decodeOptionalJSON(w, r, &body, 4096); err != nil {
+		http.Error(w, "invalid cancel payload", http.StatusBadRequest)
+		return
+	}
+	proj, err := s.activeProjectID(r.Context())
+	if err != nil {
+		proj = ""
+	}
+	resp, _, status, err := s.cancelOp(proj, id, false, body.CancelRenderJobs)
+	if err != nil {
+		http.Error(w, err.Error(), status)
+		return
+	}
+	writeJSON(w, status, resp)
 }
 
 func (s *Server) handleSteerOp(w http.ResponseWriter, r *http.Request) {

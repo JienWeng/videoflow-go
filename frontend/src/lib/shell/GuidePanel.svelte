@@ -1,5 +1,6 @@
 <script lang="ts">
   import { get } from '$lib/api';
+  import { editHref } from '$lib/editor/links';
   import { goto } from '$app/navigation';
   import * as Sheet from '$lib/components/ui/sheet';
   import { Button } from '$lib/components/ui/button';
@@ -78,7 +79,7 @@
       detail: 'Put clips in order, add music and captions, then export your finished video.',
       done: false,
       action: 'Edit video',
-      run: () => go('/?view=edit')
+      run: () => go(editHref)
     }
   ]);
   const current = $derived(items.findIndex(i => !i.done));

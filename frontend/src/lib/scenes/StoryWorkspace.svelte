@@ -16,7 +16,7 @@
   import { sceneSpokenLines } from './spoken';
   import { afterNavigate, beforeNavigate, replaceState } from '$app/navigation';
   import { page } from '$app/state';
-  import { get, patch, post, put, del, upload, selectRenderOutput } from '$lib/api';
+  import { get, patch, post, put, del, upload, isImage, isLocation, selectRenderOutput } from '$lib/api';
   import { subscribeJobs } from '$lib/sse';
   import { runBackgroundOp } from '$lib/ops';
   import { Button } from '$lib/components/ui/button';
@@ -389,10 +389,9 @@
       }
     }
     const picture = (a: Asset) =>
-      /\.(png|jpe?g|webp|gif)$/i.test(a.file_path ?? '') &&
+      isImage(a.file_path) &&
       a.type !== 'storyboard' &&
       a.metadata_json?.consistency_review !== 'rejected';
-    const isLocation = (a: Asset) => a.type === 'location' || a.type === 'background';
     previews = Object.fromEntries(
       freshScenes.map(scene => [
         scene.id,
@@ -500,7 +499,7 @@
   }
 
   const expandScene = (s: Scene) =>
-    run(`expand-${s.id}`, () => post(`/scenes/${s.id}/generate`, { character_ids: castSelection[s.id] ?? [] }));
+    run(`expand-${s.id}`, () => post(`/scenes/${s.id}/shots/generate`, { character_ids: castSelection[s.id] ?? [] }));
 
   // Re-expand overwrites the expanded scene + drops its shots → confirm first.
   function expandSceneGuarded(s: Scene) {

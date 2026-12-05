@@ -132,21 +132,8 @@ func touchEdit(dir string) error {
 
 // currentEdit is the project's newest saved edit that is not a pending proposal.
 func (s *Server) currentEdit(project string) string {
-	entries, err := os.ReadDir(filepath.Join(s.compositionRoot(), project))
-	if err != nil {
-		return ""
-	}
-	best, latest := "", time.Time{}
-	for _, e := range entries {
-		dir := s.revisionDir(project, e.Name())
-		if !e.IsDir() || !composition.ValidID(e.Name()) || pendingProposal(dir) {
-			continue
-		}
-		if info, err := os.Lstat(filepath.Join(dir, "manifest.json")); err == nil && info.Mode().IsRegular() && info.ModTime().After(latest) {
-			best, latest = e.Name(), info.ModTime()
-		}
-	}
-	return best
+	newest, _ := s.newestEdit(project)
+	return newest
 }
 
 type aiEditRequest struct {
@@ -873,21 +860,15 @@ func (s *Server) readAIEditProposal(ctx context.Context, workspace string, base 
 			if id, ok := ids[c.AssetID]; ok {
 				c.AssetID = id
 			}
-			c.Path, c.SHA256 = "", ""
 			path, ok := paths[c.AssetID]
 			if !ok {
+				c.Path, c.SHA256 = "", ""
 				continue // the check names it
 			}
-			duration, width, height, audio, err := composition.Probe(ctx, path)
+			duration, err := probeClipMedia(ctx, c, path)
 			if err != nil {
 				reasons = append(reasons, fmt.Sprintf("clip %s: its media could not be read", c.ID))
 				continue
-			}
-			c.Width, c.Height, c.HasAudio = width, height, audio
-			c.OriginalDuration = duration
-			if duration <= 0 {
-				spd := normalizedSpeed(c.Speed)
-				c.OriginalDuration = c.Duration*spd + c.Trim
 			}
 			seconds[c.AssetID] = duration
 		}

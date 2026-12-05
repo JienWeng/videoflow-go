@@ -25,7 +25,6 @@ import (
 	_ "golang.org/x/image/webp" // picture sizes for the aspect check
 
 	"videoflow-go/internal/director"
-	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
 )
 
@@ -773,7 +772,7 @@ func picturePreview(ctx context.Context, path, dir, name string) (string, int, i
 		}
 		file.Close()
 	}
-	if eng := media.NewMediaEngine(); eng.Available() {
+	if eng := sharedMediaEngine(); eng.Available() {
 		out := filepath.Join(dir, name+".jpg")
 		err := eng.SampleJPEG(ctx, 30*time.Second, path, out, "scale='min(1280,iw)':-2", 1, nil, true)
 		if info, e := os.Stat(out); err == nil && e == nil && info.Size() > 0 && info.Size() <= maxSelfCheckImageBytes {
@@ -792,7 +791,7 @@ func picturePreview(ctx context.Context, path, dir, name string) (string, int, i
 
 // extractClipFrames samples evenly spaced frames (3 for short clips, 5 for >= 5s) with ffmpeg.
 func extractClipFrames(ctx context.Context, video, dir string) ([]string, error) {
-	return media.NewMediaEngine().SampleClipFrames(ctx, video, dir)
+	return sharedMediaEngine().SampleClipFrames(ctx, video, dir)
 }
 
 // selfCheckAnswerShape is the JSON every reviewer answers with.

@@ -300,11 +300,12 @@ func (s *Server) newestEdit(projectID string) (string, time.Time) {
 		return newest, latest
 	}
 	for _, e := range entries {
+		dir := s.revisionDir(projectID, e.Name())
 		// An AI edit proposal the owner has not accepted is not the project's edit.
-		if !e.IsDir() || !composition.ValidID(e.Name()) || pendingProposal(filepath.Join(dir, e.Name())) {
+		if !e.IsDir() || !composition.ValidID(e.Name()) || pendingProposal(dir) {
 			continue
 		}
-		if info, err := os.Lstat(filepath.Join(dir, e.Name(), "manifest.json")); err == nil && info.Mode().IsRegular() && info.ModTime().After(latest) {
+		if info, err := os.Lstat(filepath.Join(dir, "manifest.json")); err == nil && info.Mode().IsRegular() && info.ModTime().After(latest) {
 			latest, newest = info.ModTime(), e.Name()
 		}
 	}
