@@ -164,11 +164,16 @@ type aiEditRequest struct {
 	Instruction string `json:"instruction,omitempty"`
 	// AllowSpeechEdits permits modifying speech/caption timing and playback speed when user asks.
 	AllowSpeechEdits bool `json:"allow_speech_edits,omitempty"`
+	// DecidedBy records internal acceptance attribution (e.g. "auto" or "full_auto").
+	DecidedBy string `json:"-"`
 }
 
 type aiEditResult struct {
 	Stage        string        `json:"stage"`
 	Status       string        `json:"status"` // proposed, accepted, rejected or unchanged
+	Engine       string        `json:"engine,omitempty"`
+	Skills       []string      `json:"skills,omitempty"`
+	Tools        []string      `json:"tools,omitempty"`
 	Revision     string        `json:"revision,omitempty"`
 	BaseRevision string        `json:"base_revision"`
 	Summary      string        `json:"summary,omitempty"`
@@ -327,15 +332,34 @@ func (s *Server) runAIEdit(ctx context.Context, project, scriptID, opID string, 
 	if err != nil {
 		return result, err
 	}
+	result.Engine = session.Engine
+	result.Skills = []string{"videoflow-editor", "hyperframes", "hyperframes-cli"}
+	result.Tools = aiEditToolList(tools)
 
+	budgetCtx, cancelBudget := context.WithTimeout(ctx, aiEditBudget)
+	defer cancelBudget()
 	stage("The AI editor is working")
-	summary, err := s.runAIEditSession(ctx, session.Engine, session.Model, session.Effort, workspace, tools, body.Instruction, body.AllowSpeechEdits)
+	summary, err := s.runAIEditSession(budgetCtx, session.Engine, session.Model, session.Effort, workspace, tools, body.Instruction, body.AllowSpeechEdits, "")
 	if err != nil {
 		return result, err
 	}
 
 	stage("Checking the proposal")
 	proposal, media, reasons, warnings, err := s.readAIEditProposal(ctx, workspace, manifest, sources, body.AllowSpeechEdits, body.Instruction)
+	if (err != nil || len(reasons) > 0) && budgetCtx.Err() == nil && ctx.Err() == nil {
+		feedback := strings.Join(reasons, "; ")
+		if err != nil {
+			feedback = err.Error()
+		}
+		stage("Fixing proposal validation issues")
+		if repairSummary, repairErr := s.runAIEditSession(budgetCtx, session.Engine, session.Model, session.Effort, workspace, tools, body.Instruction, body.AllowSpeechEdits, feedback); repairErr != nil {
+			return result, repairErr
+		} else if repairSummary != "" {
+			summary = repairSummary
+		}
+		stage("Checking the proposal")
+		proposal, media, reasons, warnings, err = s.readAIEditProposal(ctx, workspace, manifest, sources, body.AllowSpeechEdits, body.Instruction)
+	}
 	if err != nil {
 		return result, err
 	}
@@ -385,7 +409,11 @@ func (s *Server) runAIEdit(ctx context.Context, project, scriptID, opID string, 
 	if !body.AutoAccept {
 		return result, nil
 	}
-	if _, err = s.decideAIEdit(project, revision, "accept", "full_auto"); err != nil {
+	decidedBy := body.DecidedBy
+	if decidedBy == "" {
+		decidedBy = "full_auto"
+	}
+	if _, err = s.decideAIEdit(project, revision, "accept", decidedBy); err != nil {
 		return result, err
 	}
 	result.Status, result.Stage = aiEditAccepted, "Accepted"
@@ -462,7 +490,7 @@ func (s *Server) prepareAIEditWorkspace(ctx context.Context, workspace, project,
 			if err := copyReadOnly(filepath.Join(baseDir, c.Path), filepath.Join(workspace, "input", "media", file)); err != nil {
 				return tools, fmt.Errorf("could not copy the edit's media for the session: %w", err)
 			}
-			entry := map[string]any{"id": c.ID, "track": track.name, "asset_id": c.AssetID, "media_file": "input/media/" + file, "start": c.Start, "trim": c.Trim, "duration": c.Duration, "speed": c.Speed, "transition": c.Transition, "transition_duration": c.TransitionDuration, "media_seconds": c.OriginalDuration, "has_audio": c.HasAudio, "muted": c.Muted, "volume": clipVolume(c), "overlay": c.Overlay != nil}
+			entry := map[string]any{"id": c.ID, "track": track.name, "asset_id": c.AssetID, "media_file": "input/media/" + file, "start": c.Start, "trim": c.Trim, "duration": c.Duration, "speed": c.Speed, "transition": c.Transition, "transition_duration": c.TransitionDuration, "fade_in": c.FadeIn, "fade_out": c.FadeOut, "media_seconds": c.OriginalDuration, "has_audio": c.HasAudio, "muted": c.Muted, "volume": clipVolume(c), "overlay": c.Overlay != nil}
 			for _, item := range items {
 				if item.ID == c.AssetID {
 					entry["name"] = item.Name
@@ -601,11 +629,25 @@ func (s *Server) aiEditStyle(project, scriptID string) map[string]any {
 	return style
 }
 
-// runAIEditSession runs the fresh session under its time and disk budgets and returns
-// the summary it replied with.
-func (s *Server) runAIEditSession(ctx context.Context, engine, model, effort, workspace string, tools aiEditTools, instruction string, allowSpeechEdits bool) (string, error) {
+func aiEditToolList(tools aiEditTools) []string {
+	list := []string{}
+	if tools.HyperFrames {
+		list = append(list, "hyperframes")
+	}
+	if tools.Earshot {
+		list = append(list, "earshot")
+	}
+	if tools.EarshotListening {
+		list = append(list, "earshot-listen")
+	}
+	return list
+}
+
+// runAIEditSession runs one editing or repair turn under its time and disk budgets and
+// returns the summary it replied with.
+func (s *Server) runAIEditSession(ctx context.Context, engine, model, effort, workspace string, tools aiEditTools, instruction string, allowSpeechEdits bool, repairFeedback string) (string, error) {
 	budget, disk, poll := aiEditBudget, aiEditDiskBudget, aiEditDiskPoll
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	turnCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var overDisk atomic.Bool
 	watched, stopped := make(chan struct{}), make(chan struct{})
@@ -629,7 +671,16 @@ func (s *Server) runAIEditSession(ctx context.Context, engine, model, effort, wo
 		}
 	}()
 	toolNote, _ := json.Marshal(tools)
-	prompt := "You are VideoFlow's AI editor in a fresh session. Read AGENTS.md (the videoflow-editor skill), input/edit.json and input/context.json. Improve the film's look and sound within the hard rules, using the vetted tools in bin/ (available: " + string(toolNote) + "). Write out/proposal.json and any new media in out/media/. Do not install anything or use the network. Your final reply is only JSON: {\"summary\": \"what you changed and why\"}."
+	var prompt string
+	if strings.TrimSpace(repairFeedback) != "" {
+		prompt = "Your previous AI edit proposal did not pass VideoFlow validation and must be fixed. Existing files in out/media/ are still present in this workspace—reuse them unless one was invalid. Validation issue(s): " + strings.TrimSpace(repairFeedback) + ". Read input/edit.json, input/context.json, AGENTS.md, and inspect/fix out/proposal.json so every rule passes (volume 0-1, fade_in >= 0, fade_out >= 0, fade_in + fade_out <= duration, valid bounds, speech/captions preserved unless overridden). Reply only with JSON: {\"summary\": \"what you changed and why\"}."
+	} else {
+		prompt = "You are VideoFlow's AI editor in a fresh session. Read AGENTS.md (the videoflow-editor skill), input/edit.json and input/context.json. Improve the film's look and sound within the hard rules, using the vetted tools in bin/ (available: " + string(toolNote) + ")."
+		if tools.HyperFrames {
+			prompt += " Read .agents/skills/hyperframes/SKILL.md when rendering motion titles or overlays with hyperframes."
+		}
+		prompt += " Write out/proposal.json and any new media in out/media/. Do not install anything or use the network. Your final reply is only JSON: {\"summary\": \"what you changed and why\"}."
+	}
 	if strings.TrimSpace(instruction) != "" {
 		prompt += "\nUser instruction: " + strings.TrimSpace(instruction)
 	}
@@ -637,7 +688,7 @@ func (s *Server) runAIEditSession(ctx context.Context, engine, model, effort, wo
 		prompt += "\nUser explicitly permitted speech, speed, transition, J-cut/L-cut, and caption edits."
 	}
 	path := filepath.Join(workspace, "bin") + string(os.PathListSeparator) + os.Getenv("PATH")
-	raw, err := s.directorRunner.Run(ctx, director.Request{Engine: engine, Workspace: workspace, Prompt: prompt, Model: model, Effort: effort, Tools: true, Env: []string{"PATH=" + path, "TMPDIR=" + filepath.Join(workspace, "work")}, Contain: composition.ContainProcess}, func(string) error { return nil })
+	raw, err := s.directorRunner.Run(turnCtx, director.Request{Engine: engine, Workspace: workspace, Prompt: prompt, Model: model, Effort: effort, Tools: true, Env: []string{"PATH=" + path, "TMPDIR=" + filepath.Join(workspace, "work")}, Contain: composition.ContainProcess}, func(string) error { return nil })
 	switch {
 	case overDisk.Load():
 		return "", fmt.Errorf("the AI editor wrote more than %d MB and was stopped; nothing was kept", disk>>20)
@@ -799,8 +850,12 @@ func (s *Server) readAIEditProposal(ctx context.Context, workspace string, base 
 	}
 	proposal.Manifest.Revision = ""
 	proposal.Manifest.CaptionVariants = carryCaptionVariants(base, proposal.Manifest)
+	fadeWarnings := normalizeAIEditFades(&proposal.Manifest)
 	checkReasons, warnings := checkAIEditProposalWithOptions(base, proposal.Manifest, seconds, allowed, allowSpeechEdits, instruction)
 	reasons = append(reasons, checkReasons...)
+	if len(fadeWarnings) > 0 {
+		warnings = append(fadeWarnings, warnings...)
+	}
 	return &proposal, media, reasons, warnings, nil
 }
 

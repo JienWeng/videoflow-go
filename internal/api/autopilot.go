@@ -54,6 +54,9 @@ type autopilotRequest struct {
 	// ResyncExport renders any requested/missing scenes, then re-stitches and exports the whole episode
 	// using each scene's selected takes.
 	ResyncExport bool `json:"resync_export,omitempty"`
+	// AIEdit delegates joining/finishing polish to the local AI editor subagent with skills
+	// even outside FullAuto mode (e.g. in Auto mode).
+	AIEdit bool `json:"ai_edit,omitempty"`
 }
 
 // autopilotPoll is how often the run looks at the video service's progress.
@@ -230,7 +233,7 @@ func autopilotRunKey(project string, body autopilotRequest, scenes []models.Scen
 	for _, scene := range scenes {
 		ids = append(ids, scene.ID)
 	}
-	return fmt.Sprintf("%s|%s|%t|%t|%t|%t|%t|%t|%t|%s", project, body.ScriptID, body.VideosOnly, body.KeyframesOnly, body.JoinOnly, body.ResyncExport, body.ConfirmVisuals, body.ConfirmExport, body.FullAuto, strings.Join(ids, ","))
+	return fmt.Sprintf("%s|%s|%t|%t|%t|%t|%t|%t|%t|%t|%s", project, body.ScriptID, body.VideosOnly, body.KeyframesOnly, body.JoinOnly, body.ResyncExport, body.ConfirmVisuals, body.ConfirmExport, body.FullAuto, body.AIEdit, strings.Join(ids, ","))
 }
 
 // autopilotRunner carries one autopilot run through its stages.
@@ -1233,7 +1236,7 @@ func (a *autopilotRunner) joinAndExport(ctx context.Context) (any, error) {
 		return nil, err
 	}
 	var aiEdit map[string]any
-	if a.body.FullAuto && !steerSkipsStep(a.currentSteer(), "ai_edit") {
+	if (a.body.FullAuto || a.body.AIEdit) && !steerSkipsStep(a.currentSteer(), "ai_edit") {
 		revision, aiEdit = a.aiEditOnce(ctx, revision)
 	}
 	if err := ctx.Err(); err != nil {
@@ -1267,11 +1270,11 @@ func (a *autopilotRunner) joinAndExport(ctx context.Context) (any, error) {
 	return result, nil
 }
 
-// aiEditOnce is Full auto's one AI edit (ai_edit.go): the clips passed their review,
-// so a fresh local session edits the joined film once. Its proposal is kept only when
-// every check passed (speech whole, captions on their heard times, media and length
-// within bounds); otherwise the joined edit is exported as it is. It returns the
-// revision to export and what happened. Without a local session it is skipped.
+// aiEditOnce runs the delegated AI editor subagent (ai_edit.go) once after clips finish:
+// a fresh local session edits the joined film with vendored HyperFrames & videoflow-editor
+// skills. Its proposal is kept only when every check passed (speech whole, captions on their
+// heard times, media and length within bounds); otherwise the joined edit is exported as it
+// is. It returns the revision to export and what happened. Without a local session it is skipped.
 func (a *autopilotRunner) aiEditOnce(ctx context.Context, revision string) (string, map[string]any) {
 	session, err := a.s.directorSession(ctx)
 	if err == nil {
@@ -1280,10 +1283,23 @@ func (a *autopilotRunner) aiEditOnce(ctx context.Context, revision string) (stri
 	if err != nil {
 		return revision, map[string]any{"status": "skipped", "reason": err.Error()}
 	}
-	a.stage("The AI editor is improving the look and sound")
+	a.stage("Delegating to AI editor subagent (HyperFrames & earshot skills)")
 	steerNote := strings.TrimSpace(a.currentSteer().Note)
-	result, err := a.s.runAIEdit(ctx, a.project, a.body.ScriptID, "", aiEditRequest{Revision: revision, AutoAccept: true, Instruction: steerNote})
+	decidedBy := "auto"
+	if a.body.FullAuto {
+		decidedBy = "full_auto"
+	}
+	result, err := a.s.runAIEdit(ctx, a.project, a.body.ScriptID, "", aiEditRequest{Revision: revision, AutoAccept: true, Instruction: steerNote, DecidedBy: decidedBy})
 	note := map[string]any{"status": result.Status, "base_revision": revision, "summary": result.Summary, "reasons": result.Reasons}
+	if result.Engine != "" {
+		note["engine"] = result.Engine
+	}
+	if len(result.Skills) > 0 {
+		note["skills"] = result.Skills
+	}
+	if len(result.Tools) > 0 {
+		note["tools"] = result.Tools
+	}
 	if result.Diff != nil {
 		note["changes"] = result.Diff.Lines
 	}

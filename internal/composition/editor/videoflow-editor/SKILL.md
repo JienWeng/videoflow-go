@@ -92,16 +92,26 @@ Write exactly these, nothing else counts:
     running under the whole film: you may retime its segments to new cuts and adjust
     its levels within rule 8, but do not remove it, replace it with per-clip music, or
     leave gaps between its segments. Clips themselves carry no music in a multi-clip story.
+11. **Keep volume and fades valid on every clip and audio segment.** `volume` must be
+    `0–1`, `fade_in >= 0`, `fade_out >= 0`, and `fade_in + fade_out <= duration`. Whenever
+    splitting or retiming existing `music-bed-*` segments, inspect inherited `fade_in` and
+    `fade_out` values and shorten/remove them so their sum never exceeds the clip's `duration`.
 
 ## Tools
 
 Everything runs on this machine's CPU with no network. Do not install packages or
-skills, do not use `npx`, do not fetch anything.
+skills, do not use `npx`, do not fetch anything. Read the vendored skills installed in
+your workspace before building motion graphics or sound:
+`.agents/skills/videoflow-editor/SKILL.md`, `.agents/skills/hyperframes/SKILL.md`, and
+`.agents/skills/hyperframes-cli/SKILL.md` (mirrored under `.claude/skills/`).
 
 - **HyperFrames** (`hyperframes`, see the hyperframes skill): write a small HTML
   composition in its own folder under `work/`, then
   `hyperframes render work/title --output out/media/title-open.mp4 --workers 1`.
-  Keep renders short (a few seconds each): the machine is small.
+  Keep renders short (a few seconds each): the machine is small. Never reference external
+  CDN URLs (offline sandbox): use pure CSS/inline JS or copy
+  `/opt/videoflow-hyperframes/node_modules/gsap/dist/gsap.min.js` into your local
+  composition folder if GSAP is needed.
 - **earshot**: make sounds from words and listen to them.
   - `earshot make "soft rain on a window, no thunder" -o out/media/rain.wav --dur 20`
   - `earshot make "a soft whoosh for a title" -o out/media/whoosh.wav`

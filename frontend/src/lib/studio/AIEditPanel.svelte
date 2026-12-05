@@ -3,11 +3,12 @@
   // finished film and proposes a new edit; VideoFlow checks it and saves it as a
   // revision labelled "AI edit proposal". Here the owner starts it, follows its stage,
   // reads what it changed and accepts, discards or opens it on the timeline.
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { get, post } from '$lib/api';
   import { runBackgroundOp, type Op } from '$lib/ops';
   import { errorMessage } from '$lib/errors';
   import { Button } from '$lib/components/ui/button';
+  import { directorEngineName } from '$lib/director/session-state';
   import { LoaderCircle, Sparkles } from '@lucide/svelte';
   import { aiEditHeadline } from '$lib/composition/ai-edit';
   import type { AIEditNote, AIEditResult } from '$lib/composition/types';
@@ -17,6 +18,10 @@
     revision = '',
     proposal = '',
     auto = false,
+    autoStart,
+    autoAccept,
+    initialInstruction = '',
+    initialAllowSpeechEdits = false,
     dirty = false,
     onopen,
     onexport,
@@ -31,6 +36,14 @@
     proposal?: string;
     /** Full auto: start at once, keep the proposal when every check passes, export. */
     auto?: boolean;
+    /** Auto-start the delegated AI edit session on mount (defaults to `auto`). */
+    autoStart?: boolean;
+    /** Auto-accept and export passing proposals (defaults to `auto`). */
+    autoAccept?: boolean;
+    /** Pre-filled editing direction from chat/planner. */
+    initialInstruction?: string;
+    /** Pre-filled override allowing speech/timing edits. */
+    initialAllowSpeechEdits?: boolean;
     /** Whether timeline has unsaved changes that should be saved first. */
     dirty?: boolean;
     /** Open a saved edit on the timeline. */
@@ -51,21 +64,29 @@
   let deciding = $state(false);
   let listening = $state(false);
   let heard = $state(false);
-  let instruction = $state('');
-  let allowSpeechEdits = $state(false);
+  let instruction = $state(untrack(() => initialInstruction));
+  let allowSpeechEdits = $state(untrack(() => initialAllowSpeechEdits));
+  let liveEngine = $state('');
+  let liveSkills = $state<string[]>([]);
+  let liveTools = $state<string[]>([]);
   let poll: ReturnType<typeof setInterval> | undefined;
   onDestroy(() => clearInterval(poll));
 
+  const effectiveAutoStart = $derived(autoStart ?? auto);
+  const effectiveAutoAccept = $derived(autoAccept ?? auto);
   const shown = $derived(result?.revision ?? proposal);
   const status = $derived(note?.status ?? result?.status ?? '');
   const lines = $derived(result?.diff?.lines ?? note?.diff?.lines ?? []);
   const summary = $derived(result?.summary ?? note?.summary ?? '');
   const headline = $derived(status === 'discarded' ? '' : aiEditHeadline({ ...(result ?? {}), status }));
   const refined = $derived((result?.pass ?? note?.pass ?? 1) >= 2 || !!note?.refined_by);
+  const subagentEngine = $derived(result?.engine ?? note?.engine ?? liveEngine);
+  const subagentSkills = $derived(result?.skills?.length ? result.skills : liveSkills);
+  const subagentTools = $derived(result?.tools?.length ? result.tools : liveTools);
 
   onMount(() => {
     if (proposal) void loadNote(proposal);
-    else if (auto) void start();
+    else if (effectiveAutoStart) void start();
   });
 
   async function loadNote(rev: string) {
@@ -85,7 +106,12 @@
       try {
         const ops = await get<Op<AIEditResult>[]>('/ops?kind=ai_edit&limit=1');
         const op = ops[0];
-        if (op?.status === 'running' && op.result_json?.stage) stage = op.result_json.stage;
+        if (op?.status === 'running' && op.result_json) {
+          if (op.result_json.stage) stage = op.result_json.stage;
+          if (op.result_json.engine) liveEngine = op.result_json.engine;
+          if (op.result_json.skills?.length) liveSkills = op.result_json.skills;
+          if (op.result_json.tools?.length) liveTools = op.result_json.tools;
+        }
       } catch {
         /* the stage line is a nicety; completion still arrives */
       }
@@ -108,8 +134,8 @@
         }
       : {
           revision: targetRev,
-          auto_accept: auto,
-          export: auto,
+          auto_accept: effectiveAutoAccept,
+          export: effectiveAutoAccept,
           ...(instruction.trim() ? { instruction: instruction.trim() } : {}),
           ...(allowSpeechEdits ? { allow_speech_edits: true } : {})
         };
@@ -220,6 +246,11 @@
 
   {#if running}
     <p class="flex items-center gap-2 text-xs" role="status"><LoaderCircle class="size-4 animate-spin"/>{stage || 'Working…'}</p>
+  {/if}
+  {#if (running || shown || result) && (subagentEngine || subagentSkills.length || subagentTools.length)}
+    <p class="text-xs text-muted-foreground">
+      {#if subagentEngine}Subagent: {directorEngineName(subagentEngine)}{/if}{#if subagentSkills.length}{subagentEngine ? ' · ' : ''}Skills: {subagentSkills.join(', ')}{/if}{#if subagentTools.length}{subagentEngine || subagentSkills.length ? ' · ' : ''}Tools: {subagentTools.join(', ')}{/if}
+    </p>
   {/if}
 
   {#if headline}<p class="text-xs font-medium">{headline}</p>{/if}

@@ -281,6 +281,18 @@ export type OpResult = {
   history?: { phase?: string; stage: string; step?: number; at?: string }[];
   references?: { asset_id: string; name: string; kind: string; file_path: string; character_id?: string; scene_ids?: string[] }[];
   clips?: { scene_id: string; title: string; output_id?: string; video_path?: string }[];
+  ai_edit?: {
+    status?: string;
+    revision?: string;
+    base_revision?: string;
+    summary?: string;
+    reason?: string;
+    reasons?: string[];
+    changes?: string[];
+    engine?: string;
+    skills?: string[];
+    tools?: string[];
+  };
 };
 
 /** A picture or clip the self-check flagged (kind clip_audio: the speech check). */

@@ -607,6 +607,7 @@
     )
       return;
     if (intent.action === 'render_scene' && speechHold) return;
+    if (intent.action === 'ai_edit') return;
     autoStarted = true;
     onautostart?.();
     untrack(() => void run());
@@ -1164,7 +1165,11 @@
     {:else if intent.action === 'ai_edit'}
       <AIEditPanel
         scriptId={intent.script_id ?? ''}
-        auto={full}
+        revision={intent.composition_revision ?? ''}
+        initialInstruction={intent.instruction ?? ''}
+        initialAllowSpeechEdits={!!intent.allow_speech_edits}
+        autoStart={auto || full}
+        autoAccept={full}
         onstarted={onautostart}
         onopen={rev => (window.location.href = `/?view=edit&revision=${encodeURIComponent(rev)}`)} />
     {:else}

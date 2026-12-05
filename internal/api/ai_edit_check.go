@@ -141,6 +141,34 @@ func instructionPermitsSpeechOrTimingEdit(instruction string) bool {
 	return false
 }
 
+func normalizeAIEditFades(m *composition.Manifest) []string {
+	warnings := []string{}
+	clampTrack := func(clips []composition.Clip) {
+		for i := range clips {
+			c := &clips[i]
+			if c.Duration <= 0 || c.FadeIn < 0 || c.FadeOut < 0 || c.FadeIn+c.FadeOut <= c.Duration {
+				continue
+			}
+			oldIn, oldOut := c.FadeIn, c.FadeOut
+			scale := c.Duration / (oldIn + oldOut)
+			newIn := math.Floor(oldIn*scale*1000) / 1000
+			newOut := math.Floor(oldOut*scale*1000) / 1000
+			if newIn+newOut > c.Duration {
+				if newOut >= newIn {
+					newOut = math.Max(0, math.Floor((c.Duration-newIn)*1000)/1000)
+				} else {
+					newIn = math.Max(0, math.Floor((c.Duration-newOut)*1000)/1000)
+				}
+			}
+			c.FadeIn, c.FadeOut = newIn, newOut
+			warnings = append(warnings, fmt.Sprintf("clamped fades on clip %s (%.3gs + %.3gs → %.3gs + %.3gs to fit %.3gs)", c.ID, oldIn, oldOut, c.FadeIn, c.FadeOut, c.Duration))
+		}
+	}
+	clampTrack(m.Clips)
+	clampTrack(m.Audio)
+	return warnings
+}
+
 func checkAIEditProposalWithOptions(base, proposal composition.Manifest, mediaSeconds map[string]float64, allowed map[string]bool, allowSpeechEdits bool, instruction string) ([]string, []string) {
 	reasons := []string{}
 	warnings := []string{}
@@ -183,6 +211,17 @@ func checkAIEditProposalWithOptions(base, proposal composition.Manifest, mediaSe
 				add("clip %s speed %v must be between 0.5 and 2.0", c.ID, c.Speed)
 			} else if spd != 1 {
 				addSpeechOrWarn("clip %s plays at speed %v; only normal speed keeps the speech timing", c.ID, spd)
+			}
+			if c.Volume != nil && (*c.Volume < 0 || *c.Volume > 1) {
+				add("clip %s audio volume %.3g must be between 0 and 1", c.ID, *c.Volume)
+			}
+			if c.FadeIn < 0 || c.FadeOut < 0 {
+				add("clip %s fades (fade_in %.3gs, fade_out %.3gs) must be >= 0", c.ID, c.FadeIn, c.FadeOut)
+			}
+			if c.Start < 0 || c.Trim < 0 || c.Duration <= 0 {
+				add("clip %s needs start >= 0, trim >= 0, and duration > 0", c.ID)
+			} else if proposal.Duration > 0 && c.Start+c.Duration > proposal.Duration+0.002 {
+				add("clip %s ends at %.3fs, after the end of the video (%.3fs)", c.ID, c.Start+c.Duration, proposal.Duration)
 			}
 			if length, ok := mediaSeconds[c.AssetID]; ok && length > 0 && c.Trim+c.Duration*spd > length+aiEditMediaSlack {
 				add("media exceeded: clip %s uses %.2f s of its media (from %.2f s for %.2f s) but the media is %.2f s long", c.ID, c.Trim+c.Duration*spd, c.Trim, c.Duration, length)

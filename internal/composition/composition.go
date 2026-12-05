@@ -210,8 +210,11 @@ func Save(root, project string, m Manifest, sources map[string]string) (string, 
 			if c.Start+c.Duration > m.Duration+0.002 {
 				return fmt.Errorf("clip %s ends at %.3fs, after the end of the video (%.3fs); lengthen the video or shorten the clip", c.ID, c.Start+c.Duration, m.Duration)
 			}
-			if (c.Volume != nil && !(*c.Volume >= 0 && *c.Volume <= 1)) || !(c.FadeIn >= 0 && c.FadeOut >= 0 && c.FadeIn+c.FadeOut <= c.Duration) {
-				return fmt.Errorf("audio volume must be 0–1 and fades must fit within the clip")
+			if c.Volume != nil && !(*c.Volume >= 0 && *c.Volume <= 1) {
+				return fmt.Errorf("clip %s audio volume %.3g must be between 0 and 1", c.ID, *c.Volume)
+			}
+			if !(c.FadeIn >= 0 && c.FadeOut >= 0 && c.FadeIn+c.FadeOut <= c.Duration+0.002) {
+				return fmt.Errorf("clip %s fades (fade_in %.3gs + fade_out %.3gs) must be >= 0 and fit within duration %.3gs", c.ID, c.FadeIn, c.FadeOut, c.Duration)
 			}
 			if c.Adjustments != nil && !c.Adjustments.Valid() {
 				return fmt.Errorf("invalid framing or color adjustment")

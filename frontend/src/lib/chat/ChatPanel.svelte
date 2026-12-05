@@ -89,6 +89,7 @@
     reference_assets?: boolean;
     confirm_visuals?: boolean;
     confirm_export?: boolean;
+    ai_edit?: boolean;
   };
   let stoppingOps = $state(false);
   async function stopAutopilotOp(m: Msg) {
@@ -269,7 +270,21 @@
     if (op.status === 'succeeded') {
       if (m.op) m.op.status = 'done';
       m.video = rj.video_url;
-      m.text = `Your video is ready. ${rj.summary ? rj.summary + ' ' : ''}Watch it here, download it, or open it in the editor to change anything.`;
+      let aiEditNote = '';
+      if (rj.ai_edit) {
+        const ae = rj.ai_edit;
+        const who = ae.engine ? `${directorEngineName(ae.engine)} subagent` : 'AI editor subagent';
+        const skills = ae.skills?.length ? ` (${ae.skills.join(', ')})` : '';
+        if (ae.status === 'accepted') {
+          const detail = ae.changes?.length ? ae.changes.join(', ') : ae.summary;
+          aiEditNote = ` ${who}${skills} applied polish${detail ? `: ${detail}.` : '.'}`;
+        } else if (ae.status === 'rejected' || ae.status === 'failed') {
+          aiEditNote = ` ${who}${skills} proposal was not kept${ae.reason ? ` (${ae.reason})` : ''}; exported the joined cut as-is.`;
+        } else if (ae.status === 'skipped') {
+          aiEditNote = ` ${who} skipped${ae.reason ? ` (${ae.reason})` : ''}.`;
+        }
+      }
+      m.text = `Your video is ready. ${rj.summary ? rj.summary + ' ' : ''}${aiEditNote ? aiEditNote + ' ' : ''}Watch it here, download it, or open it in the editor to change anything.`;
       m.chips = [
         { label: 'Edit this video', href: `/?view=edit&script_id=${encodeURIComponent(rj.script_id ?? '')}` },
         { label: 'All videos', href: '/render' }
@@ -456,11 +471,14 @@
       (run.confirm_export !== undefined ? run.confirm_export : checkpoints);
     const prepareRefs =
       !!run.keyframes_only || shouldConfirmVisuals || !!run.character_pictures || (!run.join_only && mode === 'full');
+    const includeAIEdit =
+      mode !== 'manual' && !run.videos_only && !run.keyframes_only && run.ai_edit !== false;
     const effectiveRun: VideoRun = {
       ...run,
       ...(prepareRefs ? { character_pictures: true, reference_assets: true } : {}),
       ...(shouldConfirmVisuals ? { confirm_visuals: true } : {}),
       ...(shouldConfirmExport ? { confirm_export: true } : {}),
+      ...(includeAIEdit ? { ai_edit: true } : {}),
       ...(mode === 'full' ? { character_pictures: true, reference_assets: true } : {})
     };
     const m: Msg = run.keyframes_only
@@ -474,7 +492,9 @@
       : run.join_only
         ? {
             role: 'assistant',
-            text: 'Starting: joining approved clips, adding captions, and exporting final video…',
+            text: includeAIEdit
+              ? 'Starting: joining approved clips, delegating polish to the AI editor subagent (HyperFrames & earshot skills), and exporting final video…'
+              : 'Starting: joining approved clips, adding captions, and exporting final video…',
             op: { id: randomId(), label: 'Exporting final video', status: 'running' },
             autopilotScript: key,
             run: effectiveRun

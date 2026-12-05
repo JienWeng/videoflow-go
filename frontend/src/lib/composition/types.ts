@@ -169,6 +169,9 @@ export type AIEditNote = {
 export type AIEditResult = {
   stage: string;
   status?: 'proposed' | 'accepted' | 'rejected' | 'unchanged';
+  engine?: string;
+  skills?: string[];
+  tools?: string[];
   revision?: string;
   base_revision: string;
   summary?: string;
