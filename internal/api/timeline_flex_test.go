@@ -255,7 +255,7 @@ func TestPhase2InstructionTighteningSpeedSpeechUnknownLang404AndCleanup(t *testi
 
 	// 2. Speed-aware speech check: media length and caption timing scale by clip.Speed.
 	base := composition.Manifest{
-		Version:  1, Width: 720, Height: 1280, FPS: 24, Duration: 6,
+		Version: 1, Width: 720, Height: 1280, FPS: 24, Duration: 6,
 		Clips:    []composition.Clip{{ID: "c1", AssetID: "a1", Start: 0, Trim: 0, Duration: 6, Speed: 1}},
 		Captions: []composition.Cue{{ID: "cap1", UtteranceID: "line-1", Start: 1.5, End: 3.0, Text: "Hello!", Timing: timingHeard}},
 	}

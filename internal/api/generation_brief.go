@@ -12,32 +12,32 @@ import (
 )
 
 type generationBrief struct {
-	StorytellingID     string          `json:"storytelling_id,omitempty"`
-	BriefVersion       int             `json:"brief_version,omitempty"`
-	BriefConfirmed     bool            `json:"brief_confirmed,omitempty"`
-	StyleFingerprint   string          `json:"style_fingerprint,omitempty"`
-	Tone               string          `json:"tone,omitempty"`
-	Audience           string          `json:"audience,omitempty"`
-	Platform           string          `json:"platform,omitempty"`
-	Resolution         string          `json:"resolution,omitempty"`
-	FirstImageOnly     bool            `json:"first_image_only,omitempty"`
-	PresetID           string          `json:"style_preset_id,omitempty"`
-	CreativePreset     *presets.Preset `json:"creative_preset,omitempty"`
-	Idea               string          `json:"idea"`
-	TargetDuration     int             `json:"target_duration"`
-	SceneCount         int             `json:"scene_count"`
-	Style              string          `json:"style"`
-	AspectRatio        string          `json:"aspect_ratio"`
-	Language           string          `json:"language"`
-	ConversationMode   string          `json:"conversation_mode"`
-	Music              string          `json:"music,omitempty"`
-	Instruction        string          `json:"instruction"`
-	CharacterIDs       []string        `json:"character_ids"`
-	CreateCharacters   bool            `json:"create_characters"`
-	CharacterNotes     string          `json:"character_notes,omitempty"`
-	ReferenceAssetIDs  []string        `json:"reference_asset_ids,omitempty"`
-	LocationIDs        []string        `json:"location_ids,omitempty"`
-	LocationNotes      string          `json:"location_notes,omitempty"`
+	StorytellingID    string          `json:"storytelling_id,omitempty"`
+	BriefVersion      int             `json:"brief_version,omitempty"`
+	BriefConfirmed    bool            `json:"brief_confirmed,omitempty"`
+	StyleFingerprint  string          `json:"style_fingerprint,omitempty"`
+	Tone              string          `json:"tone,omitempty"`
+	Audience          string          `json:"audience,omitempty"`
+	Platform          string          `json:"platform,omitempty"`
+	Resolution        string          `json:"resolution,omitempty"`
+	FirstImageOnly    bool            `json:"first_image_only,omitempty"`
+	PresetID          string          `json:"style_preset_id,omitempty"`
+	CreativePreset    *presets.Preset `json:"creative_preset,omitempty"`
+	Idea              string          `json:"idea"`
+	TargetDuration    int             `json:"target_duration"`
+	SceneCount        int             `json:"scene_count"`
+	Style             string          `json:"style"`
+	AspectRatio       string          `json:"aspect_ratio"`
+	Language          string          `json:"language"`
+	ConversationMode  string          `json:"conversation_mode"`
+	Music             string          `json:"music,omitempty"`
+	Instruction       string          `json:"instruction"`
+	CharacterIDs      []string        `json:"character_ids"`
+	CreateCharacters  bool            `json:"create_characters"`
+	CharacterNotes    string          `json:"character_notes,omitempty"`
+	ReferenceAssetIDs []string        `json:"reference_asset_ids,omitempty"`
+	LocationIDs       []string        `json:"location_ids,omitempty"`
+	LocationNotes     string          `json:"location_notes,omitempty"`
 }
 
 func (s *Server) effectiveStyle(projectID, choice string) (string, bool) {

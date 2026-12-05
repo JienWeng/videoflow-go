@@ -156,6 +156,7 @@ func Load(root, project, revision string) (Manifest, error) {
 	}
 	return m, e
 }
+
 // ValidateManifest normalizes optional defaults and validates all structural, timing,
 // transition, audio, overlay, adjustment, caption, text, and variant fields on m.
 func ValidateManifest(m *Manifest) error {
