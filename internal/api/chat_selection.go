@@ -87,6 +87,7 @@ func selectedChatActionAllowed(kind, action string) bool {
 		"create_scene", "merge_scenes", "rename_episode", "conversationalize_scenes",
 		"auto_assign_voices", "update_voice_preferences", "update_style", "update_settings",
 		"undo_edit", "cancel_op", "cancel_render_job", "steer_op",
+		"generate_image", "generate_storyboards", "style_ingest", "run_selfcheck", "accept_selfcheck",
 		"edit_timeline", "generate_captions", "localize_captions", "generate_voiceover",
 		"accept_ai_edit", "discard_ai_edit", "listen_composition", "export_composition", "update_brand",
 		standInAction, aiEditAction, setSoundModeAction, approveClipsAction:
@@ -99,7 +100,7 @@ func selectedChatActionAllowed(kind, action string) bool {
 			action == "audit_storyboard" || action == "storyboard" || action == "select_storyboard" ||
 			action == "generate_shots" || action == "generate_scenes" || action == "delete_scene" ||
 			action == "manage_scene_cast" || action == "manage_asset_link" || action == "create_shot" ||
-			action == "delete_shot" || action == "reorder_shots" || action == "update_spoken_lines" ||
+			action == "merge_shots" || action == "delete_shot" || action == "reorder_shots" || action == "update_spoken_lines" ||
 			action == "fit_script" || action == "fit_script_duration" || action == "generate_assets" ||
 			action == "plan_assets" || action == "set_scene_background" ||
 			action == speechRepairAction || action == makeVoiceTracksAction

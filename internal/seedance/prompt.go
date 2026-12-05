@@ -135,7 +135,19 @@ func (c Clip) chineseModel() bool {
 	return strings.Contains(strings.ToLower(c.Family), "seedance")
 }
 
+func hasJapaneseKana(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) {
+			return true
+		}
+	}
+	return false
+}
+
 func hasHan(s string) bool {
+	if hasJapaneseKana(s) {
+		return false
+	}
 	for _, r := range s {
 		if unicode.Is(unicode.Han, r) {
 			return true
@@ -150,6 +162,14 @@ func hasHan(s string) bool {
 func (c Clip) chineseDraft() bool {
 	if !c.chineseModel() {
 		return false
+	}
+	if hasJapaneseKana(c.Style) || hasJapaneseKana(c.Summary) {
+		return false
+	}
+	for _, sh := range c.Shots {
+		if hasJapaneseKana(sh.Action) {
+			return false
+		}
 	}
 	if hasHan(c.Summary) {
 		return true
@@ -314,7 +334,7 @@ func (c Clip) say(line func(string, ...any), shot int) {
 	}
 	for _, l := range c.Lines {
 		text := strings.TrimSpace(l.Text)
-		if pinned := l.Shot >= 1 && l.Shot <= len(c.Shots); text == "" || strings.Contains(shown, text) || (pinned && l.Shot != shot) || (!pinned && shot != 0) {
+		if pinned := l.Shot >= 1 && l.Shot <= len(c.Shots); text == "" || lineShownInAction(shown, text) || (pinned && l.Shot != shot) || (!pinned && shot != 0) {
 			continue
 		}
 		text = SpokenText(text)
@@ -331,9 +351,9 @@ func (c Clip) say(line func(string, ...any), shot int) {
 		case c.omni():
 			line("%s", c.omniLine(l, who, how, language, text))
 		case c.timed() && how != "":
-			line("%s's line (%s): %q", who, how, text)
+			line(`%s's line (%s): "%s"`, who, how, text)
 		case c.timed():
-			line("%s's line: %q", who, text)
+			line(`%s's line: "%s"`, who, text)
 		case l.Speaker == "":
 			line("Voice-over%s: {%s}", marked(language), text)
 		default:
@@ -362,7 +382,7 @@ func (c Clip) omniLine(l Line, who, how, language, text string) string {
 	if how != "" {
 		how = " (" + how + ")"
 	}
-	return fmt.Sprintf("%s%s says%s%s: %q", when, who, in, how, text)
+	return fmt.Sprintf(`%s%s says%s%s: "%s"`, when, who, in, how, text)
 }
 
 // seconds writes a time with at most one decimal.
@@ -486,11 +506,18 @@ func marked(language string) string {
 func join(sep string, parts ...string) string {
 	kept := []string{}
 	for _, part := range parts {
-		if part = strings.TrimRight(strings.TrimSpace(part), ".,; "); part != "" {
+		if part = strings.TrimRight(strings.TrimSpace(part), ".,; 。！？；"); part != "" {
 			kept = append(kept, part)
 		}
 	}
 	return strings.Join(kept, sep)
+}
+
+func lineShownInAction(shown, text string) bool {
+	if strings.Contains(shown, `"`+text+`"`) || strings.Contains(shown, "{"+text+"}") || strings.Contains(shown, "“"+text+"”") {
+		return true
+	}
+	return len([]rune(text)) >= 6 && strings.Contains(shown, text)
 }
 
 func composeChinese(c Clip) string {
@@ -571,7 +598,7 @@ func (c Clip) sayChinese(line func(string, ...any), shot int) {
 	}
 	for _, l := range c.Lines {
 		text := strings.TrimSpace(l.Text)
-		if pinned := l.Shot >= 1 && l.Shot <= len(c.Shots); text == "" || strings.Contains(shown, text) || (pinned && l.Shot != shot) || (!pinned && shot != 0) {
+		if pinned := l.Shot >= 1 && l.Shot <= len(c.Shots); text == "" || lineShownInAction(shown, text) || (pinned && l.Shot != shot) || (!pinned && shot != 0) {
 			continue
 		}
 		text = SpokenText(text)
@@ -585,14 +612,16 @@ func (c Clip) sayChinese(line func(string, ...any), shot int) {
 		}
 		how = join("，", how, c.Tone)
 		mark := ""
-		if m := marked(language); m != "" {
+		if strings.EqualFold(strings.TrimSpace(language), "english") {
+			mark = "（英语）"
+		} else if m := marked(language); m != "" {
 			mark = "（" + strings.TrimPrefix(m, " in ") + "）"
 		}
 		switch {
 		case c.timed() && how != "":
-			line("%s台词（%s）：%q", who, how, text)
+			line(`%s台词（%s）："%s"`, who, how, text)
 		case c.timed():
-			line("%s台词：%q", who, text)
+			line(`%s台词："%s"`, who, text)
 		case l.Speaker == "":
 			line("旁白%s：{%s}", mark, text)
 		default:
@@ -621,7 +650,9 @@ func (c Clip) speechChinese(line func(string, ...any)) {
 		return
 	}
 	inZH := ""
-	if m := marked(language); m != "" {
+	if lang := strings.TrimSpace(language); strings.EqualFold(lang, "english") {
+		inZH = "使用英语"
+	} else if m := marked(language); m != "" {
 		inZH = "使用" + strings.TrimPrefix(m, " in ")
 	}
 	tailNote := "最后一句台词在片尾最后一秒前自然说完。"
@@ -664,21 +695,52 @@ func sentence(text string) string {
 		return text
 	}
 	last, _ := utf8.DecodeLastRuneInString(text)
-	if strings.ContainsRune(".!?\"”。！？", last) {
+	if strings.ContainsRune(".!?\"”。！？；", last) {
 		return text
+	}
+	if hasHan(text) {
+		return text + "。"
 	}
 	return text + "."
 }
 
-// brief keeps the leading whole sentences of a description within limit characters.
+// brief keeps the leading whole sentences or clauses of a description within limit runes.
 func brief(text string, limit int) string {
 	text = strings.Join(strings.Fields(text), " ")
-	if len(text) <= limit {
+	if limit <= 0 {
+		return ""
+	}
+	runes := []rune(text)
+	if len(runes) <= limit {
 		return text
 	}
-	cut := strings.LastIndex(text[:limit], ". ")
-	if cut < limit/3 {
-		cut = strings.LastIndex(text[:limit], " ")
+	window := string(runes[:limit])
+	cut := -1
+	for _, sep := range []string{"。", "！", "？", "；", ". "} {
+		if i := strings.LastIndex(window, sep); i >= 0 {
+			end := i + len(sep)
+			if sep == ". " {
+				end = i + 1
+			}
+			if end > cut {
+				cut = end
+			}
+		}
 	}
-	return text[:cut]
+	minBreak := len(window) / 3
+	if cut < minBreak {
+		clauseCut := -1
+		for _, sep := range []string{"，", ", ", "; ", " "} {
+			if i := strings.LastIndex(window, sep); i > clauseCut {
+				clauseCut = i
+			}
+		}
+		if clauseCut >= minBreak {
+			cut = clauseCut
+		}
+	}
+	if cut <= 0 {
+		return strings.TrimRight(window, " .,;，；")
+	}
+	return strings.TrimSpace(window[:cut])
 }

@@ -388,7 +388,14 @@ func selfCheckCorrection(change string) string {
 // storyboard. Uploaded pictures are the user's own and are never checked automatically.
 func (a *autopilotRunner) autopilotPictureTargets(ctx context.Context) []*selfCheckTarget {
 	targets, seen := []*selfCheckTarget{}, map[string]bool{}
+	var skipCompleted map[string]bool
+	if a.body.ResyncExport && len(a.body.SceneIDs) == 0 {
+		skipCompleted = a.completedSceneSet()
+	}
 	for _, scene := range a.scenes {
+		if skipCompleted[scene.ID] {
+			continue
+		}
 		for _, id := range models.IDList(scene.CharacterIDsJSON) {
 			c, err := a.s.database.GetCharacter(id)
 			if err != nil || c.ProjectID == nil || *c.ProjectID != a.project {
@@ -407,6 +414,9 @@ func (a *autopilotRunner) autopilotPictureTargets(ctx context.Context) []*selfCh
 		}
 	}
 	for i := range a.scenes {
+		if skipCompleted[a.scenes[i].ID] {
+			continue
+		}
 		for _, refID := range a.s.sceneBoundAssets(&a.scenes[i]) {
 			if seen[refID] {
 				continue
@@ -425,6 +435,9 @@ func (a *autopilotRunner) autopilotPictureTargets(ctx context.Context) []*selfCh
 		}
 	}
 	for i := range a.scenes {
+		if skipCompleted[a.scenes[i].ID] {
+			continue
+		}
 		state, err := a.s.sceneReferenceState(ctx, &a.scenes[i])
 		if err != nil {
 			continue
@@ -645,7 +658,7 @@ func (s *Server) replaceSceneAssetRef(projectID, oldID, newID string) {
 // scenes now use is checked (an unchanged one is not checked twice). It never makes a
 // clip again; it returns the flagged clips the user has not kept.
 func (a *autopilotRunner) checkClips(ctx context.Context) []selfCheckFlag {
-	if !a.body.FullAuto {
+	if !a.body.FullAuto || a.body.JoinOnly {
 		return nil
 	}
 	visualCheck := a.s.selfCheckMode() != "off"
@@ -729,13 +742,25 @@ func (s *Server) flaggedPictures(projectID string, chars []models.Character, sce
 			current[id] = c.Name + "’s picture"
 		}
 	}
+	assets, _ := s.database.ListAssets(projectID) // no readable assets means nothing flagged
+	assetByID := make(map[string]models.Asset, len(assets))
+	for _, a := range assets {
+		assetByID[a.ID] = a
+	}
 	sceneOf := map[string]string{}
-	for _, sc := range scenes {
+	for i := range scenes {
+		sc := &scenes[i]
+		activeBoard := ""
+		if state, err := s.sceneReferenceState(context.Background(), sc); err == nil {
+			activeBoard, _ = state["active_storyboard_id"].(string)
+		}
 		for _, id := range models.IDList(sc.AssetIDsJSON) {
+			if a, ok := assetByID[id]; ok && a.Type == "storyboard" && activeBoard != "" && id != activeBoard {
+				continue
+			}
 			current[id], sceneOf[id] = "“"+sc.Title+"” picture", sc.ID
 		}
 	}
-	assets, _ := s.database.ListAssets(projectID) // no readable assets means nothing flagged
 	out := []selfCheckFlag{}
 	for _, a := range assets {
 		label, ok := current[a.ID]

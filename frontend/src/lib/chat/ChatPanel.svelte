@@ -138,6 +138,10 @@
         script_id: m.run.script_id,
         join_only: true
       });
+      return;
+    }
+    if (m.checkpoint === 'steered_pause') {
+      void startVideos({ ...m.run });
     }
   }
   async function applyAutopilotOutcome(m: Msg, op: Op) {
@@ -479,7 +483,7 @@
       ...(shouldConfirmVisuals ? { confirm_visuals: true } : {}),
       ...(shouldConfirmExport ? { confirm_export: true } : {}),
       ...(includeAIEdit ? { ai_edit: true } : {}),
-      ...(mode === 'full' ? { character_pictures: true, reference_assets: true } : {})
+      ...(mode === 'full' && !run.join_only ? { character_pictures: true, reference_assets: true } : {})
     };
     const m: Msg = run.keyframes_only
       ? {
@@ -824,6 +828,7 @@
     editProposal?: { base: string; manifest: CompositionManifest; changes: string[]; applied?: boolean; error?: string };
     role: 'user' | 'assistant';
     autoRun?: boolean;
+    autoExecuted?: boolean;
     autopilotOp?: string;
     autopilotScript?: string;
     video?: string;
@@ -2370,24 +2375,24 @@
       // A reply that asks waits for the answer: its button never starts by itself.
       const asking = isAsking(intent.decision);
       if (intent.action === 'finish_video' && intent.script_id && mode === 'full' && !asking && !intent.steps?.length) {
-        messages.push({ role: 'assistant', text: intent.reply, dismissed: true, intent, surface: r.surface });
+        messages.push({ role: 'assistant', text: intent.reply, dismissed: true, autoExecuted: true, intent, surface: r.surface });
         void startAutopilot(intent.script_id);
         return;
       }
       // Already done by the assistant (free, nothing deleted): show what it said and refresh the canvas.
       if (intent.action === 'clear_failed_videos' && !intent.steps?.length) {
-        messages.push({ role: 'assistant', text: intent.reply, dismissed: true, intent, surface: r.surface });
+        messages.push({ role: 'assistant', text: intent.reply, dismissed: true, autoExecuted: true, intent, surface: r.surface });
         void onmutate?.();
         void refreshChips();
         return;
       }
       if (intent.action === 'render_scenes' && intent.scene_ids?.length && mode === 'full' && !asking && !intent.steps?.length) {
-        messages.push({ role: 'assistant', text: intent.reply, dismissed: true, intent, surface: r.surface });
+        messages.push({ role: 'assistant', text: intent.reply, dismissed: true, autoExecuted: true, intent, surface: r.surface });
         void startScenes(intent.scene_ids);
         return;
       }
       if (intent.action === 'generate_storyboards' && intent.script_id && mode !== 'manual' && !asking && !intent.steps?.length) {
-        messages.push({ role: 'assistant', text: intent.reply, dismissed: true, intent, surface: r.surface });
+        messages.push({ role: 'assistant', text: intent.reply, dismissed: true, autoExecuted: true, intent, surface: r.surface });
         void startKeyframes(intent.script_id);
         return;
       }
@@ -2442,7 +2447,7 @@
 </script>
 
 {#snippet activeActionBody(m: Msg)}
-            {#if !editing && m.intent?.action === 'finish_video' && m.intent.script_id && !m.dismissed}
+            {#if !editing && m.intent?.action === 'finish_video' && m.intent.script_id && !m.intent.steps?.length && !m.dismissed}
               <div class="mt-2 space-y-2">
                 {#if m.intent.needs_storyboards}
                   <div class="flex flex-wrap items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
@@ -2471,13 +2476,13 @@
                     scriptId={m.intent.script_id} /><span
                     class="text-xs text-muted-foreground">Makes every missing scene video, joins them with captions and exports. Uses video credits (making scene photos first uses picture credits only).</span></div>
               </div>
-            {:else if !editing && m.intent?.action === 'generate_storyboards' && m.intent.script_id && !m.dismissed}
+            {:else if !editing && m.intent?.action === 'generate_storyboards' && m.intent.script_id && !m.intent.steps?.length && !m.dismissed}
               <div class="mt-2 flex flex-wrap items-center gap-2"><Button
                 size="sm"
                 class="rounded-full px-4"
                 onclick={()=>{void startKeyframes(m.intent?.script_id ?? '', () => (m.dismissed = true))}}><Sparkles class="size-3.5" />Make all scene photos</Button><span
                   class="text-xs text-muted-foreground">Generates the opening photo for each scene so you can review framing before paying for video. Picture credits only.</span></div>
-            {:else if !editing && m.intent?.action === 'render_scenes' && m.intent.scene_ids?.length && !m.dismissed}
+            {:else if !editing && m.intent?.action === 'render_scenes' && m.intent.scene_ids?.length && !m.intent.steps?.length && !m.dismissed}
               <ScenesCard
                 scenes={m.intent.scenes ?? []}
                 needsStoryboards={!!m.intent.needs_storyboards}
@@ -2486,7 +2491,7 @@
                 onRecheck={() => void recheckStoryboards(m)}
                 rechecking={recheckingStoryboards}
                 onstart={()=>{void startScenes(m.intent?.scene_ids ?? [], () => (m.dismissed = true))}} />
-            {:else if !editing && (m.intent?.action === 'check_video' || m.intent?.action === 'stop_waiting') && m.intent.job_id && !m.dismissed}
+            {:else if !editing && (m.intent?.action === 'check_video' || m.intent?.action === 'stop_waiting') && m.intent.job_id && !m.intent.steps?.length && !m.dismissed}
               <StuckVideo
                 jobId={m.intent.job_id}
                 service={m.intent.service}
@@ -2499,7 +2504,7 @@
                   void refreshChips();
                   offerMakeAgain(check, m.intent?.scene_title ?? '');
                 }} />
-            {:else if !editing && m.intent?.action === 'switch_video_service' && m.intent.video_switch && !m.dismissed}
+            {:else if !editing && m.intent?.action === 'switch_video_service' && m.intent.video_switch && !m.intent.steps?.length && !m.dismissed}
               <VideoSwitchCard
                 choice={m.intent.video_switch}
                 onswitched={text => {
@@ -2524,6 +2529,7 @@
                     {
                       script_id: run.script_id,
                       scene_ids: run.scene_ids,
+                      videos_only: run.videos_only,
                       keyframes_only: run.keyframes_only,
                       resync_export: run.resync_export
                     },
@@ -2534,7 +2540,7 @@
             {:else if !editing && m.intent && m.intent.action !== 'unknown' && !m.dismissed}
               <ActionCard
                 auto={!!m.autoRun&&autoMode}
-                full={!!m.autoRun&&mode==='full'}
+                full={mode==='full'}
                 onautostart={()=>m.autoRun=false}
                 onbusy={v => (m.cardBusy = v)}
                 intent={m.intent}
@@ -2547,7 +2553,7 @@
                 onsuggest={(text) => { input=text; focusComposer(); }}
               />
               <IconTip icon={X} label="Dismiss proposal" tip={m.cardBusy ? 'Wait for running action before dismissing' : 'Dismiss proposal'} disabled={!!m.cardBusy} class="self-start text-muted-foreground" onclick={()=>dismissProposal(m)} />
-            {:else if m.dismissed}<p
+            {:else if m.dismissed && (!m.autoExecuted || m.briefSuperseded)}<p
               class="text-xs text-muted-foreground">{m.briefSuperseded?'Earlier creative brief · updated below':'Proposal dismissed from this view.'}</p>{/if}
 {/snippet}
 

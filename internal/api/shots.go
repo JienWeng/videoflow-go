@@ -106,8 +106,8 @@ func (s *Server) handleCreateShot(w http.ResponseWriter, r *http.Request) {
 	}
 	if shot.Duration <= 0 {
 		shot.Duration = 5
-	} else if shot.Duration > 12 {
-		shot.Duration = 12
+	} else if shot.Duration > 15 {
+		shot.Duration = 15
 	}
 	if err := s.database.CreateShot(&shot); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -153,34 +153,35 @@ func (s *Server) handleUpdateShot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Snapshot revision before update.
-	oldSnap, _ := json.Marshal(shot)
-	if _, err := s.database.CreateRevision("shot", id, oldSnap); err != nil {
-		http.Error(w, "cannot save shot revision", 500)
-		return
-	}
-
+	updated := *shot
 	prevUpdated := shot.UpdatedAt
-	if err := json.Unmarshal(raw, shot); err != nil {
+	if err := json.Unmarshal(raw, &updated); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	shot.ID = id
-	shot.UpdatedAt = prevUpdated
-	if shot.SceneID == "" {
-		shot.SceneID = parent.ID
-	} else if shot.SceneID != parent.ID {
-		targetScene, terr := s.database.GetScene(shot.SceneID)
+	updated.ID = id
+	updated.UpdatedAt = prevUpdated
+	if updated.SceneID == "" {
+		updated.SceneID = parent.ID
+	} else if updated.SceneID != parent.ID {
+		targetScene, terr := s.database.GetScene(updated.SceneID)
 		if terr != nil || targetScene.ProjectID == nil || *targetScene.ProjectID != projectID {
 			http.Error(w, "target scene not found", http.StatusNotFound)
 			return
 		}
 	}
-	if shot.Duration <= 0 {
-		shot.Duration = 1
-	} else if shot.Duration > 15 {
-		shot.Duration = 15
+	if updated.Duration <= 0 {
+		updated.Duration = 1
+	} else if updated.Duration > 15 {
+		updated.Duration = 15
 	}
+	// Snapshot revision after request validation succeeds.
+	oldSnap, _ := json.Marshal(shot)
+	if _, err := s.database.CreateRevision("shot", id, oldSnap); err != nil {
+		http.Error(w, "cannot save shot revision", 500)
+		return
+	}
+	shot = &updated
 	if err := s.database.UpdateShot(shot); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -230,9 +231,10 @@ func (s *Server) handleExpandScene(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGenerateShots(w http.ResponseWriter, r *http.Request) {
+	projectID, pErr := s.activeProjectID(r.Context())
 	sceneID := chi.URLParam(r, "id")
 	scene, err := s.database.GetScene(sceneID)
-	if err != nil {
+	if pErr != nil || err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
 		http.Error(w, "scene not found", 404)
 		return
 	}
@@ -639,17 +641,27 @@ func (s *Server) handleMergeShots(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) mergeShots(projectID string, shotIDs []string) (*models.Shot, error) {
-	if len(shotIDs) < 2 {
-		return nil, fmt.Errorf("at least 2 shot_ids are required to merge")
+	seenShot := map[string]bool{}
+	uniqueIDs := make([]string, 0, len(shotIDs))
+	for _, id := range shotIDs {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" || seenShot[trimmed] {
+			continue
+		}
+		seenShot[trimmed] = true
+		uniqueIDs = append(uniqueIDs, trimmed)
 	}
-	shots := make([]*models.Shot, 0, len(shotIDs))
+	if len(uniqueIDs) < 2 {
+		return nil, fmt.Errorf("at least 2 distinct shot_ids are required to merge")
+	}
+	shots := make([]*models.Shot, 0, len(uniqueIDs))
 	var sceneID string
 	totalDur := 0
 	var prompts []string
 	assetSeen := map[string]bool{}
 	var assets []string
-	for _, id := range shotIDs {
-		sh, err := s.database.GetShot(strings.TrimSpace(id))
+	for _, id := range uniqueIDs {
+		sh, err := s.database.GetShot(id)
 		if err != nil {
 			return nil, fmt.Errorf("shot %q not found", id)
 		}

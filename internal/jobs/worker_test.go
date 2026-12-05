@@ -441,3 +441,82 @@ func TestWorkerSendsAPlannedClipsFinishedPromptUnchanged(t *testing.T) {
 		t.Fatalf("sent %q", sent)
 	}
 }
+
+func TestCancelRenderJobPreservesProviderIDAndBlocksWorkerOverwrite(t *testing.T) {
+	worker, job := workerFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"status":"completed"}`))
+	})
+	pid := "upstream-keep-1"
+	stage := "polling"
+	job.Status = models.StatusRunning
+	job.Stage = &stage
+	job.ProviderJobID = &pid
+	if err := worker.database.UpdateRenderJob(job); err != nil {
+		t.Fatal(err)
+	}
+
+	ok, err := worker.database.CancelRenderJob(job.ID, "Canceled by user.")
+	if err != nil || !ok {
+		t.Fatalf("CancelRenderJob = (%v, %v), want (true, nil)", ok, err)
+	}
+	canceledJob, err := worker.database.GetRenderJob(job.ID)
+	if err != nil || canceledJob.Status != models.StatusCanceled || canceledJob.ProviderJobID == nil || *canceledJob.ProviderJobID != pid {
+		t.Fatalf("expected canceled job preserving provider_job_id=%q, got %+v (err=%v)", pid, canceledJob, err)
+	}
+
+	canceledJob.Status = models.StatusFailed
+	updated, err := worker.database.UpdateRenderJobIfNotCanceled(canceledJob)
+	if err != nil || updated {
+		t.Fatalf("UpdateRenderJobIfNotCanceled = (%v, %v), want (false, nil)", updated, err)
+	}
+	after, _ := worker.database.GetRenderJob(job.ID)
+	if after.Status != models.StatusCanceled {
+		t.Fatalf("worker overwrite leaked status=%q, want canceled", after.Status)
+	}
+}
+
+func TestCancelDuringSubmittingMarksReconciliationRequired(t *testing.T) {
+	inCreate := make(chan struct{})
+	quit := make(chan struct{})
+	defer close(quit)
+	worker, job := workerFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/videos/models" {
+			w.Write([]byte(`{"data":[{"id":"test/video","supported_durations":[4],"supported_aspect_ratios":["16:9"]}]}`))
+			return
+		}
+		if r.URL.Path == "/videos" {
+			close(inCreate)
+			select {
+			case <-r.Context().Done():
+			case <-quit:
+			}
+			return
+		}
+		http.NotFound(w, r)
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- worker.processJob(job.ID)
+	}()
+
+	select {
+	case <-inCreate:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker never entered CreateVideo")
+	}
+
+	// Simulate mid-submission cancellation (worker holds stage='submitting').
+	if !worker.CancelJob(job.ID) {
+		t.Fatal("expected CancelJob to cancel active submitting worker")
+	}
+	<-done
+
+	saved, err := worker.database.GetRenderJob(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Status != models.StatusReconciliationRequired {
+		t.Fatalf("expected %q when canceled during submitting, got %q", models.StatusReconciliationRequired, saved.Status)
+	}
+}

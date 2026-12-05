@@ -75,6 +75,10 @@ func (c Clip) speaks() bool {
 }
 
 func (c Clip) taskInstruction() string {
+	tail := c.TailBuffer
+	if tail <= 0 {
+		tail = 1.2
+	}
 	if c.chineseModel() {
 		shotSpec := `按顺序标注“镜头1：”“镜头2：”（遵循指南不写秒数/时间戳），台词原样放进 {...}。`
 		if c.timed() {
@@ -88,7 +92,7 @@ func (c Clip) taskInstruction() string {
 		}
 		tailRule := "动作在片尾前自然收尾并留出简短定格缓冲，绝不在动作中途生硬截断。"
 		if c.Audio == Native && c.speaks() {
-			tailRule = "台词必须在片尾前至少1-1.5秒自然说完，片尾留出约1秒无台词的动作收尾与画面平稳过渡缓冲，绝不在句中或动作中途生硬截断。"
+			tailRule = fmt.Sprintf("台词必须在片尾前至少%s秒自然说完，片尾留出简短无台词的动作收尾与画面平稳过渡缓冲，绝不在句中或动作中途生硬截断。", seconds(tail))
 		}
 		return "\n\n# Your task\n" +
 			"你是 Seedance 电影导演，请严格依据 facts 用极具电影实拍质感的**简体中文**撰写电影级中文分镜提示词，忠实保留全部剧情、角色、动作、运镜与音效：\n" +
@@ -100,9 +104,9 @@ func (c Clip) taskInstruction() string {
 	}
 	speechEndRule := ""
 	if c.Audio == Native && c.speaks() {
-		speechEndRule = " All spoken lines must finish at least 1.0-1.5s before the clip ends, leaving a quiet settle beat."
+		speechEndRule = fmt.Sprintf(" All spoken lines must finish at least %ss before the clip ends, leaving a quiet settle beat.", seconds(tail))
 	}
-	return "\n\n# Your task\nWrite the one prompt for the clip described in the facts. Use every shot, in order, labelled \"Shot 1\", \"Shot 2\" and so on. Improve each shot per the playbook (specific movement, physical emotion, one camera move, sound, smooth follow-through onto a brief settle beat; for epic action/fantasy/aerial battles, direct sweeping continuous blockbuster momentum, scale, volumetric rim light, and cloud-parallax energy along one readable trajectory per shot), keeping what happens, who is in it and where." + speechEndRule + " Write in English; spoken lines stay verbatim in their own language. Say look/cast once, keep under 3,000 characters, return JSON: {\"prompt\": \"...\"}."
+	return "\n\n# Your task\nWrite one prompt for the clip in the facts. Use every shot in order (\"Shot 1\", \"Shot 2\", ...), adding specific movement, physical emotion, one camera move, sound, and smooth settle follow-through (for epic/aerial battles, sweeping momentum, scale, rim light, and cloud-parallax along one readable path per shot), keeping what happens, who is in it and where." + speechEndRule + " Write in English; keep spoken lines verbatim in their own language. Say look/cast once, keep under 3,000 characters, return JSON: {\"prompt\": \"...\"}."
 }
 
 // Brief is what the AI prompt writer is asked: the playbook for this clip, and the
@@ -327,7 +331,7 @@ func Check(c Clip, prompt string) error {
 		if text == "" {
 			continue
 		}
-		if n := strings.Count(prompt, text); c.Audio == Native && n != 1 {
+		if n := countSpokenOccurrences(prompt, text); c.Audio == Native && n != 1 {
 			return fmt.Errorf("spoken line %q appears %d times; it must appear exactly once, word for word", text, n)
 		} else if c.Audio != Native && n != 0 {
 			return fmt.Errorf("a spoken line appears in a silent clip")
@@ -343,4 +347,15 @@ func Check(c Clip, prompt string) error {
 		return fmt.Errorf("music was asked for, and the prompt rules it out")
 	}
 	return nil
+}
+
+func countSpokenOccurrences(prompt, text string) int {
+	if utf8.RuneCountInString(text) >= 6 {
+		return strings.Count(prompt, text)
+	}
+	delimited := 0
+	for _, wrapped := range []string{"{" + text + "}", `"` + text + `"`, "“" + text + "”"} {
+		delimited += strings.Count(prompt, wrapped)
+	}
+	return delimited
 }

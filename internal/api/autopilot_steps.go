@@ -308,9 +308,13 @@ func (a *autopilotRunner) summary(final bool) string {
 	if n := a.notes.keyframesReused; n > 0 {
 		parts = append(parts, fmt.Sprintf("reused %d keyframe%s", n, pluralS(n)))
 	}
-	parts = append(parts, fmt.Sprintf("made the clips of %d scene%s in story order", len(a.scenes), pluralS(len(a.scenes))))
-	if a.body.FullAuto {
-		parts = append(parts, "checked every picture and clip")
+	if a.body.JoinOnly {
+		parts = append(parts, fmt.Sprintf("used the finished clips of %d scene%s in story order", len(a.scenes), pluralS(len(a.scenes))))
+	} else {
+		parts = append(parts, fmt.Sprintf("made the clips of %d scene%s in story order", len(a.scenes), pluralS(len(a.scenes))))
+		if a.body.FullAuto {
+			parts = append(parts, "checked every picture and clip")
+		}
 	}
 	if r := a.notes.approval; r != nil {
 		parts = append(parts, fmt.Sprintf("approved %d clip%s", r.approvedCount(), pluralS(r.approvedCount())))

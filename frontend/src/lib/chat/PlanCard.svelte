@@ -25,9 +25,12 @@
   import {
     ACTION_LABELS,
     DESTRUCTIVE_ACTIONS,
+    EDITOR_PANELS,
     videoOptionLabel,
     type OpHandle
   } from './action-helpers';
+  import { latestEdit } from '$lib/composition/ai-edit';
+  import { applyVoiceSound } from '$lib/studio/speech';
   import {
     actionCostClass,
     partitionPlanSteps,
@@ -63,6 +66,7 @@
     onautopilot?: (run: {
       script_id?: string;
       scene_ids?: string[];
+      videos_only?: boolean;
       keyframes_only?: boolean;
       resync_export?: boolean;
     }) => void | Promise<void>;
@@ -101,6 +105,7 @@
         job_id: src.job_id,
         op_id: src.op_id,
         revision_id: src.revision_id,
+        batch_id: src.batch_id,
         switch_to: src.switch_to,
         sound_mode: src.sound_mode,
         music: src.music,
@@ -113,7 +118,7 @@
         pause_after_stage: src.pause_after_stage,
         skip_scene_ids: src.skip_scene_ids,
         skip_steps: src.skip_steps,
-        instruction: src.idea ?? undefined,
+        instruction: src.instruction ?? src.idea ?? undefined,
         edit_current: src.edit_current,
         character_changes: src.character_changes,
         asset_changes: src.asset_changes,
@@ -212,10 +217,15 @@
         return '/render';
       case 'open_settings':
         return '/settings';
-      case 'open_editor':
-        return step.scene_id
-          ? `/?view=edit&scene_id=${encodeURIComponent(step.scene_id)}`
-          : '/?view=edit';
+      case 'open_editor': {
+        const panel = step.editor_panel
+          ? (EDITOR_PANELS[step.editor_panel]?.panel ?? step.editor_panel)
+          : '';
+        const params = new URLSearchParams({ view: 'edit' });
+        if (step.scene_id) params.set('scene_id', step.scene_id);
+        if (panel) params.set('panel', panel);
+        return `/?${params.toString()}`;
+      }
       default:
         return null;
     }
@@ -232,8 +242,8 @@
       return { revision: m.revision ?? step.composition_revision, manifest: m };
     }
     const saved = await get<SavedComposition[]>('/compositions').catch(() => [] as SavedComposition[]);
-    if (saved.length > 0) {
-      const latest = saved[0];
+    const latest = latestEdit(saved) ?? saved[0];
+    if (latest) {
       const m = await get<CompositionManifest>(`/compositions/${encodeURIComponent(latest.revision)}`);
       return { revision: m.revision ?? latest.revision, manifest: m };
     }
@@ -339,7 +349,10 @@
         const asset = await get<Asset>(`/assets/${encodeURIComponent(step.asset_id)}`);
         const op = await runBg(
           `/assets/${encodeURIComponent(step.asset_id)}/regenerate`,
-          { expected_updated_at: asset.updated_at, replace_in_scenes: true },
+          {
+            expected_updated_at: asset.updated_at,
+            replace_in_scenes: step.asset_review?.replace_in_scenes ?? true
+          },
           'Regenerate asset',
           ctx
         );
@@ -356,8 +369,18 @@
       case 'run_selfcheck': {
         const targetId = step.output_id || step.asset_id;
         if (!targetId) throw new Error('Select a clip or image to check.');
+        let kind = 'clip';
+        if (!step.output_id && step.asset_id) {
+          const asset = await get<Asset>(`/assets/${encodeURIComponent(step.asset_id)}`);
+          if (asset.type === 'character_reference') kind = 'character_sheet';
+          else if (asset.type === 'prop' || asset.type === 'location' || asset.type === 'background') {
+            kind = 'reference_asset';
+          } else {
+            kind = 'scene_picture';
+          }
+        }
         const res = await post<Record<string, unknown>>('/selfcheck', {
-          kind: step.output_id ? 'clip' : 'storyboard',
+          kind,
           id: targetId,
           force: true
         });
@@ -534,6 +557,7 @@
         await onautopilot?.({
           script_id: step.script_id,
           scene_ids: step.scene_ids,
+          videos_only: step.action === 'render_scenes',
           keyframes_only: step.action === 'generate_storyboards',
           resync_export: step.action === 'resync_export'
         });
@@ -590,10 +614,12 @@
       }
       case 'generate_voiceover': {
         const { manifest } = await resolveManifestForStep(step);
-        const res = await post<{ items?: Array<{ asset_id: string; start: number; duration: number; original_duration?: number }> }>(
-          '/compositions/voiceover',
-          { clips: manifest.clips, mode: 'replace', speed_up: true }
-        );
+        const res = await post<{
+          items?: Array<{ asset_id: string; start: number; duration: number; original_duration?: number }>;
+          mode?: 'keep' | 'replace';
+          native_clip_ids?: string[];
+          mute_clip_ids?: string[];
+        }>('/compositions/voiceover', { clips: manifest.clips, mode: 'replace', speed_up: true });
         const existingAudio = manifest.audio.filter(a => !String(a.asset_id).startsWith('voiceover_'));
         const newAudio = (res.items ?? []).map((item, idx) => ({
           id: `voice-${Date.now()}-${idx}`,
@@ -606,9 +632,16 @@
           has_audio: true,
           volume: 1
         }));
+        const voiced = applyVoiceSound(manifest.clips, [...existingAudio, ...newAudio], {
+          mode: res.mode ?? 'replace',
+          native: res.native_clip_ids ?? [],
+          mute: res.mute_clip_ids ?? [],
+          lowerMusic: true
+        });
         const saved = await apiPost<CompositionManifest>('/compositions', {
           ...manifest,
-          audio: [...existingAudio, ...newAudio]
+          clips: voiced.clips,
+          audio: voiced.audio
         });
         return { revision: saved.revision, voiceover_count: newAudio.length };
       }
@@ -643,7 +676,7 @@
         return (op.result_json as Record<string, unknown>) ?? { revision };
       }
       case 'ai_edit': {
-        const sid = step.script_id || options?.episodes?.[0]?.script_id;
+        const sid = step.script_id || options?.episodes?.at(-1)?.script_id;
         if (!sid) throw new Error('Story script is required for AI edit.');
         const op = await runBg(
           `/scripts/${encodeURIComponent(sid)}/ai-edit`,

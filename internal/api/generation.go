@@ -46,12 +46,14 @@ func (s *Server) operation(w http.ResponseWriter, r *http.Request, op *models.Op
 	select {
 	case s.operationSlots <- struct{}{}:
 	default:
+		s.clearAutopilotOp(op.ID)
 		http.Error(w, "Three background operations are already running. Wait for Activity before starting another.", 429)
 		return
 	}
 	op.Status = models.StatusRunning
 	if err := s.database.CreateOp(op); err != nil {
 		<-s.operationSlots
+		s.clearAutopilotOp(op.ID)
 		http.Error(w, err.Error(), 500)
 		return
 	}
@@ -361,6 +363,10 @@ func (s *Server) handleGetOp(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "op not found", http.StatusNotFound)
 		return
 	}
+	if proj, perr := s.activeProjectID(r.Context()); perr == nil && op.ProjectID != nil && *op.ProjectID != proj {
+		http.Error(w, "op not found", http.StatusNotFound)
+		return
+	}
 	writeJSON(w, http.StatusOK, op)
 }
 
@@ -390,19 +396,25 @@ func (s *Server) handleCancelOp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	canceledJobs := 0
+	scopeScenes := s.opTargetScenes(op, targetProject)
 	cancelProjectRenders := func() {
 		if !body.CancelRenderJobs || targetProject == "" {
 			return
 		}
 		jobs, _ := s.database.ListRenderJobs(targetProject)
 		for _, j := range jobs {
-			if j.Active() {
-				s.cancelRenderJobBestEffort(j.ID)
-				canceledJobs++
+			if j.Status != models.StatusPending && j.Status != models.StatusRunning {
+				continue
 			}
+			if len(scopeScenes) > 0 && (j.SceneID == nil || !scopeScenes[*j.SceneID]) {
+				continue
+			}
+			s.cancelRenderJobBestEffort(j.ID)
+			canceledJobs++
 		}
 	}
 	if op.Status != models.StatusRunning {
+		s.clearAutopilotOp(op.ID)
 		cancelProjectRenders()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"op_id":                op.ID,
@@ -414,6 +426,7 @@ func (s *Server) handleCancelOp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if fn, ok := s.opCancels.Load(op.ID); ok {
+		s.clearAutopilotOp(op.ID)
 		s.broker.Publish(map[string]any{
 			"type":   "op_progress",
 			"op_id":  op.ID,
@@ -433,13 +446,7 @@ func (s *Server) handleCancelOp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Orphaned running row (for instance after a server restart): mark canceled cleanly.
-	s.autopilotMu.Lock()
-	for runKey, runOpID := range s.autopilotOps {
-		if runOpID == op.ID {
-			delete(s.autopilotOps, runKey)
-		}
-	}
-	s.autopilotMu.Unlock()
+	s.clearAutopilotOp(op.ID)
 	msg := "Stopped by user."
 	raw, _ := json.Marshal(map[string]any{"stage": "Stopped by user", "interrupted": true})
 	_ = s.database.UpdateOp(op.ID, models.StatusCanceled, raw, &msg)
@@ -469,6 +476,10 @@ func (s *Server) handleSteerOp(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "operation belongs to another project", http.StatusNotFound)
 		return
 	}
+	if op.Status != models.StatusRunning {
+		http.Error(w, "operation is no longer running", http.StatusConflict)
+		return
+	}
 	var patch opSteerPatch
 	if err := decodeJSON(w, r, &patch, 8192); err != nil {
 		http.Error(w, "invalid steer payload", http.StatusBadRequest)
@@ -476,6 +487,39 @@ func (s *Server) handleSteerOp(w http.ResponseWriter, r *http.Request) {
 	}
 	state := s.applyOpSteer(projectID, id, patch)
 	writeJSON(w, http.StatusOK, map[string]any{"op_id": id, "status": op.Status, "steer": state})
+}
+
+func (s *Server) opTargetScenes(op *models.Op, projectID string) map[string]bool {
+	scenes := map[string]bool{}
+	if op == nil {
+		return scenes
+	}
+	if op.SceneID != nil && *op.SceneID != "" {
+		scenes[*op.SceneID] = true
+	}
+	if len(op.ResultJSON) > 0 {
+		var meta struct {
+			SceneIDs []string `json:"scene_ids"`
+			ScriptID string   `json:"script_id"`
+		}
+		if json.Unmarshal(op.ResultJSON, &meta) == nil {
+			for _, sid := range meta.SceneIDs {
+				if sid != "" {
+					scenes[sid] = true
+				}
+			}
+			if len(scenes) == 0 && meta.ScriptID != "" && projectID != "" {
+				if all, err := s.database.ListScenes(projectID); err == nil {
+					for _, sc := range all {
+						if sc.ScriptID != nil && *sc.ScriptID == meta.ScriptID {
+							scenes[sc.ID] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	return scenes
 }
 
 func (s *Server) handleListOps(w http.ResponseWriter, r *http.Request) {

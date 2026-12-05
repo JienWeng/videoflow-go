@@ -449,9 +449,6 @@ func chatDirectorContext(ctx context.Context, snapshot *directorContext, message
 func (s *Server) chatIntent(ctx context.Context, turn *chatTurn, res *agents.ChatIntentResponse) map[string]interface{} {
 	body := turn.body
 	action := chatPlannedAction(turn, res)
-	// A selection is the default target, not a cage: when the user clearly asks for
-	// something else (another scene, or a project-level step), follow the request.
-	selectionApplies := body.Selected != nil && selectedChatActionAllowed(body.Selected.Kind, action)
 
 	intent := map[string]interface{}{
 		"action":      action,
@@ -469,6 +466,7 @@ func (s *Server) chatIntent(ctx context.Context, turn *chatTurn, res *agents.Cha
 	if v := strings.TrimSpace(res.Instruction); v != "" && len(v) <= 4000 && action != "generate_script" && action != "unknown" {
 		// The planner's own worked-out direction fills the button, not the user's raw words.
 		intent["idea"] = v
+		intent["instruction"] = v
 	}
 	if action == "update_character" {
 		intent["character_changes"] = chatCharacterChanges(res)
@@ -482,6 +480,8 @@ func (s *Server) chatIntent(ctx context.Context, turn *chatTurn, res *agents.Cha
 	action = s.resolveChatExtendedActions(ctx, turn, res, action, intent)
 	action = resolveChatSpeechRepair(turn, res, action, intent)
 	action = s.resolveChatAIEdit(turn, res, action, intent)
+	// Evaluate selection compatibility after action resolution/rewrites.
+	selectionApplies := body.Selected != nil && selectedChatActionAllowed(body.Selected.Kind, action)
 	action = chatGuardSelection(turn, res, action, selectionApplies, intent)
 	s.pinChatSelection(turn, res, action, selectionApplies, intent)
 	action = s.enrichChatStoryboardActions(ctx, turn, res, action, intent)
@@ -665,8 +665,8 @@ func (s *Server) applyChatCreativeBrief(turn *chatTurn, res *agents.ChatIntentRe
 }
 
 // chatCharacterChanges keeps the planner's non-empty, bounded character edits.
-func chatCharacterChanges(res *agents.ChatIntentResponse) map[string]string {
-	changes := map[string]string{}
+func chatCharacterChanges(res *agents.ChatIntentResponse) map[string]any {
+	changes := map[string]any{}
 	if c := res.CharacterChanges; c != nil {
 		if name := strings.TrimSpace(c.Name); name != "" && len(name) <= 120 {
 			changes["name"] = name
@@ -675,6 +675,18 @@ func chatCharacterChanges(res *agents.ChatIntentResponse) map[string]string {
 			if v := strings.TrimSpace(value); v != "" && len(v) <= 4000 {
 				changes[key] = v
 			}
+		}
+		if len(c.VisualRules) > 0 {
+			changes["visual_rules"] = c.VisualRules
+		}
+		if len(c.VoiceRules) > 0 {
+			changes["voice_rules"] = c.VoiceRules
+		}
+		if sd := strings.TrimSpace(c.SampleDialogue); sd != "" && len(sd) <= 4000 {
+			changes["sample_dialogue"] = sd
+		}
+		if len(c.ReferenceAssetIDs) > 0 {
+			changes["reference_asset_ids"] = c.ReferenceAssetIDs
 		}
 	}
 	return changes
@@ -1027,8 +1039,18 @@ func chatGuardSelection(turn *chatTurn, res *agents.ChatIntentResponse, action s
 			named = true
 		}
 	}
+	if action == "merge_shots" {
+		if len(res.MergeIDs) >= 2 || len(res.ShotIDs) >= 2 {
+			named = true
+		}
+	}
 	if action == "retry_render" || action == "delete_output" || action == "select_take" || action == speechRepairAction {
 		if oid, _ := intent["output_id"].(string); oid != "" && strings.TrimSpace(res.OutputID) != "" {
+			named = true
+		}
+	}
+	if action == "run_selfcheck" || action == "accept_selfcheck" {
+		if (res.OutputID != "" && intent["output_id"] != "") || (res.AssetID != "" && intent["asset_id"] != "") {
 			named = true
 		}
 	}
@@ -1282,7 +1304,7 @@ func chatMode(auto, full bool) string {
 		return "full auto: the user wants the finished video end-to-end with as few clicks as possible. For a new story they confirm the plan once; the app then makes character pictures, Scene 1 and hard-cut opening images (chained scenes skip throwaway storyboards), auto-remakes bad pictures once, renders chained videos, automatically retries a flagged speech clip OR visually bad clip once, runs ai_edit once, joins with captions and music, and exports the final video, using image and video credits. Say that confirming is the only click. Free planning and CRUD steps (insert_scenes, create_character, manage_scene_cast, manage_asset_link, create_shot, reorder_shots, reorder_scenes, update_asset) and check_video start by themselves, and finish_video, render_scenes, generate_character_references, generate_character_reference, generate_scenes, storyboard, tweak_asset, audit_storyboard, generate_assets, render_scene, render_shot, retry_render, generate_image, replace_real_people, make_voice_tracks, approve_clips and fit_script start by themselves as soon as they are ready (fit_script also saves the fitted lines); repair_clip_speech also starts by itself, but only once per clip: it is the one automatic re-render a clip whose speech the check flagged gets, and after it the clip is asked about; finishing the video also runs ai_edit once and keeps its proposal only when every check passes, and an ai_edit card starts by itself; only destructive deletes (delete_scene, delete_character, delete_shot, delete_asset, delete_episode, delete_output) and edits to a character's details wait for the user; finish_video and render_scenes first make the missing reference pictures of the scenes' characters, all at once, so never offer per-character picture buttons first. Decide every detail yourself and never ask the user to press per-scene buttons. The only questions allowed are the one plan confirmation, a destructive step, a required input that is missing, and about a flagged clip: for its speech only once its one automatic retry is done (say you already shortened the line and re-rendered it once) or when it spoke the wrong language or nothing; any other question is overruled and the step goes ahead."
 	}
 	if auto {
-		return "auto: free steps (review images first — insert_scenes, create_character, manage_scene_cast, manage_asset_link, create_shot, reorder_shots, reorder_scenes, update_asset, refine_scene, refine_shot, generate_shots, plan_assets, set_scene_background, check_video, approve_clips) and opening image prep (generate_character_references, generate_character_reference, storyboard, generate_storyboards, tweak_asset) start by themselves so opening photos are ready fast, and ai_edit also starts automatically to delegate the local AI editor subagent with HyperFrames & earshot skills (producing a non-destructive proposal the user accepts or discards), while ALWAYS pausing before any video rendering (render_scene, render_scenes, finish_video) so the user can review and tweak pictures, backgrounds, and start/end transitions before spending video credits. Steps that render or delete things (delete_scene, delete_character, delete_shot, delete_asset, delete_episode, delete_output) still wait for the user's click, and so does fit_script (the user sees the script before and after and chooses), and so does repair_clip_speech (the user sees the shorter lines and the price of the new clip, then chooses); say so. Decide details yourself and do not ask for confirmation of free or opening-image steps."
+		return "auto: free steps (review images first — insert_scenes, create_character, manage_scene_cast, manage_asset_link, create_shot, reorder_shots, reorder_scenes, update_asset, refine_scene, refine_shot, generate_shots, plan_assets, set_scene_background, check_video, approve_clips, export_composition) and opening image prep (generate_character_references, generate_character_reference, storyboard, generate_storyboards, tweak_asset) start by themselves so opening photos are ready fast, and ai_edit also starts automatically (proposing a non-destructive edit for user review on standalone ai_edit, and auto-accepting & exporting during Autopilot join/export when every check passes), while ALWAYS pausing before any video rendering (render_scene, render_scenes, finish_video) so the user can review and tweak pictures, backgrounds, and start/end transitions before spending video credits. Steps that render or delete things (delete_scene, delete_character, delete_shot, delete_asset, delete_episode, delete_output) still wait for the user's click, and so does update_character (check the rewritten details first), and so does provider-switching set_sound_mode, and so does fit_script (the user sees the script before and after and chooses), and so does repair_clip_speech (the user sees the shorter lines and the price of the new clip, then chooses); say so. Decide details yourself and do not ask for confirmation of free or opening-image steps."
 	}
 	return "manual: every step waits for the user to press its button (planning, images, backgrounds, and video renders), except approve_clips, which starts by itself when the user asks to approve the videos; say you are approving them now."
 }

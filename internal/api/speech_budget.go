@@ -293,7 +293,7 @@ func planSpeech(scene *models.Scene, lines []SpokenLine, shots []models.Shot, un
 		if !c.RoomForMusic {
 			c.Room += " (no moment without speech)"
 		}
-		if c.Seconds >= 4 {
+		if c.Seconds >= 3 {
 			switch {
 			case c.Free+1e-9 < speech.MinTailBuffer:
 				c.Verdict = worstVerdict(c.Verdict, speech.TooLong)

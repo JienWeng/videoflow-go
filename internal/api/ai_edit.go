@@ -382,6 +382,9 @@ func (s *Server) runAIEdit(ctx context.Context, project, scriptID, opID string, 
 		return result, fmt.Errorf("the AI edit was not kept: %s", strings.Join(reasons, "; "))
 	}
 
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	stage("Saving the proposal")
 	revision, unchanged, err := s.saveAIEditProposal(project, proposal.Manifest, sources, media)
 	if err != nil {
@@ -408,6 +411,9 @@ func (s *Server) runAIEdit(ctx context.Context, project, scriptID, opID string, 
 	s.broker.Publish(map[string]any{"type": "ai_edit_proposed", "revision": revision, "project_id": project})
 	if !body.AutoAccept {
 		return result, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
 	}
 	decidedBy := body.DecidedBy
 	if decidedBy == "" {

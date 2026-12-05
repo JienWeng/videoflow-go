@@ -133,9 +133,10 @@ func (s *Server) handleCharacterRefSheets(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleCharacterBible(w http.ResponseWriter, r *http.Request) {
+	projectID, pErr := s.activeProjectID(r.Context())
 	id := chi.URLParam(r, "id")
 	c, err := s.database.GetCharacter(id)
-	if err != nil {
+	if pErr != nil || err != nil || c.ProjectID == nil || *c.ProjectID != projectID {
 		http.Error(w, "character not found", http.StatusNotFound)
 		return
 	}

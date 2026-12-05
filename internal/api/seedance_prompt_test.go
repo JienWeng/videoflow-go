@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"videoflow-go/internal/models"
+	"videoflow-go/internal/seedance"
 )
 
 // What a planned scene clip asks the video service for: the scene's own
@@ -321,5 +322,22 @@ func TestAIWrittenChinesePromptAcceptedForSeedance(t *testing.T) {
 	}
 	if gotEn, byEn := run("gemini", "gemini-omni-1.2-flash", true); byEn != "ai" || gotEn != enPrompt || len(gotSystems) != 1 || !strings.Contains(gotSystems[0], "Write in English") {
 		t.Fatalf("gemini-omni-1.2-flash unexpected result: by=%s", byEn)
+	}
+}
+
+func TestPullOmniLinesBeforeTailUpdatesShotBoundary(t *testing.T) {
+	shots := []seedance.Shot{{Seconds: 3}, {Seconds: 3}}
+	lines := []seedance.Line{
+		{Speaker: "A", Text: "First", Shot: 1, At: 0.5, Until: 2.0},
+		{Speaker: "B", Text: "Second", Shot: 2, At: 4.5, Until: 5.8},
+	}
+	// Clip is 6s, TailBuffer 0.8s -> limit 5.2s; pulling Second earlier pushes it to 3.9s (Shot 2),
+	// and when tight enough (TailBuffer 3.2s -> limit 2.8s), pulls Second into Shot 1 (< 3s).
+	pulled := pullOmniLinesBeforeTail(lines, 6.0, 3.2, shots)
+	if pulled[1].At >= 3.0 {
+		t.Fatalf("expected second line pulled below 3s boundary, got At=%.2f", pulled[1].At)
+	}
+	if pulled[1].Shot != 1 {
+		t.Fatalf("expected pulled line Shot updated to 1 across shot boundary, got %d", pulled[1].Shot)
 	}
 }

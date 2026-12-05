@@ -17,7 +17,7 @@ test('actionCostClass mirrors backend cost tiers', () => {
   assert.equal(actionCostClass('regenerate_asset'), 'visual');
   assert.equal(actionCostClass('render_scene'), 'paid');
   assert.equal(actionCostClass('resync_export'), 'paid');
-  assert.equal(actionCostClass('export_composition'), 'paid');
+  assert.equal(actionCostClass('export_composition'), 'free');
   assert.equal(actionCostClass('delete_scene'), 'destructive');
   assert.equal(actionCostClass('delete_output'), 'destructive');
 });
@@ -29,19 +29,27 @@ test('3-mode confirmation policy pauses and auto-runs accurately', () => {
   assert.equal(shouldAutoRunAction('render_scene', 'manual', false), false);
   assert.equal(shouldAutoRunAction('delete_scene', 'manual', false), false);
 
-  // Auto mode auto-runs free + visual, pauses on paid + destructive + generate_script.
+  // Auto mode auto-runs free + visual, pauses on paid + destructive + generate_script + fit_script + update_character.
   assert.equal(shouldAutoRunAction('create_scene', 'auto', false), true);
   assert.equal(shouldAutoRunAction('update_spoken_lines', 'auto', false), true);
   assert.equal(shouldAutoRunAction('storyboard', 'auto', false), true);
   assert.equal(shouldAutoRunAction('tweak_asset', 'auto', false), true);
+  assert.equal(shouldAutoRunAction('export_composition', 'auto', false), true);
+  assert.equal(shouldAutoRunAction('fit_script', 'auto', false), false);
+  assert.equal(shouldAutoRunAction('update_character', 'auto', false), false);
+  assert.equal(shouldAutoRunAction('set_sound_mode', 'auto', false, { videoSwitch: true }), false);
+  assert.equal(shouldAutoRunAction('set_sound_mode', 'auto', false, { videoSwitch: false }), true);
   assert.equal(shouldAutoRunAction('render_scene', 'auto', false), false);
   assert.equal(shouldAutoRunAction('resync_export', 'auto', false), false);
   assert.equal(shouldAutoRunAction('delete_scene', 'auto', false), false);
   assert.equal(shouldAutoRunAction('generate_script', 'auto', false), false);
 
-  // Full auto runs free + visual + paid ("paid also just go only"), pausing ONLY on destructive or generate_script.
+  // Full auto runs free + visual + paid ("paid also just go only"), pausing ONLY on destructive, generate_script, update_character, or videoSwitch.
   assert.equal(shouldAutoRunAction('create_scene', 'full', false), true);
   assert.equal(shouldAutoRunAction('storyboard', 'full', false), true);
+  assert.equal(shouldAutoRunAction('fit_script', 'full', false), true);
+  assert.equal(shouldAutoRunAction('update_character', 'full', false), false);
+  assert.equal(shouldAutoRunAction('set_sound_mode', 'full', false, { videoSwitch: true }), false);
   assert.equal(shouldAutoRunAction('render_scene', 'full', false), true);
   assert.equal(shouldAutoRunAction('render_scenes', 'full', false), true);
   assert.equal(shouldAutoRunAction('finish_video', 'full', false), true);

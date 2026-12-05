@@ -3,6 +3,7 @@ package seedance
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func narrated(family string) Clip {
@@ -396,7 +397,7 @@ func TestTailBufferFlowsIntoPromptsWithinBudgets(t *testing.T) {
 	if len(sysZH) > 12000 {
 		t.Fatalf("seedance-2.0 system prompt exceeded 12000 chars: %d", len(sysZH))
 	}
-	if !strings.Contains(sysZH, "1-1.5秒") || !strings.Contains(factsZH, `"end_buffer"`) || !strings.Contains(factsZH, `"ending_settle"`) {
+	if !strings.Contains(sysZH, "至少1.2秒") || !strings.Contains(factsZH, `"end_buffer"`) || !strings.Contains(factsZH, `"ending_settle"`) {
 		t.Fatalf("Seedance brief missing end_buffer/ending_settle: sys=%s facts=%s", sysZH, factsZH)
 	}
 	if strings.Contains(factsZH, `"at"`) {
@@ -414,7 +415,7 @@ func TestTailBufferFlowsIntoPromptsWithinBudgets(t *testing.T) {
 	if len(sysOmni) > 12000 {
 		t.Fatalf("gemini-omni system prompt exceeded 12000 chars: %d", len(sysOmni))
 	}
-	if !strings.Contains(sysOmni, "1.0-1.5s before the clip ends") || !strings.Contains(factsOmni, `"end_buffer"`) {
+	if !strings.Contains(sysOmni, "at least 1.2s before the clip ends") || !strings.Contains(factsOmni, `"end_buffer"`) {
 		t.Fatalf("Omni brief missing end buffer guidance: sys=%s facts=%s", sysOmni, factsOmni)
 	}
 }
@@ -534,5 +535,71 @@ func TestChineseComposeFallbackForChineseSeedanceClips(t *testing.T) {
 	promptSilent := Compose(cSilent)
 	if !strings.Contains(promptSilent, "无音频，纯画面。") || Check(cSilent, promptSilent) != nil {
 		t.Fatalf("Chinese silent Compose invalid:\n%s", promptSilent)
+	}
+}
+
+func TestSeedancePromptPhase1ARegressions(t *testing.T) {
+	// 1. brief() on long unbroken Chinese text never panics and stays UTF-8 valid.
+	longZH := strings.Repeat("玄铁战甲披肩赤焰红袍墨发飞扬眼神凌厉", 20)
+	gotBrief := brief(longZH, 40)
+	if gotBrief == "" || !utf8.ValidString(gotBrief) || len([]rune(gotBrief)) > 40 {
+		t.Fatalf("invalid brief truncation: %q", gotBrief)
+	}
+
+	// 2. hasHan excludes Japanese text containing Hiragana/Katakana so Japanese Kanji scripts stay non-Chinese.
+	jp := Clip{
+		Family:  "seedance-2.0",
+		Summary: "東京の夜明け、桜が舞う",
+		Shots:   []Shot{{Seconds: 4, Action: "東京駅で待つ"}},
+	}
+	if jp.chineseDraft() || hasHan("東京へ行く") {
+		t.Fatalf("Japanese draft misclassified as Chinese")
+	}
+
+	// 3. speechChinese names English when a Chinese Seedance clip speaks English.
+	zhWithEn := Clip{
+		Family:   "seedance-2.0",
+		Summary:  "霓虹街头对话",
+		Language: "English",
+		Audio:    Native,
+		Shots:    []Shot{{Seconds: 5, Action: "两人对视"}},
+		Lines:    []Line{{Speaker: "Mei", Text: "No way.", Shot: 1}},
+	}
+	pEn := Compose(zhWithEn)
+	if !strings.Contains(pEn, "使用英语") || !strings.Contains(pEn, "Mei说（英语）：{No way.}") {
+		t.Fatalf("expected English marking in Chinese Seedance prompt:\n%s", pEn)
+	}
+
+	// 4. Short lines (e.g. "No", "好") are not dropped by substring matches inside longer shot descriptions,
+	//    and Chinese join/sentence avoid doubled Chinese periods.
+	shortLine := Clip{
+		Family:   "seedance-2.0",
+		Style:    "电影级光影。",
+		Summary:  "正好走到门前。",
+		Language: "Mandarin",
+		Audio:    Native,
+		Shots:    []Shot{{Seconds: 4, Action: "正好站在门口犹豫"}},
+		Lines:    []Line{{Speaker: "林", Text: "好", Shot: 1}},
+	}
+	pShort := Compose(shortLine)
+	if !strings.Contains(pShort, "林说：{好}") || strings.Contains(pShort, "。。") || strings.Contains(pShort, "门前.") {
+		t.Fatalf("short line or Chinese punctuation broken:\n%s", pShort)
+	}
+	if err := Check(shortLine, pShort); err != nil {
+		t.Fatalf("Check rejected valid short-line Chinese prompt: %v\n%s", err, pShort)
+	}
+
+	// 5. Timed dialogue with inner double quotes is preserved verbatim for Check.
+	quoted := Clip{
+		Family:   "seedance-2.5",
+		Summary:  "Two detectives confer",
+		Language: "English",
+		Audio:    Native,
+		Shots:    []Shot{{Seconds: 5, Action: "They whisper across the table"}},
+		Lines:    []Line{{Speaker: "Det", Text: `He wrote "run" on it.`, Shot: 1}},
+	}
+	pQuoted := Compose(quoted)
+	if err := Check(quoted, pQuoted); err != nil {
+		t.Fatalf("Check rejected timed dialogue containing quotes: %v\n%s", err, pQuoted)
 	}
 }

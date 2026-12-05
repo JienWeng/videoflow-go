@@ -228,11 +228,19 @@ func (s *Server) selectedCompleteScenePlan(jobs []models.RenderJob, sceneID stri
 	}
 	sel := s.selectedSceneClipJobs(jobs)[sceneID]
 	if len(sel) > 0 {
+		sceneDur := 0
+		if sc, gerr := s.database.GetScene(sceneID); gerr == nil && sc.Duration > 0 {
+			sceneDur = sc.Duration
+		} else if shs, serr := s.database.ListShots(sceneID); serr == nil {
+			for _, sh := range shs {
+				sceneDur += sh.Duration
+			}
+		}
 		out := make([]item, 0, len(sel))
 		for i, j := range sel {
 			_, u, single, _ := scenePlanUnit(j)
 			if single {
-				u = renderUnit{Index: i}
+				u = renderUnit{Index: i, Length: sceneDur}
 			}
 			out = append(out, item{j, u})
 		}
@@ -305,6 +313,10 @@ func (s *Server) handleSceneCompositionDraft(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, 200, draft)
 }
 func (s *Server) buildScriptCompositionDraft(ctx context.Context, project, scriptID string) (composition.Manifest, int, error) {
+	return s.buildScriptCompositionDraftForScenes(ctx, project, scriptID, nil)
+}
+
+func (s *Server) buildScriptCompositionDraftForScenes(ctx context.Context, project, scriptID string, onlySceneIDs map[string]bool) (composition.Manifest, int, error) {
 	scripts, e := s.database.ListScripts(project)
 	var script *models.Script
 	if e == nil {
@@ -327,6 +339,9 @@ func (s *Server) buildScriptCompositionDraft(ctx context.Context, project, scrip
 	for i := range scenes {
 		scene := &scenes[i]
 		if scene.ScriptID == nil || *scene.ScriptID != script.ID {
+			continue
+		}
+		if onlySceneIDs != nil && !onlySceneIDs[scene.ID] {
 			continue
 		}
 		draft, e := s.sceneCompositionDraft(ctx, scene)

@@ -351,5 +351,9 @@ func (g *videoGeneration) finish(script *models.Script, scenes []models.Scene, s
 		sceneIDs = append(sceneIDs, scene.ID)
 	}
 	raw, _ := json.Marshal(map[string]any{"project_id": g.project, "script_id": script.ID, "scene_ids": sceneIDs, "stages": g.stages, "status": "ready_to_render", "storyboards_made": storyboardsMade, "cast_character_ids": g.cast, "character_reference_ids": g.characterReferences, "story_asset_ids": g.storyAssets, "story_assets": g.assetDecisions, "automatic_assets": true, "character_references": true, "brief": g.brief, "media_routes": g.routes})
-	return g.s.database.UpdateOp(g.op.ID, "succeeded", raw, nil)
+	if err := g.s.database.UpdateOp(g.op.ID, "succeeded", raw, nil); err != nil {
+		return err
+	}
+	g.s.broker.Publish(map[string]any{"type": "op_done", "op_id": g.op.ID, "kind": g.op.Kind, "status": models.StatusSucceeded, "scene_id": g.op.SceneID, "output_id": g.op.OutputID, "project_id": g.project})
+	return nil
 }

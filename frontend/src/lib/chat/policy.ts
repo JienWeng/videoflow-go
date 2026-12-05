@@ -208,8 +208,7 @@ export const PAID_ACTION_SET = new Set<string>([
   'repair_clip_speech',
   'make_voice_tracks',
   'generate_voiceover',
-  'generate_script',
-  'export_composition'
+  'generate_script'
 ]);
 
 export const VISUAL_ACTION_SET = new Set<string>([
@@ -248,19 +247,30 @@ export function actionCostClass(action: string): ActionCostClass {
 
 /**
  * Determine whether an action runs automatically on card mount:
- * - asking / unknown / navigation / generate_script: always pause for confirmation.
+ * - asking / unknown / navigation / generate_script / update_character: always pause for confirmation.
  * - destructive: ALWAYS pause in all modes.
  * - manual: pause (no auto-execution).
- * - auto: auto-run free + visual prep; pause on paid & destructive.
- * - full: auto-run free + visual + paid ("paid also just go only"); pause only on destructive or generate_script.
+ * - auto: auto-run free + visual prep; pause on paid, destructive, fit_script, and provider-switching set_sound_mode.
+ * - full: auto-run free + visual + paid; pause only on destructive, generate_script, update_character, or provider-switching set_sound_mode.
  */
-export function shouldAutoRunAction(action: string, mode: ChatMode, asking = false): boolean {
-  if (asking || !action || action === 'unknown' || action === 'generate_script') return false;
+export function shouldAutoRunAction(
+  action: string,
+  mode: ChatMode,
+  asking = false,
+  opts?: { videoSwitch?: boolean }
+): boolean {
+  if (asking || !action || action === 'unknown' || action === 'generate_script' || action === 'update_character') {
+    return false;
+  }
+  if (action === 'set_sound_mode' && opts?.videoSwitch) return false;
   if (NAVIGATION_OR_CHECK_ACTIONS.has(action)) return false;
   const cls = actionCostClass(action);
   if (cls === 'destructive') return false;
   if (mode === 'manual') return false;
-  if (mode === 'auto') return cls === 'free' || cls === 'visual';
+  if (mode === 'auto') {
+    if (action === 'fit_script') return false;
+    return cls === 'free' || cls === 'visual';
+  }
   return cls === 'free' || cls === 'visual' || cls === 'paid';
 }
 

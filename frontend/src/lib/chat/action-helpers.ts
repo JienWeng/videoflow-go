@@ -135,7 +135,10 @@ export const ACTION_LABELS: Record<string, string> = {
   open_editor: 'Open video editor',
   open_voices: 'Open voices',
   watch_videos: 'Open videos',
-  open_settings: 'Open settings'
+  open_settings: 'Open settings',
+  check_video: 'Check video status',
+  stop_waiting: 'Stop waiting for render',
+  switch_video_service: 'Switch video service'
 };
 
 export const DESTRUCTIVE_ACTIONS = new Set([

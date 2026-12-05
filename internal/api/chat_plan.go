@@ -117,7 +117,7 @@ func chatActionCostClass(action string) string {
 	case "delete_scene", "delete_character", "delete_shot", "delete_asset", "delete_episode", "delete_output":
 		return "destructive"
 	case "render_scene", "render_scenes", "render_shot", "retry_render", "finish_video", "resync_export",
-		"repair_clip_speech", "make_voice_tracks", "generate_voiceover", "generate_script", "export_composition":
+		"repair_clip_speech", "make_voice_tracks", "generate_voiceover", "generate_script":
 		return "paid"
 	case "generate_image", "generate_character_reference", "generate_character_references",
 		"replace_real_people", "storyboard", "generate_storyboards", "tweak_asset", "regenerate_asset",
@@ -205,14 +205,31 @@ func (s *Server) resolveChatExtendedActions(ctx context.Context, turn *chatTurn,
 		intent["target_language"] = strings.TrimSpace(res.TargetLanguage)
 	}
 	if res.CharacterChanges != nil {
-		if len(res.CharacterChanges.VisualRules) > 0 || len(res.CharacterChanges.VoiceRules) > 0 ||
-			strings.TrimSpace(res.CharacterChanges.SampleDialogue) != "" || len(res.CharacterChanges.ReferenceAssetIDs) > 0 {
-			intent["character_extra_changes"] = map[string]any{
-				"visual_rules":        res.CharacterChanges.VisualRules,
-				"voice_rules":         res.CharacterChanges.VoiceRules,
-				"sample_dialogue":     res.CharacterChanges.SampleDialogue,
-				"reference_asset_ids": res.CharacterChanges.ReferenceAssetIDs,
+		var merged map[string]any
+		if existing, ok := intent["character_changes"].(map[string]any); ok && existing != nil {
+			merged = existing
+		} else {
+			merged = map[string]any{}
+			if c := chatCharacterChanges(res); len(c) > 0 {
+				for k, v := range c {
+					merged[k] = v
+				}
 			}
+		}
+		if len(res.CharacterChanges.VisualRules) > 0 {
+			merged["visual_rules"] = res.CharacterChanges.VisualRules
+		}
+		if len(res.CharacterChanges.VoiceRules) > 0 {
+			merged["voice_rules"] = res.CharacterChanges.VoiceRules
+		}
+		if sd := strings.TrimSpace(res.CharacterChanges.SampleDialogue); sd != "" && len(sd) <= 4000 {
+			merged["sample_dialogue"] = sd
+		}
+		if len(res.CharacterChanges.ReferenceAssetIDs) > 0 {
+			merged["reference_asset_ids"] = res.CharacterChanges.ReferenceAssetIDs
+		}
+		if len(merged) > 0 {
+			intent["character_changes"] = merged
 		}
 	}
 
@@ -332,8 +349,9 @@ func (s *Server) resolveChatPlanSteps(ctx context.Context, turn *chatTurn, res *
 	if len(res.Steps) == 0 {
 		return
 	}
-	limit := min(8, len(res.Steps))
+	limit := min(12, len(res.Steps))
 	steps := make([]map[string]any, 0, limit)
+	episodes := s.seriesEpisodes(turn.projectID)
 	for i := 0; i < limit; i++ {
 		st := res.Steps[i]
 		act := canonicalChatAction(st.Action)
@@ -356,10 +374,16 @@ func (s *Server) resolveChatPlanSteps(ctx context.Context, turn *chatTurn, res *
 			}
 		}
 		if st.ScriptID == "" && st.EpisodeNumber > 0 {
-			eps := turn.episodes
-			if st.EpisodeNumber <= len(eps) {
-				st.ScriptID = eps[st.EpisodeNumber-1].ScriptID
+			if st.EpisodeNumber <= len(episodes) {
+				st.ScriptID = episodes[st.EpisodeNumber-1].ScriptID
 			}
+		}
+		if act == aiEditAction && st.ScriptID == "" {
+			st.ScriptID = chatEpisodeScript(turn.scenes, episodes, &agents.ChatIntentResponse{
+				ScriptID:      st.ScriptID,
+				EpisodeNumber: st.EpisodeNumber,
+				SceneID:       st.SceneID,
+			})
 		}
 		raw, _ := json.Marshal(st)
 		var m map[string]any
@@ -649,6 +673,18 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 		}
 		add := strings.ToLower(strings.TrimSpace(st.Operation)) != "remove"
 		for _, sid := range sceneIDs {
+			sc, err := s.database.GetScene(sid)
+			if err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+				return nil, nil, fmt.Errorf("scene not found")
+			}
+		}
+		for _, cid := range charIDs {
+			ch, err := s.database.GetCharacter(cid)
+			if err != nil || ch.ProjectID == nil || *ch.ProjectID != projectID {
+				return nil, nil, fmt.Errorf("character not found")
+			}
+		}
+		for _, sid := range sceneIDs {
 			if e := s.snapshotSceneEntry(sid); e != nil {
 				undo = append(undo, *e)
 			}
@@ -905,6 +941,10 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 		if st.SceneID == "" {
 			return nil, nil, fmt.Errorf("scene_id is required")
 		}
+		sc, err := s.database.GetScene(st.SceneID)
+		if err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+			return nil, nil, fmt.Errorf("scene not found")
+		}
 		if e := s.snapshotSceneEntry(st.SceneID); e != nil {
 			undo = append(undo, *e)
 		}
@@ -913,7 +953,7 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 		var cam, mv *string
 		if st.ShotDetails != nil {
 			if st.ShotDetails.Duration > 0 {
-				dur = min(12, st.ShotDetails.Duration)
+				dur = min(15, st.ShotDetails.Duration)
 			}
 			if c := strings.TrimSpace(st.ShotDetails.Camera); c != "" {
 				cam = &c
@@ -1011,6 +1051,10 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 		if st.SceneID == "" || len(st.ShotIDs) < 2 {
 			return nil, nil, fmt.Errorf("scene_id and at least 2 shot_ids are required")
 		}
+		sc, err := s.database.GetScene(st.SceneID)
+		if err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+			return nil, nil, fmt.Errorf("scene not found")
+		}
 		if e := s.snapshotSceneEntry(st.SceneID); e != nil {
 			undo = append(undo, *e)
 		}
@@ -1065,7 +1109,19 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 
 	case "manage_asset_link":
 		add := strings.ToLower(strings.TrimSpace(st.Operation)) != "detach"
+		a, aerr := s.database.GetAsset(st.AssetID)
+		if aerr != nil || a.ProjectID == nil || *a.ProjectID != projectID {
+			return nil, nil, fmt.Errorf("asset not found")
+		}
 		if st.ShotID != "" {
+			sh, serr := s.database.GetShot(st.ShotID)
+			if serr != nil {
+				return nil, nil, fmt.Errorf("shot not found")
+			}
+			sc, cerr := s.database.GetScene(sh.SceneID)
+			if cerr != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+				return nil, nil, fmt.Errorf("shot not found")
+			}
 			if e := s.snapshotShotEntry(st.ShotID); e != nil {
 				undo = append(undo, *e)
 			}
@@ -1081,12 +1137,12 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 			return map[string]any{"shot_id": st.ShotID, "asset_id": st.AssetID}, undo, nil
 		}
 		if st.SceneID != "" {
+			sc, err := s.database.GetScene(st.SceneID)
+			if err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+				return nil, nil, fmt.Errorf("scene not found")
+			}
 			if e := s.snapshotSceneEntry(st.SceneID); e != nil {
 				undo = append(undo, *e)
-			}
-			sc, err := s.database.GetScene(st.SceneID)
-			if err != nil {
-				return nil, nil, err
 			}
 			if err := s.database.SetSceneReference(projectID, sc.ID, st.AssetID, add, "", sc.UpdatedAt); err != nil {
 				return nil, nil, err
@@ -1104,13 +1160,21 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 		if st.AssetID == "" || len(sceneIDs) == 0 {
 			return nil, nil, fmt.Errorf("asset_id and scene_id(s) are required")
 		}
+		a, aerr := s.database.GetAsset(st.AssetID)
+		if aerr != nil || a.ProjectID == nil || *a.ProjectID != projectID {
+			return nil, nil, fmt.Errorf("asset not found")
+		}
+		checkedScenes := make([]*models.Scene, 0, len(sceneIDs))
 		for _, sid := range sceneIDs {
-			if e := s.snapshotSceneEntry(sid); e != nil {
-				undo = append(undo, *e)
-			}
 			sc, err := s.database.GetScene(sid)
-			if err != nil {
-				return nil, nil, err
+			if err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+				return nil, nil, fmt.Errorf("scene not found")
+			}
+			checkedScenes = append(checkedScenes, sc)
+		}
+		for _, sc := range checkedScenes {
+			if e := s.snapshotSceneEntry(sc.ID); e != nil {
+				undo = append(undo, *e)
 			}
 			replaceID := ""
 			for _, bid := range s.sceneBoundAssets(sc) {
@@ -1133,16 +1197,16 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 		if st.SceneID == "" || st.AssetID == "" {
 			return nil, nil, fmt.Errorf("scene_id and asset_id are required")
 		}
-		if e := s.snapshotSceneEntry(st.SceneID); e != nil {
-			undo = append(undo, *e)
-		}
 		sc, err := s.database.GetScene(st.SceneID)
-		if err != nil {
-			return nil, nil, err
+		if err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+			return nil, nil, fmt.Errorf("scene not found")
 		}
 		a, err := s.database.GetAsset(st.AssetID)
-		if err != nil {
-			return nil, nil, err
+		if err != nil || a.ProjectID == nil || *a.ProjectID != projectID {
+			return nil, nil, fmt.Errorf("asset not found")
+		}
+		if e := s.snapshotSceneEntry(st.SceneID); e != nil {
+			undo = append(undo, *e)
 		}
 		setSceneTransitionStoryboard(sc)
 		if _, err := s.attachStoryboard(sc, []models.Asset{*a}); err != nil {
@@ -1320,19 +1384,44 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 		return map[string]any{"output_id": updated.ID, "selected": true}, undo, nil
 
 	case "accept_selfcheck":
-		kind, id := "output", st.OutputID
-		if id == "" && st.AssetID != "" {
-			kind, id = "asset", st.AssetID
-		}
-		if id == "" {
+		if st.OutputID == "" && st.AssetID == "" {
 			return nil, nil, fmt.Errorf("output_id or asset_id is required")
 		}
-		target, err := s.selfCheckTarget(projectID, kind, id)
-		if err != nil {
-			return nil, nil, err
+		var kind, id string
+		var target *selfCheckTarget
+		var rec *selfCheckRecord
+		if st.OutputID != "" {
+			id = st.OutputID
+			for _, k := range []string{selfCheckClip, selfCheckClipAudio} {
+				if t, terr := s.selfCheckTarget(projectID, k, id); terr == nil {
+					if r := t.stored(); r != nil {
+						kind, target, rec = k, t, r
+						if !r.passes() {
+							break
+						}
+					}
+				}
+			}
+		} else {
+			id = st.AssetID
+			a, aerr := s.database.GetAsset(id)
+			if aerr != nil || a.ProjectID == nil || *a.ProjectID != projectID {
+				return nil, nil, errSelfCheckNotFound
+			}
+			kind = selfCheckScenePicture
+			if a.Type == "character_reference" {
+				kind = selfCheckCharacterSheet
+			} else if a.Type == "prop" || isLocationType(a.Type) {
+				kind = selfCheckReferenceAsset
+			}
+			var err error
+			target, err = s.selfCheckTarget(projectID, kind, id)
+			if err != nil {
+				return nil, nil, err
+			}
+			rec = target.stored()
 		}
-		rec := target.stored()
-		if rec == nil {
+		if target == nil || rec == nil {
 			return nil, nil, fmt.Errorf("no self-check record to accept")
 		}
 		now := time.Now().UTC()
@@ -1380,7 +1469,10 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 		return map[string]any{"approval": report}, undo, nil
 
 	case "undo_edit":
-		revID := st.RevisionID
+		revID := strings.TrimSpace(st.RevisionID)
+		if revID == "" {
+			revID = strings.TrimSpace(st.BatchID)
+		}
 		if revID == "" {
 			if revs, err := s.database.ListRecentRevisions(20); err == nil {
 				for _, r := range revs {
@@ -1413,8 +1505,19 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 		if st.JobID == "" {
 			return nil, nil, fmt.Errorf("job_id is required")
 		}
+		job, err := s.database.GetRenderJob(st.JobID)
+		if err != nil || job.ProjectID == nil || *job.ProjectID != projectID {
+			return nil, nil, fmt.Errorf("render job not found")
+		}
+		if job.Status == models.StatusReconciliationRequired {
+			return nil, nil, fmt.Errorf("render job has an uncertain upstream request; use Check again or Stop waiting")
+		}
 		s.cancelRenderJobBestEffort(st.JobID)
-		return map[string]any{"job_id": st.JobID, "status": models.StatusCanceled}, undo, nil
+		status := job.Status
+		if fresh, ferr := s.database.GetRenderJob(st.JobID); ferr == nil {
+			status = fresh.Status
+		}
+		return map[string]any{"job_id": st.JobID, "status": status}, undo, nil
 
 	case "steer_op":
 		if st.OpID == "" {
@@ -1429,7 +1532,22 @@ func (s *Server) executeFreePlanStep(ctx context.Context, projectID string, st a
 		return map[string]any{"op_id": st.OpID, "steer": state}, undo, nil
 
 	case "set_music":
-		return map[string]any{"music": st.Music}, undo, nil
+		music := strings.TrimSpace(st.Music)
+		if music == "" {
+			music = "none"
+		}
+		scenes, _ := s.database.ListScenes(projectID)
+		episodes := s.seriesEpisodes(projectID)
+		batch, reply := s.chatSetMusic(ctx, scenes, episodes, &agents.ChatIntentResponse{
+			ScriptID:      st.ScriptID,
+			EpisodeNumber: st.EpisodeNumber,
+			SceneID:       st.SceneID,
+			Music:         music,
+		})
+		if len(batch) == 0 && !strings.HasPrefix(reply, "Music is now off") && !strings.HasPrefix(reply, "Music for episode") {
+			return nil, nil, fmt.Errorf("%s", reply)
+		}
+		return map[string]any{"music": st.Music, "scenes": batch, "reply": reply}, undo, nil
 
 	case "clear_failed_videos":
 		cleared, _ := s.database.ClearFailedRenders(projectID)

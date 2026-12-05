@@ -129,17 +129,15 @@ func (w *WorkerPool) processJob(jobID string) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	if job.Status == models.StatusSucceeded || job.Status == models.StatusFailed || job.Status == models.StatusReconciliationRequired {
+	if job.Status == models.StatusSucceeded || job.Status == models.StatusFailed || job.Status == models.StatusReconciliationRequired || job.Status == models.StatusCanceled {
 		return nil
 	}
 	if (job.ProviderJobID == nil || *job.ProviderJobID == "") && job.Stage != nil && *job.Stage == "submitting" {
 		job.Status = models.StatusReconciliationRequired
 		message := "The video service may have received this request but never confirmed it. Press Check again, or Stop waiting to make the scene again."
 		job.Error = &message
-		return w.database.UpdateRenderJob(job)
-	}
-	if job.Status == models.StatusCanceled {
-		return nil
+		_, err = w.database.UpdateRenderJobIfNotCanceled(job)
+		return err
 	}
 	ctx, cancel := context.WithTimeout(w.ctx, 30*time.Minute)
 	w.cancelMu.Lock()
@@ -171,8 +169,13 @@ func (w *WorkerPool) updateJobProgress(job *models.RenderJob, status, stage, pro
 	job.Status = status
 	job.Stage = &stage
 	job.Progress = &progress
-	if err := w.database.UpdateRenderJob(job); err != nil {
+	updated, err := w.database.UpdateRenderJobIfNotCanceled(job)
+	if err != nil {
 		return err
+	}
+	if !updated {
+		job.Status = models.StatusCanceled
+		return context.Canceled
 	}
 	w.broker.Publish(map[string]any{"type": "job_updated", "job_id": job.ID, "status": status, "stage": stage, "progress": progress, "project_id": job.ProjectID})
 	if status == models.StatusSucceeded && job.ProjectID != nil {
@@ -200,7 +203,7 @@ func (w *WorkerPool) recordJobOutcome(job *models.RenderJob, resultErr error) {
 		return
 	}
 	if errors.Is(resultErr, context.Canceled) {
-		if w.ctx.Err() == nil && job.Status != models.StatusCanceled {
+		if w.ctx.Err() == nil && job.Status != models.StatusCanceled && job.Status != models.StatusReconciliationRequired {
 			msg := "Canceled by user."
 			job.Error = &msg
 			if err := w.updateJobProgress(job, models.StatusCanceled, models.StatusCanceled, msg); err != nil {
@@ -290,17 +293,19 @@ func (w *WorkerPool) submitRender(ctx context.Context, job *models.RenderJob, cl
 
 	id, e := client.CreateVideo(ctx, upstreamPayload)
 	if e != nil {
-		if errors.Is(e, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-			return false, context.Canceled
-		}
 		var rejected *providers.HTTPError
 		if errors.As(e, &rejected) && rejected.Status >= 400 && rejected.Status < 500 && rejected.Status != 408 && rejected.Status != 409 {
 			return false, e
 		}
+		// ClaimRenderSubmission already set stage='submitting'. Even on cancellation, the HTTP POST
+		// may have reached the provider, so require reconciliation instead of silently canceling.
 		job.Status = models.StatusReconciliationRequired
 		message := "The video service may have received this request but never confirmed it. Press Check again, or Stop waiting to make the scene again. (" + e.Error() + ")"
+		if errors.Is(e, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			message = "Stopped while sending this video request; the video service may still have received it. Press Check again, or Stop waiting to make the scene again."
+		}
 		job.Error = &message
-		if saveErr := w.database.UpdateRenderJob(job); saveErr != nil {
+		if _, saveErr := w.database.UpdateRenderJobIfNotCanceled(job); saveErr != nil {
 			return false, saveErr
 		}
 		return false, e
@@ -568,7 +573,7 @@ func (w *WorkerPool) pollRender(ctx context.Context, job *models.RenderJob, clie
 			if errors.Is(e, context.Canceled) || ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if status == models.StatusFailed {
+			if status == models.StatusFailed || status == "canceled" || status == "cancelled" || status == "expired" {
 				job.Status = models.StatusFailed
 				return e
 			}
@@ -591,7 +596,7 @@ func (w *WorkerPool) pollRender(ctx context.Context, job *models.RenderJob, clie
 		switch status {
 		case "completed":
 			return w.saveRenderOutputs(ctx, job, client, len(urls))
-		case models.StatusFailed:
+		case models.StatusFailed, "canceled", "cancelled", "expired":
 			job.Status = models.StatusFailed
 			return fmt.Errorf("Provider video job %s", status)
 		case models.StatusPending, models.StatusRunning:

@@ -53,7 +53,7 @@ const (
 const TightShare = 0.9
 
 // MinTailBuffer is the shortest acceptable non-speaking settle tail at the end of a
-// speaking clip (>= 4 s) before cutting to the next scene.
+// speaking clip (>= 3 s) before cutting to the next scene.
 const MinTailBuffer = 0.8
 
 // TailBuffer is the target non-speaking completion buffer kept at the end of a clip so

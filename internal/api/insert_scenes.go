@@ -150,7 +150,7 @@ func (s *Server) handleInsertScenes(w http.ResponseWriter, r *http.Request) {
 	}
 	existingCast, briefCastIDs := s.insertEpisodeCast(project, episodeScenes)
 	brief.CharacterIDs = briefCastIDs
-	brief.CreateCharacters = len(brief.CharacterIDs) < 24
+	brief.CreateCharacters = len(brief.CharacterIDs) < 8
 
 	var scriptTitle, scriptSummary string
 	if scriptID != "" {
@@ -401,7 +401,7 @@ func (s *Server) insertEpisodeCast(project string, episodeScenes []models.Scene)
 	summaries := []agents.InsertCastSummary{}
 	ids := []string{}
 	add := func(c models.Character) {
-		if seen[c.ID] || len(ids) >= 24 {
+		if seen[c.ID] || len(ids) >= 8 {
 			return
 		}
 		seen[c.ID] = true

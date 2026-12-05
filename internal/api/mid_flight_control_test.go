@@ -293,3 +293,82 @@ func TestAutopilotResyncExportUsesSelectedTakesWithoutPaidRenders(t *testing.T) 
 		t.Fatalf("expected resync_export composition to use selected take output-%s, got %s", o1.ID, cw.Body.String())
 	}
 }
+
+func TestAutopilotJoinOnlyValidationAndSteerConflictAndOwnership(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg required")
+	}
+	fastAutopilot(t)
+	s, fal := falServer(t, "done")
+	project, _ := s.database.GetActiveProjectID()
+	script := &models.Script{ProjectID: &project, Idea: "Join", Title: "Join Ep", Summary: "s", DraftJSON: []byte(`{}`)}
+	_ = s.database.CreateScript(script)
+	sc := &models.Scene{ProjectID: &project, ScriptID: &script.ID, SceneOrder: 1, Title: "Scene 1", Summary: "A", Duration: 2, AspectRatio: "16:9", SceneJSON: json.RawMessage(`{"production":{"audio_mode":"silent","strategy":"auto"}}`)}
+	_ = s.database.CreateScene(sc)
+	_ = s.database.CreateShot(&models.Shot{SceneID: sc.ID, ShotOrder: 0, Duration: 2, Prompt: "A"})
+
+	clipRel := "storage/join_clip.mp4"
+	clipFull := filepath.Join(s.cfg.StorageRoot, "join_clip.mp4")
+	if b, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=teal:s=160x90:r=24", "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", clipFull).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v %s", err, b)
+	}
+	job := &models.RenderJob{ProjectID: &project, SceneID: &sc.ID, Provider: "fal", Model: providers.FalVideoModel, Status: models.StatusSucceeded, RequestJSON: []byte(`{"render_unit":{"key":"j1:0","index":0,"count":1,"length":2}}`)}
+	_ = s.database.CreateRenderJob(job)
+	_ = s.database.CreateRenderOutputAndSelect(&models.RenderOutput{RenderJobID: job.ID, VideoPath: clipRel, Selected: true})
+
+	for _, bad := range []string{
+		fmt.Sprintf(`{"script_id":%q,"join_only":true,"videos_only":true}`, script.ID),
+		fmt.Sprintf(`{"script_id":%q,"join_only":true,"keyframes_only":true}`, script.ID),
+		fmt.Sprintf(`{"script_id":%q,"join_only":true,"resync_export":true}`, script.ID),
+	} {
+		bw := call(t, s, "POST", "/autopilot/finish?background=true", bad)
+		if bw.Code != http.StatusConflict {
+			t.Fatalf("expected 409 for conflicting join_only flags %s, got %d: %s", bad, bw.Code, bw.Body.String())
+		}
+	}
+
+	fakeBin := filepath.Join(t.TempDir(), "hyperframes")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"0.9.33\"\n  exit 0\nfi\nprintf 'fake-mp4' > render.mp4\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HYPERFRAMES_BROWSER_PATH", "/bin/true")
+	t.Setenv("VIDEOFLOW_HYPERFRAMES_BIN", fakeBin)
+
+	rw := call(t, s, "POST", "/autopilot/finish?background=true", fmt.Sprintf(`{"script_id":%q,"join_only":true}`, script.ID))
+	if rw.Code != http.StatusAccepted {
+		t.Fatalf("POST /autopilot/finish join_only = %d: %s", rw.Code, rw.Body.String())
+	}
+	var started struct {
+		OpID string `json:"op_id"`
+	}
+	_ = json.Unmarshal(rw.Body.Bytes(), &started)
+	op := waitForOpDone(t, s, started.OpID)
+	if op.Status != models.StatusSucceeded || fal.posts.Load() != 0 {
+		t.Fatalf("expected join_only success with 0 video renders, got status=%s posts=%d res=%s", op.Status, fal.posts.Load(), op.ResultJSON)
+	}
+	if !strings.Contains(strings.ToLower(string(op.ResultJSON)), "used the finished clips") {
+		t.Fatalf("expected join_only summary in result_json, got %s", op.ResultJSON)
+	}
+
+	// Steering a non-running op must return 409 Conflict.
+	sw := call(t, s, "POST", "/ops/"+started.OpID+"/steer", `{"note":"pause"}`)
+	if sw.Code != http.StatusConflict {
+		t.Fatalf("POST /ops/%s/steer on completed op = %d, want 409", started.OpID, sw.Code)
+	}
+
+	// Cross-project ownership enforcement: switching active project hides old scenes/shots.
+	pw := call(t, s, "POST", "/projects", `{"name":"Second Project"}`)
+	if pw.Code != http.StatusOK && pw.Code != http.StatusCreated {
+		t.Fatalf("POST /projects = %d: %s", pw.Code, pw.Body.String())
+	}
+	var proj2 struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(pw.Body.Bytes(), &proj2)
+	if aw := call(t, s, "POST", "/projects/"+proj2.ID+"/activate", ""); aw.Code != http.StatusOK {
+		t.Fatalf("POST /projects/%s/activate = %d: %s", proj2.ID, aw.Code, aw.Body.String())
+	}
+	if g := call(t, s, "GET", "/scenes/"+sc.ID+"/shots", ""); g.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for scene belonging to previous project, got %d", g.Code)
+	}
+}

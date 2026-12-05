@@ -180,7 +180,10 @@ func (s *Server) writeScenePrompt(ctx context.Context, job *models.RenderJob, wr
 			place[id] = len(clip.Shots)
 		}
 	}
-	clipSeconds := unit.Duration
+	clipSeconds := unit.Length
+	if clipSeconds <= 0 {
+		clipSeconds = unit.Duration
+	}
 	if clipSeconds <= 0 {
 		for _, sh := range clip.Shots {
 			clipSeconds += sh.Seconds
@@ -212,7 +215,7 @@ func (s *Server) writeScenePrompt(ctx context.Context, job *models.RenderJob, wr
 				clip.Lines = append(clip.Lines, seedance.Line{Speaker: speaker, Text: line.Text, Language: line.Language, Shot: place[sh.ShotID], At: at, Until: offset[sh.ShotID] + line.End})
 			}
 		}
-		clip.Lines = pullOmniLinesBeforeTail(clip.Lines, float64(clipSeconds), clip.TailBuffer)
+		clip.Lines = pullOmniLinesBeforeTail(clip.Lines, float64(clipSeconds), clip.TailBuffer, clip.Shots)
 		spoken = nil
 	}
 	for _, line := range spoken {
@@ -253,10 +256,11 @@ func textValues(v any) []string {
 }
 
 // pullOmniLinesBeforeTail shifts trailing Gemini Omni line cues into earlier slack
-// whenever the last spoken line would otherwise finish inside the clip's tail buffer.
-func pullOmniLinesBeforeTail(lines []seedance.Line, clipSeconds, tailBuffer float64) []seedance.Line {
+// whenever the last spoken line would otherwise finish inside the clip's tail buffer,
+// updating Shot if a line is pulled across a shot boundary.
+func pullOmniLinesBeforeTail(lines []seedance.Line, clipSeconds, tailBuffer float64, shots []seedance.Shot) []seedance.Line {
 	n := len(lines)
-	if n == 0 || clipSeconds < 4 || tailBuffer <= 0 {
+	if n == 0 || clipSeconds < 3 || tailBuffer <= 0 {
 		return lines
 	}
 	limit := clipSeconds - tailBuffer
@@ -287,5 +291,21 @@ func pullOmniLinesBeforeTail(lines []seedance.Line, clipSeconds, tailBuffer floa
 			out[i].Until = minAt + dur
 		}
 	}
+	if len(shots) > 0 {
+		for i := range out {
+			out[i].Shot = shotIndexAt(shots, out[i].At)
+		}
+	}
 	return out
+}
+
+func shotIndexAt(shots []seedance.Shot, at float64) int {
+	elapsed := 0.0
+	for idx, sh := range shots {
+		elapsed += float64(sh.Seconds)
+		if at < elapsed-1e-9 {
+			return idx + 1
+		}
+	}
+	return len(shots)
 }

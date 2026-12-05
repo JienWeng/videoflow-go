@@ -302,40 +302,62 @@ func (s *Server) fitSceneDurationToSpeech(ctx context.Context, projectID, sceneI
 			neededByShot[shPlan.ShotID] = need
 		}
 	}
-	changed := false
+	addedByShot := map[string]int{}
 	for i := range shots {
 		target := neededByShot[shots[i].ID]
 		if target > shots[i].Duration {
 			if snap, err := json.Marshal(shots[i]); err == nil {
 				_, _ = s.database.CreateRevision("shot", shots[i].ID, snap)
 			}
+			addedByShot[shots[i].ID] = target - shots[i].Duration
 			shots[i].Duration = target
 			if err := s.database.UpdateShot(&shots[i]); err != nil {
 				return nil, nil, sceneSpeech{}, err
 			}
-			changed = true
 		}
 	}
-	// If unplaced lines exceed total clip time and no single shot was flagged, extend the last shot.
-	clipOverflow := 0.0
+	// If speech still exceeds clip budget or intrudes into the end-of-clip tail buffer,
+	// extend each overflowing clip's own final shot (falling back to the last shot).
+	shotByID := make(map[string]*models.Shot, len(shots))
+	for i := range shots {
+		shotByID[shots[i].ID] = &shots[i]
+	}
 	for _, cl := range beforeFit.Clips {
-		if cl.Used > cl.Seconds {
-			clipOverflow += cl.Used - cl.Seconds
+		tailReq := 0.0
+		if cl.Seconds >= 3 {
+			tailReq = speech.MinTailBuffer
 		}
-	}
-	if !changed && clipOverflow > 0 && len(shots) > 0 {
-		extra := int(math.Ceil(clipOverflow + 0.5))
-		last := &shots[len(shots)-1]
-		newDur := min(maxShotSec, last.Duration+extra)
-		if newDur > last.Duration {
-			if snap, err := json.Marshal(last); err == nil {
-				_, _ = s.database.CreateRevision("shot", last.ID, snap)
+		if cl.Used+tailReq <= cl.Seconds || len(shots) == 0 {
+			continue
+		}
+		added := 0
+		var targetShot *models.Shot
+		for _, id := range cl.ShotIDs {
+			added += addedByShot[id]
+			if sh := shotByID[id]; sh != nil {
+				targetShot = sh
 			}
-			last.Duration = newDur
-			if err := s.database.UpdateShot(last); err != nil {
+		}
+		if targetShot == nil {
+			targetShot = &shots[len(shots)-1]
+		}
+		extraNeed := (cl.Used + tailReq) - cl.Seconds - float64(added)
+		if extraNeed <= 0 {
+			continue
+		}
+		extra := int(math.Ceil(extraNeed + 0.5))
+		newDur := min(maxShotSec, targetShot.Duration+extra)
+		if newDur > targetShot.Duration {
+			if addedByShot[targetShot.ID] == 0 {
+				if snap, err := json.Marshal(targetShot); err == nil {
+					_, _ = s.database.CreateRevision("shot", targetShot.ID, snap)
+				}
+			}
+			addedByShot[targetShot.ID] += newDur - targetShot.Duration
+			targetShot.Duration = newDur
+			if err := s.database.UpdateShot(targetShot); err != nil {
 				return nil, nil, sceneSpeech{}, err
 			}
-			changed = true
 		}
 	}
 	_ = s.syncSceneDurationFromShots(projectID, sceneID)

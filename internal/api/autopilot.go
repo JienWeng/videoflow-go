@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"videoflow-go/internal/models"
 )
 
@@ -137,27 +139,21 @@ func (s *Server) handleAutopilotFinish(w http.ResponseWriter, r *http.Request) {
 	// is one run: the second caller follows the first instead of colliding with it.
 	background := r.URL.Query().Get("background") == "true"
 	run := autopilotRunKey(project, body, scenes)
+	op := &models.Op{Kind: "autopilot", ProjectID: &project}
 	if background {
 		s.autopilotMu.Lock()
-		defer s.autopilotMu.Unlock()
 		if id := s.autopilotOps[run]; id != "" {
+			s.autopilotMu.Unlock()
 			writeJSON(w, 202, map[string]any{"op_id": id, "status": models.StatusRunning, "already_running": true})
 			return
 		}
+		op.ID = "op_" + uuid.New().String()[:8]
+		s.autopilotOps[run] = op.ID
+		s.autopilotMu.Unlock()
 	}
-	op := &models.Op{Kind: "autopilot", ProjectID: &project}
-	defer func() {
-		if background && op.ID != "" {
-			s.autopilotOps[run] = op.ID
-		}
-	}()
 	s.operation(w, r, op, func(ctx context.Context) (any, error) {
 		if background {
-			defer func() {
-				s.autopilotMu.Lock()
-				delete(s.autopilotOps, run)
-				s.autopilotMu.Unlock()
-			}()
+			defer s.clearAutopilotOp(op.ID)
 		}
 		runner := &autopilotRunner{
 			s:          s,
@@ -171,6 +167,19 @@ func (s *Server) handleAutopilotFinish(w http.ResponseWriter, r *http.Request) {
 		}
 		return runner.run(ctx)
 	})
+}
+
+func (s *Server) clearAutopilotOp(opID string) {
+	if opID == "" {
+		return
+	}
+	s.autopilotMu.Lock()
+	for runKey, id := range s.autopilotOps {
+		if id == opID {
+			delete(s.autopilotOps, runKey)
+		}
+	}
+	s.autopilotMu.Unlock()
 }
 
 // autopilotStoryboardProblem checks whether any unchained first-frame scene in a
@@ -208,6 +217,9 @@ func (s *Server) autopilotStoryboardProblem(ctx context.Context, project string,
 // autopilotJoinOnlyProblem says why a join-only run is refused, or "" when it may go
 // ahead: every scene needs a finished video, and only a whole episode can be joined.
 func (s *Server) autopilotJoinOnlyProblem(project string, body autopilotRequest, scenes []models.Scene) string {
+	if body.VideosOnly || body.KeyframesOnly || body.ResyncExport {
+		return "Joining only exports existing clips and cannot be combined with videos_only, keyframes_only, or resync_export."
+	}
 	jobs, _ := s.database.ListRenderJobs(project)
 	done, missing := completedSceneRenders(jobs), []string{}
 	for _, scene := range scenes {
@@ -215,7 +227,7 @@ func (s *Server) autopilotJoinOnlyProblem(project string, body autopilotRequest,
 			missing = append(missing, "“"+scene.Title+"”")
 		}
 	}
-	if !body.VideosOnly && len(missing) == 0 {
+	if len(missing) == 0 {
 		return ""
 	}
 	problem := "Joining only works on a whole episode."
@@ -233,7 +245,7 @@ func autopilotRunKey(project string, body autopilotRequest, scenes []models.Scen
 	for _, scene := range scenes {
 		ids = append(ids, scene.ID)
 	}
-	return fmt.Sprintf("%s|%s|%t|%t|%t|%t|%t|%t|%t|%t|%s", project, body.ScriptID, body.VideosOnly, body.KeyframesOnly, body.JoinOnly, body.ResyncExport, body.ConfirmVisuals, body.ConfirmExport, body.FullAuto, body.AIEdit, strings.Join(ids, ","))
+	return fmt.Sprintf("%s|%s|%t|%t|%t|%t|%t|%t|%t|%t|%t|%t|%s", project, body.ScriptID, body.VideosOnly, body.KeyframesOnly, body.JoinOnly, body.ResyncExport, body.ConfirmVisuals, body.ConfirmExport, body.FullAuto, body.AIEdit, body.CharacterPictures, body.ReferenceAssets, strings.Join(ids, ","))
 }
 
 // autopilotRunner carries one autopilot run through its stages.
@@ -577,12 +589,19 @@ func (a *autopilotRunner) run(ctx context.Context) (any, error) {
 		return nil, nil
 	}
 	a.reloadScenesFromDB(false)
-	adopted, stuck, err := a.askAboutEarlierRequests(ctx)
-	if err != nil {
-		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			return a.interruptedResult(ctx, "Stopped while checking earlier video requests."), context.Canceled
+	var (
+		adopted map[string][]string
+		stuck   any
+		err     error
+	)
+	if !a.body.JoinOnly {
+		adopted, stuck, err = a.askAboutEarlierRequests(ctx)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return a.interruptedResult(ctx, "Stopped while checking earlier video requests."), context.Canceled
+			}
+			return stuck, err
 		}
-		return stuck, err
 	}
 	if res, ce := checkCanceled("Stopped before preparing scripts."); ce != nil {
 		return res, ce
@@ -690,34 +709,38 @@ func (a *autopilotRunner) run(ctx context.Context) (any, error) {
 	if res, ce := checkCanceled("Stopped before starting scene video renders. No video credits were spent."); ce != nil {
 		return res, ce
 	}
-	waiting, stuck, err := a.startSceneVideos(ctx, adopted)
-	if err != nil {
-		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			return a.interruptedResult(ctx, "Stopped while starting video renders. Completed renders and pictures are saved."), context.Canceled
-		}
-		if stuck != nil {
-			return stuck, err
-		}
-		if len(waiting) > 0 {
-			if retried, stuck2, err2 := a.retryRefusedScenes(ctx, waiting); retried {
-				if err2 != nil {
-					return stuck2, err2
-				}
-				return nil, fmt.Errorf("retried scenes after safety adjustment; run Finish again to continue remaining scenes")
+	var waiting map[string][]string
+	if !a.body.JoinOnly {
+		var stuck any
+		waiting, stuck, err = a.startSceneVideos(ctx, adopted)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return a.interruptedResult(ctx, "Stopped while starting video renders. Completed renders and pictures are saved."), context.Canceled
 			}
+			if stuck != nil {
+				return stuck, err
+			}
+			if len(waiting) > 0 {
+				if retried, stuck2, err2 := a.retryRefusedScenes(ctx, waiting); retried {
+					if err2 != nil {
+						return stuck2, err2
+					}
+					return nil, fmt.Errorf("retried scenes after safety adjustment; run Finish again to continue remaining scenes")
+				}
+			}
+			return nil, err
 		}
-		return nil, err
-	}
-	if stuck, err := a.waitForSceneVideos(ctx, waiting); err != nil {
-		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			return a.interruptedResult(ctx, "Stopped while waiting for video renders. Finished clips are saved; submitted jobs keep running in Activity."), context.Canceled
-		}
-		retried, stuck2, err2 := a.retryRefusedScenes(ctx, waiting)
-		if !retried {
-			return stuck, err
-		}
-		if err2 != nil {
-			return stuck2, err2
+		if stuck, err := a.waitForSceneVideos(ctx, waiting); err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return a.interruptedResult(ctx, "Stopped while waiting for video renders. Finished clips are saved; submitted jobs keep running in Activity."), context.Canceled
+			}
+			retried, stuck2, err2 := a.retryRefusedScenes(ctx, waiting)
+			if !retried {
+				return stuck, err
+			}
+			if err2 != nil {
+				return stuck2, err2
+			}
 		}
 	}
 	if res, ce := checkCanceled("Stopped after scene videos completed. Clips are saved."); ce != nil {
@@ -727,10 +750,10 @@ func (a *autopilotRunner) run(ctx context.Context) (any, error) {
 	if res, paused := a.checkSteerPause("clip checks and export"); paused {
 		return res, nil
 	}
-	if a.body.FullAuto && !steerSkipsStep(a.currentSteer(), "check_clips") {
+	if !a.body.JoinOnly && a.body.FullAuto && !steerSkipsStep(a.currentSteer(), "check_clips") {
 		a.setPhase("check_clips", 6, "Checking every clip: its pictures, and its speech when it has its own sound")
 	}
-	if !steerSkipsStep(a.currentSteer(), "check_clips") {
+	if !a.body.JoinOnly && !steerSkipsStep(a.currentSteer(), "check_clips") {
 		if flagged := a.checkClips(ctx); len(flagged) > 0 {
 			if res, ce := checkCanceled("Stopped during clip review. Clips are saved."); ce != nil {
 				return res, ce
@@ -1230,10 +1253,17 @@ func (a *autopilotRunner) joinAndExport(ctx context.Context) (any, error) {
 	if err := a.sameProject(); err != nil {
 		return nil, err
 	}
-	a.setPhase("exporting", 7, "Putting the scenes together in story order, with captions from the script")
+	prepStep, exportStep := 7, 7
+	if a.body.JoinOnly {
+		prepStep, exportStep = 1, 2
+	}
+	a.setPhase("exporting", prepStep, "Putting the scenes together in story order, with captions from the script")
 	revision, err := a.saveCaptionedComposition(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if res, paused := a.checkSteerPause("AI editing"); paused {
+		return res, nil
 	}
 	var aiEdit map[string]any
 	if (a.body.FullAuto || a.body.AIEdit) && !steerSkipsStep(a.currentSteer(), "ai_edit") {
@@ -1242,7 +1272,10 @@ func (a *autopilotRunner) joinAndExport(ctx context.Context) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	a.setPhase("exporting", 7, "Exporting the final video from the approved clips")
+	if res, paused := a.checkSteerPause("final export"); paused {
+		return res, nil
+	}
+	a.setPhase("exporting", exportStep, "Exporting the final video from the approved clips")
 	exported, err := a.s.runComposition(ctx, a.project, revision, "render", revision)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -1320,11 +1353,22 @@ func (a *autopilotRunner) aiEditOnce(ctx context.Context, revision string) (stri
 // saveCaptionedComposition lines the story's clips up, adds captions from the script
 // when they can be made, and saves the edit. It returns the saved revision.
 func (a *autopilotRunner) saveCaptionedComposition(ctx context.Context) (string, error) {
-	if plan, _ := a.s.storySound(ctx, a.project, a.body.ScriptID); plan.Music.Mode == musicBed && plan.Music.Source == "" {
-		a.stage("Making the music")
-		a.s.ensureMusicBed(ctx, a.project, a.body.ScriptID)
+	if !a.body.JoinOnly {
+		if plan, _ := a.s.storySound(ctx, a.project, a.body.ScriptID); plan.Music.Mode == musicBed && plan.Music.Source == "" {
+			a.stage("Making the music")
+			a.s.ensureMusicBed(ctx, a.project, a.body.ScriptID)
+		}
 	}
-	manifest, _, err := a.s.buildScriptCompositionDraft(ctx, a.project, a.body.ScriptID)
+	var onlyScenes map[string]bool
+	if len(a.scenes) > 0 && a.op != nil && a.op.ID != "" {
+		if len(a.s.loadOpSteer(a.op.ID).SkipSceneIDs) > 0 {
+			onlyScenes = make(map[string]bool, len(a.scenes))
+			for _, sc := range a.scenes {
+				onlyScenes[sc.ID] = true
+			}
+		}
+	}
+	manifest, _, err := a.s.buildScriptCompositionDraftForScenes(ctx, a.project, a.body.ScriptID, onlyScenes)
 	if err != nil {
 		return "", fmt.Errorf("couldn't line up the scenes: %w", err)
 	}

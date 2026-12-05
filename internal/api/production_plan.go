@@ -638,15 +638,17 @@ func (s *Server) handleProductionPlan(w http.ResponseWriter, r *http.Request) {
 			doc = map[string]any{}
 		}
 		doc["production"] = body.Settings
-		scene.SceneJSON = voiceJSON(doc)
-		// Resolve capabilities and validate the plan before persisting an unusable choice.
-		if _, err := s.sceneProductionPlan(r.Context(), scene); err != nil {
+		candidate := *scene
+		candidate.SceneJSON = voiceJSON(doc)
+		// Resolve capabilities and validate the plan before snapshotting/persisting an unusable choice.
+		if _, err := s.sceneProductionPlan(r.Context(), &candidate); err != nil {
 			http.Error(w, err.Error(), 422)
 			return
 		}
 		if oldSnap, err := json.Marshal(scene); err == nil {
 			_, _ = s.database.CreateRevision("scene", scene.ID, oldSnap)
 		}
+		scene = &candidate
 		if err := s.database.UpdateScene(scene); err != nil {
 			http.Error(w, "scene changed; reload before saving", 409)
 			return

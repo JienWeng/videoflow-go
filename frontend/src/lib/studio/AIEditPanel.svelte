@@ -26,7 +26,9 @@
     onopen,
     onexport,
     onsavefirst,
-    onstarted
+    onstarted,
+    onbusy,
+    onran
   }: {
     /** The story whose film is edited. */
     scriptId: string;
@@ -54,9 +56,17 @@
     onsavefirst?: () => Promise<string | undefined>;
     /** Called once a run starts (chat: the card no longer starts by itself). */
     onstarted?: () => void;
+    /** Notifies parent while a delegated AI edit run is in flight. */
+    onbusy?: (busy: boolean) => void;
+    /** Notifies parent when a proposal finishes or is decided. */
+    onran?: (result: AIEditResult | { status?: string; revision?: string }) => void;
   } = $props();
 
   let running = $state(false);
+  $effect(() => {
+    const b = running;
+    untrack(() => onbusy?.(b));
+  });
   let stage = $state('');
   let error = $state('');
   let result = $state<AIEditResult | null>(null);
@@ -119,6 +129,7 @@
   }
 
   async function start(refine = false, explicitRevision?: string) {
+    const acceptOnPass = effectiveAutoAccept;
     running = true;
     error = '';
     stage = 'Starting the AI editor';
@@ -134,8 +145,8 @@
         }
       : {
           revision: targetRev,
-          auto_accept: effectiveAutoAccept,
-          export: effectiveAutoAccept,
+          auto_accept: acceptOnPass,
+          export: acceptOnPass,
           ...(instruction.trim() ? { instruction: instruction.trim() } : {}),
           ...(allowSpeechEdits ? { allow_speech_edits: true } : {})
         };
@@ -147,6 +158,7 @@
       heard = false;
       if (op.status !== 'succeeded' && !result?.reasons?.length) error = op.error || 'The AI editor stopped.';
       if (result?.revision && (result.status === 'proposed' || result.status === 'accepted')) await loadNote(result.revision);
+      if (op.status === 'succeeded' && result) onran?.(result);
     };
     try {
       await runBackgroundOp<AIEditResult>(`/scripts/${encodeURIComponent(scriptId)}/ai-edit`, body, {
@@ -168,6 +180,7 @@
     try {
       const r = await post<{ note: AIEditNote; open_revision: string }>(`/compositions/${encodeURIComponent(shown)}/ai-edit`, { decision });
       note = r.note;
+      onran?.({ ...(result ?? {}), revision: shown, status: r.note.status });
       if (decision === 'accept') onopen?.(shown);
       else if (r.open_revision && r.open_revision !== shown) onopen?.(r.open_revision);
     } catch (e) {

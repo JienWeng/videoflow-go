@@ -106,14 +106,8 @@ func (s *Server) handleUpdateScene(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Snapshot revision before update.
-	oldSnap, _ := json.Marshal(scene)
-	if _, err := s.database.CreateRevision("scene", id, oldSnap); err != nil {
-		http.Error(w, "cannot save scene revision", 500)
-		return
-	}
-
-	if err := json.Unmarshal(patchBytes, scene); err != nil {
+	updated := *scene
+	if err := json.Unmarshal(patchBytes, &updated); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -128,27 +122,34 @@ func (s *Server) handleUpdateScene(w http.ResponseWriter, r *http.Request) {
 			for k, v := range incomingDoc {
 				existingDoc[k] = v
 			}
-			scene.SceneJSON, _ = json.Marshal(existingDoc)
+			updated.SceneJSON, _ = json.Marshal(existingDoc)
 		}
 	}
-	scene.ID = id
-	scene.ProjectID = previousProject
-	scene.UpdatedAt = previousUpdated
-	if string(scene.CharacterIDsJSON) != previousCast {
+	updated.ID = id
+	updated.ProjectID = previousProject
+	updated.UpdatedAt = previousUpdated
+	if string(updated.CharacterIDsJSON) != previousCast {
 		var ids []string
-		if json.Unmarshal(scene.CharacterIDsJSON, &ids) != nil {
+		if json.Unmarshal(updated.CharacterIDsJSON, &ids) != nil {
 			http.Error(w, "invalid cast", 400)
 			return
 		}
-		if err := s.setSceneCast(scene, ids); err != nil {
+		if err := s.setSceneCast(&updated, ids); err != nil {
 			http.Error(w, err.Error(), 400)
 			return
 		}
 	}
-	if err := s.database.UpdateScene(scene); err != nil {
+	// Snapshot revision after validation and cast resolution succeed.
+	oldSnap, _ := json.Marshal(scene)
+	if _, err := s.database.CreateRevision("scene", id, oldSnap); err != nil {
+		http.Error(w, "cannot save scene revision", 500)
+		return
+	}
+	if err := s.database.UpdateScene(&updated); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	scene = &updated
 	s.broker.Publish(map[string]any{"type": "scene_updated", "scene_id": scene.ID, "project_id": projectID})
 	writeJSON(w, http.StatusOK, scene)
 }
@@ -169,11 +170,19 @@ func (s *Server) handleDeleteScene(w http.ResponseWriter, r *http.Request) {
 	cancelActive := r.URL.Query().Get("cancel_active") == "1" || r.URL.Query().Get("cancel_active") == "true"
 	for _, j := range jobs {
 		if j.SceneID != nil && *j.SceneID == id && j.Active() {
+			if j.Status == models.StatusReconciliationRequired {
+				http.Error(w, "a video render for this scene has an uncertain upstream request; check or stop waiting before deleting this scene", http.StatusConflict)
+				return
+			}
 			if !cancelActive {
 				http.Error(w, "a video render is still running for this scene; cancel it first or retry with cancel_active=1", http.StatusConflict)
 				return
 			}
 			s.cancelRenderJobBestEffort(j.ID)
+			if fresh, ferr := s.database.GetRenderJob(j.ID); ferr == nil && fresh.Active() {
+				http.Error(w, "a video render could not be canceled safely; check or stop waiting before deleting this scene", http.StatusConflict)
+				return
+			}
 		}
 	}
 	shots, _ := s.database.ListShots(id)
@@ -520,7 +529,12 @@ func (s *Server) sceneReferences(scene *models.Scene) ([]string, error) {
 }
 
 func (s *Server) handleCastMemberAdd(w http.ResponseWriter, r *http.Request) {
+	projectID, pErr := s.activeProjectID(r.Context())
 	sceneID := chi.URLParam(r, "id")
+	if sc, err := s.database.GetScene(sceneID); pErr != nil || err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+		http.Error(w, "scene not found", http.StatusNotFound)
+		return
+	}
 	characterID := chi.URLParam(r, "character_id")
 	scene, err := s.changeSceneCast(sceneID, characterID, true)
 	if err != nil {
@@ -531,7 +545,12 @@ func (s *Server) handleCastMemberAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCastMemberDelete(w http.ResponseWriter, r *http.Request) {
+	projectID, pErr := s.activeProjectID(r.Context())
 	sceneID := chi.URLParam(r, "id")
+	if sc, err := s.database.GetScene(sceneID); pErr != nil || err != nil || sc.ProjectID == nil || *sc.ProjectID != projectID {
+		http.Error(w, "scene not found", http.StatusNotFound)
+		return
+	}
 	characterID := chi.URLParam(r, "character_id")
 	scene, err := s.changeSceneCast(sceneID, characterID, false)
 	if err != nil {
@@ -584,11 +603,13 @@ func (s *Server) handleConversationalize(w http.ResponseWriter, r *http.Request)
 			if result.Summary == "" {
 				return nil, fmt.Errorf("AI session returned no conversational scene")
 			}
-			scene.Summary = result.Summary
 			if !body.Preview {
 				if oldSnap, err := json.Marshal(scene); err == nil {
 					_, _ = s.database.CreateRevision("scene", scene.ID, oldSnap)
 				}
+			}
+			scene.Summary = result.Summary
+			if !body.Preview {
 				if err = s.database.UpdateScene(scene); err != nil {
 					return nil, err
 				}

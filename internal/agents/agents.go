@@ -169,7 +169,7 @@ func shotVisualLanguageRule(language string) string {
 	if speech.Code(language) != "zh" {
 		return ""
 	}
-	return "\n- Visual language: Write each shot's prompt in vivid, cinematic Simplified Chinese (简体中文) (keeping every cast member's exact saved Name verbatim so visual reference matching works cleanly). Keep camera and movement in clean standard terms."
+	return "\n- Visual language: Write each shot's prompt in vivid, cinematic Simplified Chinese (简体中文) (keeping every cast member's exact saved Name verbatim so visual reference matching works cleanly; non-Chinese video models automatically adapt visuals to English at clip composition time). Keep camera and movement in clean standard terms."
 }
 
 func (a *AgentEngine) GenerateScript(ctx context.Context, idea string, sceneCount int, targetDuration int, aspectRatio string) (*ScriptDraft, error) {
@@ -628,6 +628,7 @@ type ChatActionStep struct {
 	JobID               string              `json:"job_id,omitempty"`
 	OpID                string              `json:"op_id,omitempty"`
 	RevisionID          string              `json:"revision_id,omitempty"`
+	BatchID             string              `json:"batch_id,omitempty"`
 	SwitchTo            string              `json:"switch_to,omitempty"`
 	SoundMode           string              `json:"sound_mode,omitempty"`
 	Music               string              `json:"music,omitempty"`

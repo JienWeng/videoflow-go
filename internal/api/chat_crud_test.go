@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"videoflow-go/internal/agents"
 	"videoflow-go/internal/models"
 )
 
@@ -78,7 +80,7 @@ func TestRESTCharacterShotAndSceneOrderEndpoints(t *testing.T) {
 	}
 	var shot2 models.Shot
 	_ = json.Unmarshal(sh2.Body.Bytes(), &shot2)
-	if shot2.ShotOrder != 1 || shot2.Duration != 12 {
+	if shot2.ShotOrder != 1 || shot2.Duration != 15 {
 		t.Fatalf("unexpected appended shot 2: order=%d dur=%d", shot2.ShotOrder, shot2.Duration)
 	}
 
@@ -285,5 +287,82 @@ func TestChatCRUDActionsResolutionSelectionAndDestructiveGates(t *testing.T) {
 		if dec := delIntent["decision"].(map[string]any); dec["mode"] != decisionAsk {
 			t.Fatalf("%s: expected destructive decision.mode=ask in full auto, got %v", tc.name, dec)
 		}
+	}
+}
+
+func TestChatPlanFreeActionsAndExportCostClass(t *testing.T) {
+	if got := chatActionCostClass("export_composition"); got != "free" {
+		t.Fatalf("chatActionCostClass(export_composition) = %q, want free", got)
+	}
+
+	s, _ := falServer(t, "done")
+	project, _ := s.database.GetActiveProjectID()
+	char := &models.Character{ProjectID: &project, Name: "Nezha", Appearance: "Armor", VisualRulesJSON: []byte("[]"), VoiceRulesJSON: []byte("[]"), ReferenceAssetIDsJSON: []byte("[]")}
+	if err := s.database.CreateCharacter(char); err != nil {
+		t.Fatal(err)
+	}
+	script := &models.Script{ProjectID: &project, Title: "Lotus", DraftJSON: []byte("{}")}
+	if err := s.database.CreateScript(script); err != nil {
+		t.Fatal(err)
+	}
+	sc := &models.Scene{ProjectID: &project, ScriptID: &script.ID, SceneOrder: 1, Title: "Shore", Duration: 4, AspectRatio: "16:9", CharacterIDsJSON: voiceJSON([]string{char.ID}), SceneJSON: []byte("{}")}
+	if err := s.database.CreateScene(sc); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.database.CreateShot(&models.Shot{SceneID: sc.ID, ShotOrder: 0, Duration: 4, Prompt: "Shore"})
+
+	sheetPath := "nezha.png"
+	clipPath := "shore.mp4"
+	_ = os.WriteFile(filepath.Join(s.cfg.StorageRoot, sheetPath), []byte("png"), 0644)
+	_ = os.WriteFile(filepath.Join(s.cfg.StorageRoot, clipPath), []byte("mp4"), 0644)
+	sheetAsset := &models.Asset{ProjectID: &project, Type: "character_reference", Name: "Nezha Sheet", FilePath: sheetPath, CharacterID: &char.ID, MetadataJSON: []byte(`{"provider":"gemini"}`)}
+	_ = s.database.CreateAsset(sheetAsset)
+	propAsset := &models.Asset{ProjectID: &project, Type: "prop", Name: "Universe Ring", FilePath: sheetPath, MetadataJSON: []byte(`{"provider":"gemini"}`)}
+	_ = s.database.CreateAsset(propAsset)
+	job := &models.RenderJob{ProjectID: &project, SceneID: &sc.ID, Provider: "fal", Model: "m", Status: "succeeded"}
+	_ = s.database.CreateRenderJob(job)
+	out := &models.RenderOutput{RenderJobID: job.ID, VideoPath: clipPath}
+	_ = s.database.CreateRenderOutput(out)
+
+	// Seed failing self-check records on clip output, character sheet, and prop asset.
+	failRes := selfCheckResult{Verdict: "issue", Score: 40}
+	if target, err := s.selfCheckTarget(project, selfCheckClip, out.ID); err != nil {
+		t.Fatal(err)
+	} else if err := s.saveSelfCheck(target, selfCheckRecord{Kind: selfCheckClip, ID: out.ID, Result: failRes}); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := s.selfCheckTarget(project, selfCheckCharacterSheet, sheetAsset.ID); err != nil {
+		t.Fatal(err)
+	} else if err := s.saveSelfCheck(target, selfCheckRecord{Kind: selfCheckCharacterSheet, ID: sheetAsset.ID, Result: failRes}); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := s.selfCheckTarget(project, selfCheckReferenceAsset, propAsset.ID); err != nil {
+		t.Fatal(err)
+	} else if err := s.saveSelfCheck(target, selfCheckRecord{Kind: selfCheckReferenceAsset, ID: propAsset.ID, Result: failRes}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	resClip, _, err := s.executeFreePlanStep(ctx, project, agents.ChatActionStep{Action: "accept_selfcheck", OutputID: out.ID})
+	if err != nil || resClip["kind"] != selfCheckClip {
+		t.Fatalf("accept_selfcheck clip failed: res=%v err=%v", resClip, err)
+	}
+	resChar, _, err := s.executeFreePlanStep(ctx, project, agents.ChatActionStep{Action: "accept_selfcheck", AssetID: sheetAsset.ID})
+	if err != nil || resChar["kind"] != selfCheckCharacterSheet {
+		t.Fatalf("accept_selfcheck character_sheet failed: res=%v err=%v", resChar, err)
+	}
+	resProp, _, err := s.executeFreePlanStep(ctx, project, agents.ChatActionStep{Action: "accept_selfcheck", AssetID: propAsset.ID})
+	if err != nil || resProp["kind"] != selfCheckReferenceAsset {
+		t.Fatalf("accept_selfcheck reference_asset failed: res=%v err=%v", resProp, err)
+	}
+
+	// Verify set_music persists music direction onto the scene/episode.
+	resMusic, _, err := s.executeFreePlanStep(ctx, project, agents.ChatActionStep{Action: "set_music", ScriptID: script.ID, EpisodeNumber: 1, Music: "dramatic guzheng"})
+	if err != nil || !strings.Contains(fmt.Sprint(resMusic["reply"]), "dramatic guzheng") {
+		t.Fatalf("set_music failed: res=%v err=%v", resMusic, err)
+	}
+	updatedSc, err := s.database.GetScene(sc.ID)
+	if err != nil || sceneProduction(updatedSc).MusicPrompt != "dramatic guzheng" {
+		t.Fatalf("expected persisted scene music 'dramatic guzheng', got %+v (err=%v)", sceneProduction(updatedSc), err)
 	}
 }

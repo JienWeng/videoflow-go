@@ -77,6 +77,7 @@ export interface ChatActionStep {
   job_id?: string;
   op_id?: string;
   revision_id?: string;
+  batch_id?: string;
   switch_to?: string;
   sound_mode?: 'together' | 'voice_first';
   music?: string;
@@ -127,10 +128,11 @@ export interface ChatIntent {
   reply?: string;
   steps?: ChatActionStep[];
   editor_panel?: string;
-  character_changes?: Record<string, string>;
+  character_changes?: Record<string, unknown>;
   creation_brief?: CreativeBrief | Record<string, unknown>;
   asset_type?: string;
   asset_id?: string;
+  asset_ids?: string[];
   asset_name?: string;
   asset_url?: string;
   asset_changes?: Record<string, string>;

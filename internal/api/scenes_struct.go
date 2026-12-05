@@ -28,18 +28,28 @@ type sceneBriefPatch struct {
 }
 
 func (s *Server) cancelRenderJobBestEffort(jobID string) {
-	if s.workers != nil {
-		s.workers.CancelJob(jobID)
-	}
 	job, err := s.database.GetRenderJob(jobID)
-	if err != nil || !job.Active() {
+	if err != nil || !job.Active() || job.Status == models.StatusReconciliationRequired {
 		return
 	}
-	msg := "Canceled by user."
-	job.Status = models.StatusCanceled
-	job.Error = &msg
-	_ = s.database.UpdateRenderJob(job)
-	s.broker.Publish(map[string]any{"type": "job_updated", "job_id": job.ID, "status": job.Status, "project_id": job.ProjectID})
+	canceledPool := false
+	if s.workers != nil {
+		canceledPool = s.workers.CancelJob(jobID)
+	}
+	if ok, _ := s.database.CancelRenderJob(jobID, "Canceled by user."); ok {
+		s.broker.Publish(map[string]any{"type": "job_updated", "job_id": job.ID, "status": models.StatusCanceled, "project_id": job.ProjectID})
+		return
+	}
+	// If an orphaned job was left in stage='submitting' with no active worker on this pool,
+	// mark it reconciliation_required rather than leaving it permanently stuck running.
+	if !canceledPool && job.Stage != nil && *job.Stage == "submitting" {
+		msg := "Stopped while submitting this request; check with the video service before retrying."
+		job.Status = models.StatusReconciliationRequired
+		job.Error = &msg
+		if ok, _ := s.database.UpdateRenderJobIfNotCanceled(job); ok {
+			s.broker.Publish(map[string]any{"type": "job_updated", "job_id": job.ID, "status": job.Status, "project_id": job.ProjectID})
+		}
+	}
 }
 
 func (s *Server) compactSceneOrders(projectID string) {

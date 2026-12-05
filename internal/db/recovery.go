@@ -61,7 +61,7 @@ func (d *DB) CreateRenderRetry(original string, fresh *models.RenderJob) (bool, 
 	if err = tx.QueryRow(`SELECT status FROM render_jobs WHERE id=?`, original).Scan(&status); err != nil {
 		return false, err
 	}
-	if status != models.StatusFailed && status != models.StatusSucceeded {
+	if status != models.StatusFailed && status != models.StatusSucceeded && status != models.StatusCanceled {
 		return false, fmt.Errorf("original job is still active")
 	}
 	if err = insertRenderJob(tx, fresh); err != nil {

@@ -134,13 +134,30 @@
     { key: 'description', label: 'Description' },
     { key: 'personality', label: 'Personality' }
   ] as const;
-  let characterDraft = $state<Record<string, string>>(untrack(() => ({ ...(intent.character_changes ?? {}) })));
+  let characterDraft = $state<Record<string, string>>(
+    untrack(() => {
+      const out: Record<string, string> = {};
+      for (const f of changeFields) {
+        const val = intent.character_changes?.[f.key];
+        if (typeof val === 'string') out[f.key] = val;
+      }
+      return out;
+    })
+  );
   let remakeReference = $state(true);
   const changedCharacter = $derived(options.characters.find(c => c.id === characterId));
-  let newCharName = $state(untrack(() => (intent.character_changes?.name ?? '').trim()));
-  let newCharAppearance = $state(untrack(() => intent.character_changes?.appearance ?? ''));
-  let newCharDescription = $state(untrack(() => intent.character_changes?.description ?? ''));
-  let newCharPersonality = $state(untrack(() => intent.character_changes?.personality ?? ''));
+  let newCharName = $state(
+    untrack(() => (typeof intent.character_changes?.name === 'string' ? intent.character_changes.name : '').trim())
+  );
+  let newCharAppearance = $state(
+    untrack(() => (typeof intent.character_changes?.appearance === 'string' ? intent.character_changes.appearance : ''))
+  );
+  let newCharDescription = $state(
+    untrack(() => (typeof intent.character_changes?.description === 'string' ? intent.character_changes.description : ''))
+  );
+  let newCharPersonality = $state(
+    untrack(() => (typeof intent.character_changes?.personality === 'string' ? intent.character_changes.personality : ''))
+  );
   let makeNewCharRef = $state(false);
   let linkOperation = $state(
     untrack(() => intent.operation || (intent.action === 'manage_asset_link' ? 'attach' : 'add'))
@@ -384,7 +401,10 @@
       case 'make_voice_tracks':
         return !!sceneId;
       case 'update_character':
-        return !!characterId && Object.values(characterDraft).some(v => v?.trim());
+        return (
+          !!characterId &&
+          (Object.values(characterDraft).some(v => v?.trim()) || Object.keys(extraCharacterFields()).length > 0)
+        );
       case 'manage_scene_cast':
         return !!(batchSceneIds.length || sceneId) && !!(batchCharIds.length || characterId);
       case 'manage_asset_link': {
@@ -460,7 +480,7 @@
       case 'update_character':
         return !characterId
           ? 'Choose a character above.'
-          : !Object.values(characterDraft).some(v => v?.trim())
+          : !Object.values(characterDraft).some(v => v?.trim()) && Object.keys(extraCharacterFields()).length === 0
             ? 'Edit at least one character field above before saving.'
             : '';
       case 'manage_scene_cast':
@@ -596,6 +616,19 @@
     }
   }
 
+  function extraCharacterFields(): Record<string, unknown> {
+    const raw = intent.character_changes as Record<string, unknown> | undefined;
+    if (!raw) return {};
+    const out: Record<string, unknown> = {};
+    if (Array.isArray(raw.visual_rules) && raw.visual_rules.length) out.visual_rules_json = raw.visual_rules;
+    if (Array.isArray(raw.voice_rules) && raw.voice_rules.length) out.voice_rules_json = raw.voice_rules;
+    if (typeof raw.sample_dialogue === 'string' && raw.sample_dialogue.trim()) out.sample_dialogue = raw.sample_dialogue.trim();
+    if (Array.isArray(raw.reference_asset_ids) && raw.reference_asset_ids.length) {
+      out.reference_asset_ids_json = raw.reference_asset_ids;
+    }
+    return out;
+  }
+
   let autoStarted = false;
   $effect(() => {
     const mode: ChatMode = full ? 'full' : auto ? 'auto' : 'manual';
@@ -603,7 +636,10 @@
       autoStarted ||
       busy ||
       !ready ||
-      !(AUTO_ASKED.has(intent.action) || (auto && shouldAutoRunAction(intent.action, mode, false)))
+      !(
+        AUTO_ASKED.has(intent.action) ||
+        (auto && shouldAutoRunAction(intent.action, mode, false, { videoSwitch: !!intent.video_switch }))
+      )
     )
       return;
     if (intent.action === 'render_scene' && speechHold) return;
@@ -654,11 +690,14 @@
           ctx
         );
       case 'update_character': {
-        const changes = Object.fromEntries(
-          Object.entries(characterDraft)
-            .map(([k, v]) => [k, v.trim()])
-            .filter(([, v]) => v)
-        );
+        const changes: Record<string, unknown> = {
+          ...Object.fromEntries(
+            Object.entries(characterDraft)
+              .map(([k, v]) => [k, v.trim()])
+              .filter(([, v]) => v)
+          ),
+          ...extraCharacterFields()
+        };
         busy = true;
         try {
           await patch(`/characters/${encodeURIComponent(characterId)}`, changes);
@@ -822,7 +861,8 @@
             script_id: intent.script_id || undefined,
             after_scene_id: insertAfter || undefined,
             scene_count: count,
-            instruction: idea.trim()
+            instruction: idea.trim(),
+            ...(intent.target_duration ? { target_duration: intent.target_duration } : {})
           },
           count === 1 ? 'Adding scene' : `Adding ${count} scenes`,
           op => op.result_json?.scene_ids?.[0],
@@ -848,7 +888,8 @@
             name: newCharName.trim(),
             appearance: newCharAppearance.trim(),
             description: newCharDescription.trim(),
-            personality: newCharPersonality.trim()
+            personality: newCharPersonality.trim(),
+            ...extraCharacterFields()
           };
           const created = await post<Character>('/characters', payload);
           if (sceneId && created?.id) {
@@ -1033,7 +1074,7 @@
           break;
         }
         case 'style_ingest':
-          result = await post('/style/ingest');
+          result = await post('/style/ingest', intent.asset_ids?.length ? { asset_ids: intent.asset_ids } : {});
           toast.success('Style updated');
           break;
         case 'plan_assets': {
@@ -1166,11 +1207,13 @@
       <AIEditPanel
         scriptId={intent.script_id ?? ''}
         revision={intent.composition_revision ?? ''}
-        initialInstruction={intent.instruction ?? ''}
+        initialInstruction={intent.instruction || intent.idea || ''}
         initialAllowSpeechEdits={!!intent.allow_speech_edits}
-        autoStart={auto || full}
+        autoStart={auto}
         autoAccept={full}
         onstarted={onautostart}
+        {onbusy}
+        onran={res => void onran?.(res, { action: 'ai_edit', scriptId: intent.script_id ?? undefined })}
         onopen={rev => (window.location.href = `/?view=edit&revision=${encodeURIComponent(rev)}`)} />
     {:else}
       {#if intent.action === 'generate_script'}
