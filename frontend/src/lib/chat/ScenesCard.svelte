@@ -3,6 +3,7 @@
   // make and the price, read from the same estimate the run will spend against.
   import { onMount } from 'svelte';
   import { get } from '$lib/api';
+  import { usd } from '$lib/format';
   import Clapperboard from '@lucide/svelte/icons/clapperboard';
   import { Button } from '$lib/components/ui/button';
   import type { CostEstimate } from '$lib/api-types';
@@ -26,7 +27,6 @@
     onstart: () => void;
   } = $props();
   let lines = $state<Line[]>([]), total = $state<number | null>(null), seconds = $state(0), known = $state(true), failed = $state(false);
-  const usd = (v: number) => '$' + v.toFixed(2);
   onMount(async () => {
     try {
       const e = await get<CostEstimate>('/costs/estimate?scene_ids=' + encodeURIComponent(scenes.map((s) => s.id).join(',')));

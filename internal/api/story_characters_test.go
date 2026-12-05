@@ -197,15 +197,13 @@ func TestStoryCharacterPlanningMustBeExplicitAndRejectUnknownBindings(t *testing
 	}
 }
 
-type storyPipelineTestOptions struct{ fractional, replaceReference, failReference, reuseProp bool }
+type storyPipelineTestOptions struct{ fractional, failReference, reuseProp bool }
 
 func runGuidedStoryCharacterPipeline(t *testing.T, imageFailure bool, options ...storyPipelineTestOptions) {
 	opts := storyPipelineTestOptions{}
 	if len(options) > 0 {
 		opts = options[0]
 	}
-	var storyboardPayload atomic.Value
-	replacementURL := ""
 	var images, videos atomic.Int32
 	s := routerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -233,8 +231,6 @@ func runGuidedStoryCharacterPipeline(t *testing.T, imageFailure bool, options ..
 				if len(refs) != expected {
 					t.Error("storyboard lost cast/prop references", payload)
 				}
-				raw, _ := json.Marshal(payload)
-				storyboardPayload.Store(string(raw))
 			}
 			data := []byte{137, 80, 78, 71, 13, 10, 26, 10, byte(images.Load())}
 			json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"b64_json": base64.StdEncoding.EncodeToString(data), "media_type": "image/png"}}})
@@ -359,45 +355,6 @@ print(json.dumps({'type':'turn.completed'}))
 			if reuseErr != nil || !usable || len(reused) != 2 || images.Load() != 3 {
 				t.Fatal("references were not reused without review", reuseErr, images.Load())
 			}
-			if opts.replaceReference {
-				// Previously paused operations remain resumable without image approval.
-				c := &chars[0]
-				path := filepath.Join(s.cfg.StorageRoot, "replacement.png")
-				os.WriteFile(path, []byte{137, 80, 78, 71, 13, 10, 26, 10, 99}, 0600)
-				asset := &models.Asset{ProjectID: &project, CharacterID: &c.ID, Type: "character_reference", Name: "Replacement", FilePath: "storage/replacement.png", MetadataJSON: []byte(`{"consistency_review":"pending"}`)}
-				s.database.CreateAsset(asset)
-				replacementURL, _ = s.imageURL(asset)
-				c.ReferenceAssetIDsJSON, _ = json.Marshal([]string{asset.ID})
-				s.database.UpdateCharacter(c)
-				var state storyContinuation
-				json.Unmarshal(op.ResultJSON, &state)
-				state.Status = "awaiting_character_review"
-				raw, _ := json.Marshal(state)
-				s.database.UpdateOp(op.ID, "succeeded", raw, nil)
-				resumed := call(t, s, "POST", "/videos/generate/"+op.ID+"/continue", `{}`)
-				if resumed.Code != 202 {
-					t.Fatal(resumed.Code, resumed.Body.String())
-				}
-				duplicate := call(t, s, "POST", "/videos/generate/"+op.ID+"/continue", `{}`)
-				if duplicate.Code != 409 {
-					t.Fatal("duplicate continuation", duplicate.Code)
-				}
-				deadline := time.Now().Add(5 * time.Second)
-				for time.Now().Before(deadline) {
-					next, _ := s.database.GetOp(op.ID)
-					if next.Status == "succeeded" {
-						break
-					}
-					if next.Status == "failed" {
-						t.Fatal("legacy continuation failed", string(next.ResultJSON), next.Error)
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
-				payload, _ := storyboardPayload.Load().(string)
-				if images.Load() != 4 || !strings.Contains(payload, replacementURL) || videos.Load() != 0 {
-					t.Fatal("legacy replacement not used", images.Load(), payload)
-				}
-			}
 
 			selection, _ := s.database.GetDirectorSelection(session.ID)
 			if !strings.Contains(string(selection), "char_deleted") {
@@ -437,9 +394,6 @@ func TestGuidedStoryAcceptsFractionalShotTimingWithoutRendering(t *testing.T) {
 	runGuidedStoryCharacterPipeline(t, false, storyPipelineTestOptions{fractional: true})
 }
 
-func TestGuidedStoryUsesCurrentReplacementReferences(t *testing.T) {
-	runGuidedStoryCharacterPipeline(t, false, storyPipelineTestOptions{replaceReference: true})
-}
 func TestGuidedStoryReferenceFailurePreservesEarlierSheet(t *testing.T) {
 	runGuidedStoryCharacterPipeline(t, false, storyPipelineTestOptions{failReference: true})
 }

@@ -1,10 +1,12 @@
 <script lang="ts">
   import { errorAction, friendlyError } from '$lib/errors';
-  import { editOutputHref } from '$lib/editor/links';
+  import { editHref, editOutputHref } from '$lib/editor/links';
   import { get } from '$lib/api';
+  import { relativeTime } from '$lib/format';
   import type { PendingGenerationRequest } from '$lib/api-types';
   import { onMount } from 'svelte';
   import { fade } from 'svelte/transition';
+  import { toast } from 'svelte-sonner';
   import {
     Loader2,
     History,
@@ -14,7 +16,12 @@
     Captions,
     Palette,
     Film,
-    RefreshCw
+    Download,
+    Pause,
+    Send,
+    RefreshCw,
+    Square,
+    Sparkles
   } from '@lucide/svelte';
   import { Badge } from '$lib/components/ui/badge';
   import { activity, type ActivityItem } from '$lib/activity.svelte';
@@ -38,17 +45,23 @@
         href: item.scene_id ? `/render?scene_id=${encodeURIComponent(item.scene_id)}` : '/render'
       };
     }
-    if (item.kind === 'storyboard' || item.kind === 'shots' || item.kind === 'assets') {
+    if (item.kind === 'storyboard' || item.kind === 'shots' || item.kind === 'assets' || item.kind === 'insert_scenes') {
       return {
         label: 'Review scene',
-        href: item.scene_id ? `/scenes?scene_id=${encodeURIComponent(item.scene_id)}` : '/scenes'
+        href: item.scene_id ? `/?view=story&scene_id=${encodeURIComponent(item.scene_id)}` : '/?view=story'
       };
     }
+    if (item.kind === 'asset_tweak') {
+      return { label: 'Open Assets', href: '/library?tab=media' };
+    }
     if (item.kind === 'style_ingest') {
-      return { label: 'Open style setup', href: '/settings#style' };
+      return { label: 'Open Projects', href: '/projects' };
     }
     if (item.kind === 'caption') {
-      return { label: 'Open Finishing', href: '/?view=edit&panel=finishing' };
+      return { label: 'Open Text panel', href: '/?view=edit&panel=text' };
+    }
+    if (item.kind === 'ai_edit') {
+      return { label: 'Open AI editor', href: editHref };
     }
     return { label: 'Retry', href: '/render' };
   }
@@ -57,6 +70,58 @@
   let open = $state(false);
   let root: HTMLDivElement | undefined = $state();
   let pendingRequests = $state<PendingGenerationRequest[]>([]);
+  let stoppingIds = $state<Record<string, boolean>>({});
+  let steeringIds = $state<Record<string, boolean>>({});
+  let steerOpenId = $state('');
+  let steerNotes = $state<Record<string, string>>({});
+
+  async function stopItem(item: ActivityItem) {
+    const id = item.id;
+    if (stoppingIds[id]) return;
+    stoppingIds = { ...stoppingIds, [id]: true };
+    try {
+      await activity.cancel(id, item.kind === 'autopilot' ? { cancelRenderJobs: true } : undefined);
+    } catch {
+      /* refresh shows updated state */
+    } finally {
+      const next = { ...stoppingIds };
+      delete next[id];
+      stoppingIds = next;
+    }
+  }
+
+  async function pauseItem(id: string) {
+    if (steeringIds[id]) return;
+    steeringIds = { ...steeringIds, [id]: true };
+    try {
+      await activity.steer(id, { pause_after_stage: true });
+      toast.success('Run will pause after this stage');
+    } catch {
+      toast.error('Could not pause run');
+    } finally {
+      const next = { ...steeringIds };
+      delete next[id];
+      steeringIds = next;
+    }
+  }
+
+  async function sendSteerNote(id: string) {
+    const note = (steerNotes[id] ?? '').trim();
+    if (!note || steeringIds[id]) return;
+    steeringIds = { ...steeringIds, [id]: true };
+    try {
+      await activity.steer(id, { note });
+      steerNotes = { ...steerNotes, [id]: '' };
+      steerOpenId = '';
+      toast.success('Steering note sent');
+    } catch {
+      toast.error('Could not send steering note');
+    } finally {
+      const next = { ...steeringIds };
+      delete next[id];
+      steeringIds = next;
+    }
+  }
 
   async function refreshPending() {
     try {
@@ -69,23 +134,46 @@
 
   onMount(() => {
     void refreshPending();
+    const onProjectChanged = () => void refreshPending();
+    window.addEventListener('videoflow:projects-changed', onProjectChanged);
+    return () => window.removeEventListener('videoflow:projects-changed', onProjectChanged);
   });
 
   const LABELS: Record<string, string> = {
+    autopilot: 'Autopilot',
+    video_generation: 'Story pipeline',
+    character_references: 'Cast sheets',
+    character_reference: 'Cast sheet',
+    image_generation: 'Image',
+    self_check: 'Quality check',
     storyboard: 'Storyboard',
     assets: 'Assets',
+    asset_tweak: 'Tweak image',
     shots: 'Shots',
+    insert_scenes: 'Add scenes',
     caption: 'Caption',
+    ai_edit: 'AI edit',
+    composition_export: 'Export video',
     style_ingest: 'Style ingest',
     render: 'Render'
   };
 
   // Map kinds to lucide icon components
   const KIND_ICONS: Record<string, typeof History> = {
+    autopilot: Film,
+    video_generation: Film,
+    character_references: Images,
+    character_reference: Images,
+    image_generation: ImagePlus,
+    self_check: RefreshCw,
     storyboard: Images,
     assets: ImagePlus,
+    asset_tweak: Images,
     shots: LayoutGrid,
+    insert_scenes: LayoutGrid,
     caption: Captions,
+    ai_edit: Sparkles,
+    composition_export: Download,
     style_ingest: Palette,
     render: Film
   };
@@ -98,17 +186,7 @@
     return KIND_ICONS[item.kind] ?? History;
   }
 
-  function timeAgo(iso: string): string {
-    const ms = Date.now() - new Date(iso.endsWith('Z') ? iso : iso + 'Z').getTime();
-    if (!Number.isFinite(ms) || ms < 0) return 'now';
-    const s = Math.floor(ms / 1000);
-    if (s < 60) return `${s}s ago`;
-    const m = Math.floor(s / 60);
-    if (m < 60) return `${m}m ago`;
-    const h = Math.floor(m / 60);
-    if (h < 24) return `${h}h ago`;
-    return `${Math.floor(h / 24)}d ago`;
-  }
+  const timeAgo = (iso: string) => relativeTime(iso) || 'now';
 
   function isRunning(item: ActivityItem): boolean {
     return item.status === 'running' || item.status === 'pending';
@@ -214,7 +292,72 @@
                     <Badge class="text-[10px] px-1.5 py-0">done</Badge>
                   {/if}
                 </span>
+                {#if isRunning(item)}
+                  {#if item.kind === 'autopilot'}
+                    <button
+                      type="button"
+                      disabled={!!steeringIds[item.id]}
+                      onclick={() => void pauseItem(item.id)}
+                      aria-label="Pause after stage"
+                      title="Pause after current stage"
+                      class="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent disabled:opacity-50"
+                    >
+                      <Pause class="size-2.5" />
+                      Pause
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => (steerOpenId = steerOpenId === item.id ? '' : item.id)}
+                      aria-label="Steer run"
+                      title="Send steering instruction"
+                      class="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent"
+                    >
+                      Steer
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    disabled={!!stoppingIds[item.id]}
+                    onclick={() => void stopItem(item)}
+                    aria-label="Stop {label(item)}"
+                    title={item.kind === 'render' ? 'Cancel render job' : 'Stop operation & cancel active jobs'}
+                    class="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent disabled:opacity-50"
+                  >
+                    <Square class="size-2.5 fill-current" />
+                    {stoppingIds[item.id] ? 'Stopping' : item.kind === 'render' ? 'Cancel' : 'Stop'}
+                  </button>
+                {/if}
               </div>
+              {#if isRunning(item) && item.kind === 'autopilot' && steerOpenId === item.id}
+                <form
+                  class="mt-1.5 flex items-center gap-1 pl-5"
+                  onsubmit={e => {
+                    e.preventDefault();
+                    void sendSteerNote(item.id);
+                  }}
+                >
+                  <input
+                    type="text"
+                    placeholder="Steer next stage..."
+                    class="min-w-0 flex-1 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-foreground"
+                    value={steerNotes[item.id] ?? ''}
+                    oninput={e => (steerNotes = { ...steerNotes, [item.id]: e.currentTarget.value })}
+                  />
+                  <button
+                    type="submit"
+                    disabled={!!steeringIds[item.id] || !(steerNotes[item.id] ?? '').trim()}
+                    aria-label="Send steer note"
+                    class="inline-flex items-center gap-1 rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground disabled:opacity-50"
+                  >
+                    <Send class="size-2.5" />
+                  </button>
+                </form>
+              {/if}
+              {#if isRunning(item) && item.stage}
+                <div class="mt-0.5 pl-5 text-[11px] text-muted-foreground truncate" title={item.stage}>
+                  {item.stage}
+                </div>
+              {/if}
               {#if item.scene_id || item.output_id}
                 <div class="mt-0.5 pl-5 text-[10px] text-muted-foreground font-mono truncate">
                   {item.scene_id ?? item.output_id}

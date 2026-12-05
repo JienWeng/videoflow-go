@@ -91,8 +91,137 @@ func (d *DB) UpdateCharacter(c *models.Character) error {
 }
 
 func (d *DB) DeleteCharacter(id string) error {
-	_, err := d.conn.Exec("DELETE FROM characters WHERE id = ?", id)
-	return err
+	return d.withTx(func(tx *sql.Tx) error {
+		var projectID sql.NullString
+		if err := tx.QueryRow("SELECT project_id FROM characters WHERE id = ?", id).Scan(&projectID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM characters WHERE id = ?", id); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if projectID.Valid && projectID.String != "" {
+			rows, err := tx.Query("SELECT id, character_ids_json, scene_json FROM scenes WHERE project_id = ?", projectID.String)
+			if err != nil {
+				return err
+			}
+			type sceneCast struct {
+				id        string
+				nextCast  string
+				nextScene string
+				castChg   bool
+				sceneChg  bool
+			}
+			var updates []sceneCast
+			for rows.Next() {
+				var scID, rawCast, rawScene string
+				if err := rows.Scan(&scID, &rawCast, &rawScene); err != nil {
+					rows.Close()
+					return err
+				}
+				ids := models.IDList([]byte(rawCast))
+				filtered := make([]string, 0, len(ids))
+				castRemoved := false
+				for _, cid := range ids {
+					if cid == id {
+						castRemoved = true
+						continue
+					}
+					filtered = append(filtered, cid)
+				}
+				nextScene, sceneChanged := scrubCharacterFromSceneJSON(rawScene, id)
+				if castRemoved || sceneChanged {
+					b, _ := json.Marshal(filtered)
+					updates = append(updates, sceneCast{
+						id:        scID,
+						nextCast:  string(b),
+						nextScene: nextScene,
+						castChg:   castRemoved,
+						sceneChg:  sceneChanged,
+					})
+				}
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
+			for _, u := range updates {
+				if u.castChg && u.sceneChg {
+					if _, err := tx.Exec("UPDATE scenes SET character_ids_json = ?, scene_json = ?, updated_at = ? WHERE id = ?", u.nextCast, u.nextScene, now, u.id); err != nil {
+						return err
+					}
+				} else if u.castChg {
+					if _, err := tx.Exec("UPDATE scenes SET character_ids_json = ?, updated_at = ? WHERE id = ?", u.nextCast, now, u.id); err != nil {
+						return err
+					}
+				} else if u.sceneChg {
+					if _, err := tx.Exec("UPDATE scenes SET scene_json = ?, updated_at = ? WHERE id = ?", u.nextScene, now, u.id); err != nil {
+						return err
+					}
+				}
+			}
+			_, _ = tx.Exec("DELETE FROM voice_documents WHERE project_id = ? AND kind = 'profile' AND id = ?", projectID.String, id)
+			_, _ = tx.Exec("DELETE FROM assets WHERE project_id = ? AND id = ?", projectID.String, "voice_sample_"+id)
+			_, _ = tx.Exec(
+				"DELETE FROM project_decisions WHERE project_id = ? AND key IN (?, ?, ?)",
+				projectID.String, "voice:"+id, "voice_sample:"+id, "voice_track_voice:"+id,
+			)
+		}
+		if _, err := tx.Exec("UPDATE assets SET character_id = NULL, updated_at = ? WHERE character_id = ?", now, id); err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
+func scrubCharacterFromSceneJSON(rawScene, charID string) (string, bool) {
+	if rawScene == "" || rawScene == "{}" {
+		return rawScene, false
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(rawScene), &doc); err != nil || doc == nil {
+		return rawScene, false
+	}
+	changed := false
+	if rawLines, ok := doc["spoken_lines"].([]any); ok {
+		for _, item := range rawLines {
+			line, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if cid, _ := line["character_id"].(string); cid == charID {
+				line["character_id"] = ""
+				line["visible"] = false
+				changed = true
+			}
+		}
+	}
+	if brief, ok := doc["generation_brief"].(map[string]any); ok {
+		if rawCids, ok := brief["character_ids"].([]any); ok {
+			nextCids := make([]any, 0, len(rawCids))
+			briefChanged := false
+			for _, v := range rawCids {
+				if s, _ := v.(string); s == charID {
+					briefChanged = true
+					continue
+				}
+				nextCids = append(nextCids, v)
+			}
+			if briefChanged {
+				brief["character_ids"] = nextCids
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return rawScene, false
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return rawScene, false
+	}
+	return string(b), true
 }
 
 // --- Assets ---

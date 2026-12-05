@@ -78,6 +78,9 @@
       view = localStorage.getItem('videoflow.projects.view') === 'table' ? 'table' : 'folders';
     } catch {}
     void refresh();
+    const onMutated = () => void refresh();
+    window.addEventListener('videoflow-workspace-mutated', onMutated);
+    return () => window.removeEventListener('videoflow-workspace-mutated', onMutated);
   });
   function setView(next: 'folders' | 'table') {
     view = next;
@@ -214,6 +217,7 @@
     await run('rename', async () => {
       await patch(`/projects/${renameTarget!.id}`, { name: renameValue.trim() });
       renameTarget = null;
+      window.dispatchEvent(new Event('videoflow:projects-changed'));
       await refresh();
     });
   }

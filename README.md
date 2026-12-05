@@ -1,6 +1,6 @@
 # VideoFlow Go
 
-VideoFlow is a local-first AI video production studio built with a Go backend and SvelteKit frontend. Text planning uses a locally signed-in Codex or Claude Code CLI; media generation uses your own keys for fal.ai, Google Gemini, BytePlus ModelArk, ArgoLink, OpenRouter, OpenAI, Fish Audio, or ElevenLabs.
+VideoFlow is a local-first AI video production studio built with a Go backend and SvelteKit frontend. Text planning uses a locally signed-in Codex, Claude Code, or Gemini (AGY) CLI; media generation uses your own keys for fal.ai, Google Gemini, BytePlus ModelArk, ArgoLink, OpenRouter, OpenAI, Fish Audio, or ElevenLabs.
 
 ## Quick start (Docker)
 
@@ -14,12 +14,14 @@ docker compose up --build -d
 
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
 
-Sign in to Codex or Claude Code inside the backend container for local text planning:
+Sign in to Codex, Claude Code, or Gemini (AGY) inside the backend container for local text planning:
 
 ```sh
 docker compose exec backend codex login --device-auth
 # or
 docker compose exec backend claude auth login
+# or
+docker compose exec backend agy acp --login
 ```
 
 Configure image, video, voice, and listening providers under **Settings → AI setup** and **Settings → AI connections** (see [provider setup](docs/PROVIDERS.md)), then open **Studio** (`/`) to describe your story in Chat.

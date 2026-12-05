@@ -47,9 +47,12 @@ COPY internal ./internal
 RUN CGO_ENABLED=0 GOMAXPROCS=2 go build -p 2 -trimpath -o /videoflow ./cmd/server
 FROM debian:bookworm-slim
 ARG EARSHOT_LISTEN=0
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg chromium ca-certificates fonts-noto-core fonts-noto-cjk python3 && rm -rf /var/lib/apt/lists/* \
-    && useradd --uid 10001 --create-home videoflow && chmod 700 /home/videoflow \
-    && mkdir /data && chown videoflow /data
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg chromium ca-certificates fonts-noto-core fonts-noto-cjk python3 && rm -rf /var/lib/apt/lists/*
+ARG USER_UID=10001
+ARG USER_GID=10001
+RUN (getent group "${USER_GID}" >/dev/null || groupadd --gid "${USER_GID}" videoflow) \
+    && useradd --uid "${USER_UID}" --gid "${USER_GID}" --create-home videoflow && chmod 700 /home/videoflow \
+    && mkdir /data && chown "${USER_UID}:${USER_GID}" /data
 COPY --from=build /videoflow /usr/local/bin/videoflow
 COPY --from=agents /usr/local/bin/node /usr/local/bin/node
 COPY --from=agents /opt/agent-clis /opt/agent-clis

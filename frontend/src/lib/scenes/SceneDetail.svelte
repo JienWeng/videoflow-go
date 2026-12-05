@@ -52,6 +52,7 @@
     storyboard = null,
     preview = null,
     videoOutput = null,
+    videoOutputs = [],
     shots = [],
     // bindable per-scene state maps
     castSelection = $bindable(),
@@ -82,6 +83,7 @@
     onSelectStoryboard,
     onUploadStoryboard,
     onRenderScene,
+    onSelectTake,
     progress = null,
     onDelete,
     onLightbox,
@@ -100,6 +102,7 @@
     storyboard?: Asset | null;
     preview?: Asset | null;
     videoOutput?: RenderOutput | null;
+    videoOutputs?: RenderOutput[];
     shots?: Shot[];
     castSelection: Record<string, string[]>;
     sceneRefine: Record<string, string>;
@@ -128,6 +131,7 @@
     onSelectStoryboard?: (s: Scene, assetId: string) => Promise<void> | void;
     onUploadStoryboard?: (s: Scene, file: File) => Promise<void> | void;
     onRenderScene: (request: SceneRenderRequest) => void;
+    onSelectTake?: (outputId: string) => Promise<void> | void;
     progress?: SceneProgress | null;
     onDelete: (s: Scene) => void;
     onLightbox: (asset: Asset | null) => void;
@@ -913,6 +917,25 @@
       variant="ghost"
       href={`/library?tab=media&scene_id=${encodeURIComponent(s.id)}`}>Images</Button></div><p
         class="text-xs text-muted-foreground">Rendering uses credits. You'll see the cost above before anything is sent.</p>
+      {#if videoOutputs.length > 1}
+        <div class="space-y-1.5 rounded-md border border-border/70 bg-muted/20 p-2.5 text-xs">
+          <div class="font-medium text-muted-foreground">Rendered takes ({videoOutputs.length} · switching is free)</div>
+          <div class="flex flex-wrap gap-1.5">
+            {#each videoOutputs as take, idx (take.id)}
+              <Button
+                type="button"
+                size="sm"
+                variant={take.selected ? 'default' : 'outline'}
+                class="h-7 px-2 text-[11px]"
+                disabled={take.selected}
+                onclick={() => void onSelectTake?.(take.id)}
+              >
+                Take {videoOutputs.length - idx}{take.selected ? ' · Chosen' : ''}
+              </Button>
+            {/each}
+          </div>
+        </div>
+      {/if}
       {#if renderBlockers.length && !busy[`render-${s.id}`]}
         <div class="space-y-1.5 rounded-md border border-border/70 bg-muted/20 p-2.5 text-xs">
           <p class="font-medium text-muted-foreground">Can't render yet:</p>

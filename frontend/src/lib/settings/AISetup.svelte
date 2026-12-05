@@ -7,6 +7,7 @@
   import { Button } from '$lib/components/ui/button';
   import { Skeleton } from '$lib/components/ui/skeleton';
   import AgentConnect from '$lib/director/AgentConnect.svelte';
+  import { DIRECTOR_ENGINE_NAMES } from '$lib/director/session-state';
   import { AudioLines, Check, Clapperboard, Eye, Image, MessageSquare, Mic, TriangleAlert } from '@lucide/svelte';
   import type { DirectorStatus } from '$lib/api-types';
 
@@ -79,7 +80,7 @@
     connectOpen = $state(false),
     connectChecked = false;
   const connectedTools = $derived((tools?.engines ?? []).filter(e => e.signed_in).length);
-  const engineName: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', agy: 'Gemini (AGY)' };
+  const engineName = DIRECTOR_ENGINE_NAMES;
   const select = 'h-9 min-w-0 max-w-full rounded-md border border-input bg-background px-2 text-sm';
 
   function optionStateLabel(o: { ready: boolean; key_state?: string }) {
@@ -124,13 +125,14 @@
     busy = '';
   }
   const assistant = (patch: { model?: string; effort?: string }) =>
-    change('assistant', () =>
-      put(`/director/sessions/${setup!.assistant.session_id}/model`, {
+    change('assistant', async () => {
+      await put(`/director/sessions/${setup!.assistant.session_id}/model`, {
         model: setup!.assistant.model ?? '',
         effort: setup!.assistant.effort ?? '',
         ...patch
-      })
-    );
+      });
+      window.dispatchEvent(new Event('videoflow-session-changed'));
+    });
   const video = (body: { mode: string; model: string; provider?: string }) =>
     change('video', () => put('/video-services/routing', body));
   // Check again on an empty account: the service is asked when it can be, otherwise the next video decides.

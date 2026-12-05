@@ -74,6 +74,9 @@
   onMount(() => {
     selectedCharacter = page.url.searchParams.get('character_id') ?? '';
     refresh(true).catch(e => error = e.message).finally(() => loaded = true);
+    const onMutated = () => void refresh(false);
+    window.addEventListener('videoflow-workspace-mutated', onMutated);
+    return () => window.removeEventListener('videoflow-workspace-mutated', onMutated);
   });
 
   async function action(key: string, fn: () => Promise<unknown>) {

@@ -31,6 +31,9 @@ func (s *Server) handleSceneStyle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "scene changed; reload before editing its look", http.StatusConflict)
 		return
 	}
+	if oldSnap, err := json.Marshal(scene); err == nil {
+		_, _ = s.database.CreateRevision("scene", scene.ID, oldSnap)
+	}
 	brief := sceneBrief(scene)
 	brief.CreativePreset = nil
 	brief.PresetID = body.PresetID

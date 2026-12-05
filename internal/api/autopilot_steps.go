@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 
-	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
 )
 
@@ -31,7 +30,7 @@ import (
 // autopilotKeyframeMaker draws and attaches one keyframe; tests replace it.
 var autopilotKeyframeMaker = (*Server).makeContinuityKeyframe
 
-// continuityNote is what a keyframe is told about the scene before it.
+// continuityNote is what a keyframe is told about the scene before it when continuing in the same place.
 func continuityNote(previous string, fromClip bool) string {
 	if previous == "" {
 		return ""
@@ -41,6 +40,19 @@ func continuityNote(previous string, fromClip bool) string {
 		source = "the last frame of its clip"
 	}
 	return fmt.Sprintf("\nContinuity: this scene follows straight on from “%s”; the last reference image is %s. Keep the same characters, faces, clothes, look, lighting and where everyone stands, unless this scene says otherwise.", previous, source)
+}
+
+// styleContinuityNote is used for unchained scenes in a new location: preserve visual style
+// and character designs without carrying over the previous scene's setting or staging.
+func styleContinuityNote(previous string, fromClip bool) string {
+	if previous == "" {
+		return ""
+	}
+	source := "its opening keyframe"
+	if fromClip {
+		source = "the last frame of its clip"
+	}
+	return fmt.Sprintf("\nStyle continuity: this scene follows “%s”; the last reference image is %s. Keep the same characters, faces, clothes, rendering style and colour palette, while establishing this scene's own distinct setting, lighting and camera framing.", previous, source)
 }
 
 // makeContinuityKeyframe draws a scene's keyframe with the previous scene's picture
@@ -87,11 +99,13 @@ func withContinuityFrame(ctx context.Context, refs []string) []string {
 // the scene's current clip when it has one, else its keyframe. "" when it has neither.
 func (s *Server) previousScenePicture(ctx context.Context, scene *models.Scene) (string, bool) {
 	jobs, _ := s.database.ListRenderJobs(*scene.ProjectID) // no jobs: fall back to the keyframe
-	if current := currentSceneClipJobs(jobs)[scene.ID]; len(current) > 0 {
+	if current := s.selectedSceneClipJobs(jobs)[scene.ID]; len(current) > 0 {
 		last := current[len(current)-1]
 		if outs, _ := s.database.ListOutputsForJob(last.ID); len(outs) > 0 {
-			if frame := s.lastClipFrame(ctx, outs[len(outs)-1].VideoPath); frame != "" {
-				return frame, true
+			if chosen := preferredOutput(outs); chosen != nil {
+				if frame := s.lastClipFrame(ctx, chosen.VideoPath); frame != "" {
+					return frame, true
+				}
 			}
 		}
 	}
@@ -114,7 +128,7 @@ var tailFrameExtractor = extractTailFrame
 // extractTailFrame extracts one full-resolution lossless PNG frame at cutAt seconds (or the
 // final frame of videoPath when cutAt <= 0).
 func extractTailFrame(ctx context.Context, videoPath string, cutAt float64) ([]byte, error) {
-	return media.NewMediaEngine().ExtractTailFramePNG(ctx, videoPath, cutAt)
+	return sharedMediaEngine().ExtractTailFramePNG(ctx, videoPath, cutAt)
 }
 
 // clipTailFrame returns a lossless PNG data URL for the end (or cutAt) of a rendered clip.
@@ -160,7 +174,7 @@ func (s *Server) lastClipFrame(ctx context.Context, videoPath string) string {
 
 // makeKeyframes is Full auto's or keyframes-only's scene photo step, before the picture check and any clip.
 func (a *autopilotRunner) makeKeyframes(ctx context.Context, adopted map[string][]string) error {
-	if (!a.body.FullAuto && !a.body.KeyframesOnly) || a.body.JoinOnly {
+	if (!a.body.FullAuto && !a.body.KeyframesOnly && !a.body.ConfirmVisuals) || a.body.JoinOnly {
 		return nil
 	}
 	inRun := map[string]bool{}
@@ -168,9 +182,13 @@ func (a *autopilotRunner) makeKeyframes(ctx context.Context, adopted map[string]
 		inRun[sc.ID] = true
 	}
 	needs, reused, references := []int{}, 0, 0
+	var doneMap map[string]bool
+	if a.body.ResyncExport && len(a.body.SceneIDs) == 0 {
+		doneMap = a.completedSceneSet()
+	}
 	for i := range a.scenes {
 		scene := &a.scenes[i]
-		if len(adopted[scene.ID]) > 0 {
+		if len(adopted[scene.ID]) > 0 || doneMap[scene.ID] {
 			continue
 		}
 		plan, err := a.s.sceneProductionPlan(ctx, scene)
@@ -198,24 +216,37 @@ func (a *autopilotRunner) makeKeyframes(ctx context.Context, adopted map[string]
 		return nil
 	}
 	for n, i := range needs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := a.sameProject(); err != nil {
 			return err
 		}
 		scene := &a.scenes[i]
-		previous, frame, fromClip := "", "", false
+		previous, frame, fromClip, note := "", "", false, ""
 		if i > 0 {
 			previous = a.scenes[i-1].Title
 			frame, fromClip = a.s.previousScenePicture(ctx, &a.scenes[i-1])
 			if frame == "" {
 				previous = ""
+			} else if a.s.shouldChainFromPrevious(&a.scenes[i-1], scene) {
+				note = continuityNote(previous, fromClip)
+			} else {
+				note = styleContinuityNote(previous, fromClip)
 			}
+		}
+		if noteSteer := strings.TrimSpace(a.currentSteer().Note); noteSteer != "" {
+			note += "\nDirector steering note: " + noteSteer
 		}
 		text := fmt.Sprintf("Making keyframe %d of %d: the opening picture of “%s”, which its video starts from", n+1, len(needs), scene.Title)
 		if previous != "" {
 			text += fmt.Sprintf(", continuing from “%s”", previous)
 		}
-		a.stage(text)
-		if _, err := autopilotKeyframeMaker(a.s, ctx, scene, frame, continuityNote(previous, fromClip)); err != nil {
+		a.setPhase("keyframes", 3, text)
+		if _, err := autopilotKeyframeMaker(a.s, ctx, scene, frame, note); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return fmt.Errorf("couldn't make the keyframe for “%s”: %w. The keyframes already made are kept; ask me again to carry on, and no video was paid for", scene.Title, err)
 		}
 		a.notes.keyframesMade++
@@ -244,9 +275,9 @@ func pluralS(n int) string {
 
 // autopilotNotes collect what the run did, for its closing summary.
 type autopilotNotes struct {
-	keyframesMade, keyframesReused, referenceScenes int
-	approval                                        *clipApprovalReport
-	voiceWarning                                    string
+	keyframesMade, keyframesReused, referenceScenes, referenceAssetsMade int
+	approval                                                             *clipApprovalReport
+	voiceWarning                                                         string
 }
 
 // approveRunClips approves every clip of the run's scenes that passed its checks.
@@ -276,9 +307,13 @@ func (a *autopilotRunner) summary(final bool) string {
 	if n := a.notes.keyframesReused; n > 0 {
 		parts = append(parts, fmt.Sprintf("reused %d keyframe%s", n, pluralS(n)))
 	}
-	parts = append(parts, fmt.Sprintf("made the clips of %d scene%s in story order", len(a.scenes), pluralS(len(a.scenes))))
-	if a.body.FullAuto {
-		parts = append(parts, "checked every picture and clip")
+	if a.body.JoinOnly {
+		parts = append(parts, fmt.Sprintf("used the finished clips of %d scene%s in story order", len(a.scenes), pluralS(len(a.scenes))))
+	} else {
+		parts = append(parts, fmt.Sprintf("made the clips of %d scene%s in story order", len(a.scenes), pluralS(len(a.scenes))))
+		if a.body.FullAuto {
+			parts = append(parts, "checked every picture and clip")
+		}
 	}
 	if r := a.notes.approval; r != nil {
 		parts = append(parts, fmt.Sprintf("approved %d clip%s", r.approvedCount(), pluralS(r.approvedCount())))

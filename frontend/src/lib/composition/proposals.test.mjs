@@ -6,3 +6,13 @@ assert.equal(moveClip(draft,'clips','one',3.9).clips[0].start,4);assert.equal(mo
 assert.equal(editChanges(draft,moved).length,1);assert.deepEqual(applyEditProposal(draft,{base:JSON.stringify(draft),manifest:moved}),moved);assert.throws(()=>applyEditProposal(moved,{base:JSON.stringify(draft),manifest:moved}),/changed/);
 
 assert.equal(moveClip(draft,"clips","one",1/30,false).clips[0].start,1/30);
+
+const styledAfter = {
+  ...draft,
+  clips: [
+    { id: 'one', start: 0, duration: 2, speed: 1.5, transition: 'crossfade', transition_duration: 0.4 },
+    draft.clips[1]
+  ]
+};
+const diff = editChanges(draft, styledAfter);
+assert.ok(diff.some(d => d.includes('speed') && d.includes('transition') && d.includes('transition_duration')));

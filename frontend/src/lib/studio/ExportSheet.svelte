@@ -2,12 +2,13 @@
   import { Button } from '$lib/components/ui/button';
   import * as Sheet from '$lib/components/ui/sheet';
   import type { CompositionManifest as Draft, CompositionRuntime } from '$lib/composition/types';
-  import { Download } from '@lucide/svelte';
+  import { Download, Square } from '@lucide/svelte';
 
   let {
     open = $bindable(false),
     draft,
     busy,
+    exporting = false,
     dirty,
     advancedDirty,
     revision,
@@ -15,7 +16,6 @@
     notice,
     error = '',
     needsApproval = false,
-    approving = false,
     recheckingRuntime = false,
     rendered,
     snapshots,
@@ -23,12 +23,15 @@
     fmt,
     onsave,
     onrun,
+    oncancelExport,
     onapprove,
-    onrecheckRuntime
+    onrecheckRuntime,
+    onexportSubtitles
   }: {
     open: boolean;
     draft: Draft;
     busy: boolean;
+    exporting?: boolean;
     dirty: boolean;
     advancedDirty: boolean;
     revision: string;
@@ -36,7 +39,6 @@
     notice: string;
     error?: string;
     needsApproval?: boolean;
-    approving?: boolean;
     recheckingRuntime?: boolean;
     rendered: string;
     snapshots: string[];
@@ -44,9 +46,12 @@
     fmt: (t: number) => string;
     onsave: () => Promise<string | undefined>;
     onrun: (operation: string) => Promise<void>;
+    oncancelExport?: () => Promise<void> | void;
     onapprove?: () => Promise<void> | void;
     onrecheckRuntime?: () => Promise<void> | void;
+    onexportSubtitles?: (format: 'srt' | 'vtt', language?: string) => Promise<void> | void;
   } = $props();
+  let captionLanguage = $state('');
 </script>
 
 <Sheet.Root bind:open>
@@ -71,15 +76,22 @@
         </li>
         <li class="space-y-1">
           <p class="font-medium">2. Make the video file</p>
-          <Button
-            disabled={busy || !draft.clips.length || !runtime?.ready || advancedDirty}
-            onclick={async () => {
-              const saved = dirty || !revision ? await onsave() : revision;
-              if (saved) await onrun('render');
-            }}
-          >
-            <Download class="size-4" />{busy ? 'Rendering…' : 'Render video'}
-          </Button>
+          <div class="flex flex-wrap items-center gap-2">
+            <Button
+              disabled={busy || exporting || !draft.clips.length || !runtime?.ready || advancedDirty}
+              onclick={async () => {
+                const saved = dirty || !revision ? await onsave() : revision;
+                if (saved) await onrun('render');
+              }}
+            >
+              <Download class="size-4" />{busy || exporting ? 'Rendering…' : 'Render video'}
+            </Button>
+            {#if exporting && oncancelExport}
+              <Button variant="outline" size="sm" onclick={() => void oncancelExport()}>
+                <Square class="size-3.5 fill-current" />Stop export
+              </Button>
+            {/if}
+          </div>
           {#if !draft.clips.length}
             <p class="text-xs text-muted-foreground">Add at least one clip to the timeline before rendering.</p>
           {:else if runtime && !runtime.ready}
@@ -89,6 +101,41 @@
             Free. Rendering runs on this server and adds the finished video to Videos → Edited videos and your Library.
           </p>
         </li>
+        {#if onexportSubtitles && (draft.captions.length || (draft.caption_variants?.length ?? 0) > 0)}
+          <li class="space-y-2">
+            <p class="font-medium">Subtitles (SRT / VTT)</p>
+            <div class="flex flex-wrap items-center gap-2">
+              {#if (draft.caption_variants?.length ?? 0) > 0}
+                <select
+                  aria-label="Subtitle language"
+                  class="rounded-md border border-border bg-background px-2 py-1.5 text-xs"
+                  bind:value={captionLanguage}
+                >
+                  <option value="">Default captions</option>
+                  {#each draft.caption_variants ?? [] as variant (variant.language)}
+                    <option value={variant.language}>{variant.language}</option>
+                  {/each}
+                </select>
+              {/if}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || advancedDirty || (!draft.captions.length && !captionLanguage)}
+                onclick={() => void onexportSubtitles('srt', captionLanguage)}
+              >
+                Download SRT
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || advancedDirty || (!draft.captions.length && !captionLanguage)}
+                onclick={() => void onexportSubtitles('vtt', captionLanguage)}
+              >
+                Download VTT
+              </Button>
+            </div>
+          </li>
+        {/if}
       </ol>
       <details class="text-xs">
         <summary class="cursor-pointer text-muted-foreground">Check before rendering (optional)</summary>
@@ -114,8 +161,8 @@
         <div role="alert" class="space-y-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-xs text-destructive">
           <p>{error}</p>
           {#if needsApproval && onapprove}
-            <Button size="sm" variant="outline" disabled={busy || approving} onclick={onapprove}>
-              {approving ? 'Approving…' : 'Approve all passed clips & render'}
+            <Button size="sm" variant="outline" disabled={busy} onclick={onapprove}>
+              Approve all passed clips & render
             </Button>
           {/if}
         </div>

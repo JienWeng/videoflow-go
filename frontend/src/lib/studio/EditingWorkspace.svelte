@@ -1,5 +1,6 @@
 <script lang="ts">
   import { errorMessage } from '../errors';
+  import { fmtTimestamp } from '$lib/format';
   import { randomId } from '../ids';
   import FinishingPanel from './FinishingPanel.svelte';
   import VoiceoverPanel from './VoiceoverPanel.svelte';
@@ -7,7 +8,6 @@
   import ClipInspector from './ClipInspector.svelte';
   import ExportSheet from './ExportSheet.svelte';
   import { latestEdit, savedEditLabel } from '$lib/composition/ai-edit';
-  import ChatPanel from '$lib/chat/ChatPanel.svelte';
   import NleTimeline from './NleTimeline.svelte';
   import { Button } from '$lib/components/ui/button';
   import {
@@ -37,8 +37,21 @@
   import CompositionPreview from '$lib/composition/CompositionPreview.svelte';
   import { defaults, splitClip, duplicateClip, trimStart, trimEnd, contentEnd } from '$lib/composition/edits';
   import { protectDraft } from '$lib/protect-draft';
-  import { onMount, tick } from 'svelte';
-  import { get, post, upload, API_BASE, mediaUrl, thumbUrl, APIError } from '$lib/api';
+  import { onDestroy, onMount, tick } from 'svelte';
+  import {
+    get,
+    post,
+    upload,
+    deleteComposition,
+    exportCompositionCaptionsUrl,
+    importCompositionCaptions,
+    API_BASE,
+    mediaUrl,
+    thumbUrl,
+    APIError
+  } from '$lib/api';
+  import { cancelOp, runBackgroundOp } from '$lib/ops';
+  import { subscribeJobs } from '$lib/sse';
   import type { Asset, Project, Script } from '$lib/api-types';
   import type {
     Clip,
@@ -77,6 +90,25 @@
       recheckingRuntime = false;
     }
   }
+  let {
+    onassistant,
+    oneditcontext
+  }: {
+    onassistant?: () => void;
+    oneditcontext?: (ctx: { draft: Draft; selected: string; apply: (next: Draft) => void } | undefined) => void;
+  } = $props();
+  $effect(() => {
+    oneditcontext?.({
+      draft,
+      selected: activeClip,
+      apply: next => {
+        draft = next;
+        invalidate();
+      }
+    });
+  });
+  onDestroy(() => oneditcontext?.(undefined));
+
   let error = $state('');
   // Set when the export was refused because a clip in the edit is not approved.
   let needsApproval = $state(false);
@@ -100,10 +132,13 @@
   let aiEditOpen = $state(false);
   let aiScriptId = $state('');
   const openProposal = $derived(
-    savedEdits.find(e => e.revision === revision && e.ai_edit?.status === 'proposed') ? revision : ''
+    savedEdits.find(e => e.revision === revision && (e.ai_edit?.status === 'proposed' || e.ai_edit?.status === 'accepted'))
+      ? revision
+      : ''
   );
+  const openProposalNote = $derived(savedEdits.find(e => e.revision === openProposal)?.ai_edit);
   $effect(() => {
-    if (openProposal) aiEditOpen = true;
+    if (openProposalNote?.status === 'proposed') aiEditOpen = true;
   });
   async function toggleAIEdit() {
     aiEditOpen = !aiEditOpen;
@@ -139,7 +174,6 @@
     }, 8000);
     return () => clearTimeout(timer);
   });
-  let autoStarted = false;
   let playhead = $state(0);
   let activeClip = $state('');
   let undoStack = $state<string[]>([]);
@@ -238,9 +272,22 @@
     assets = assets.map(a => (a.id === id ? { ...a, ...result.source, ...result } : a));
     return result;
   }
-  onMount(async () => {
-    void refreshIndex();
-    try {
+  const editScope = new AbortController();
+  let exportOpId = $state('');
+  let exportCancelling = $state(false);
+  onDestroy(() => editScope.abort());
+
+  onMount(() => {
+    const refreshSources = async () => {
+      try {
+        assets = await get<CompositionSource[]>('/compositions/sources');
+      } catch {}
+      void refreshIndex();
+    };
+    const unsubscribe = subscribeJobs(refreshSources, refreshSources);
+    void (async () => {
+      void refreshIndex();
+      try {
       let project: Project;
       [assets, runtime, project] = await Promise.all([
         get<CompositionSource[]>('/compositions/sources'),
@@ -322,7 +369,6 @@
               draft = await get<Draft>('/scripts/' + encodeURIComponent(scripts[0].id) + '/composition-draft');
               resetHistory();
               dirty = false;
-              autoStarted = true;
               notice =
                 'Your finished scene videos are on the timeline in story order. Add music or captions, then Export.';
             }
@@ -353,6 +399,8 @@
     } finally {
       opening = false;
     }
+    })();
+    return () => unsubscribe();
   });
   async function add(track: 'clips' | 'audio', id: string, at?: number) {
     if (!id || busy) return;
@@ -538,13 +586,6 @@
     [draft.width, draft.height] = value.split('x').map(Number);
     invalidate();
   }
-  function addCaption() {
-    draft.captions = [
-      ...draft.captions,
-      { id: uid('cue'), utterance_id: '', start: 0, end: Math.min(2, draft.duration), text: '' }
-    ];
-    invalidate();
-  }
   function applyAdvanced() {
     try {
       const parsed = JSON.parse(advanced);
@@ -584,9 +625,65 @@
   }
   const plainError = (e: unknown) => String(e).replace(/^\w*Error:\s*(\d{3}:\s*)?/, '');
   async function run(operation: string, retry = true): Promise<void> {
+    if (busy || exportOpId) return;
     busy = true;
     error = '';
     needsApproval = false;
+    if (operation === 'render') {
+      try {
+        await runBackgroundOp<{ log?: string; asset_url?: string; snapshots?: string[] }>(
+          `/compositions/${encodeURIComponent(revision)}/run`,
+          { operation, revision },
+          {
+            label: 'Export video',
+            signal: editScope.signal,
+            onStarted: opId => {
+              exportOpId = opId;
+              exportCancelling = false;
+            },
+            onDone: op => {
+              exportOpId = '';
+              exportCancelling = false;
+              busy = false;
+              const r = op.result_json ?? {};
+              if (r.log) log = r.log;
+              if (r.asset_url) rendered = API_BASE + r.asset_url;
+              if (r.snapshots) snapshots = r.snapshots.map(p => API_BASE + p);
+              notice = 'Rendered video added to your project assets.';
+              void refreshIndex();
+            },
+            onFail: op => {
+              exportOpId = '';
+              exportCancelling = false;
+              busy = false;
+              const r = op.result_json ?? {};
+              if (r.log) log = r.log;
+              const msg = op.error || '';
+              if (retry && /source changed/.test(msg)) {
+                void save().then(again => {
+                  if (again) void run(operation, false);
+                });
+                return;
+              }
+              error = op.status === 'canceled' ? 'Export stopped.' : msg || 'Export failed.';
+            }
+          }
+        );
+      } catch (e) {
+        exportOpId = '';
+        exportCancelling = false;
+        if (retry && /source changed/.test(String(e))) {
+          busy = false;
+          const again = await save();
+          if (again) return await run(operation, false);
+          return;
+        }
+        needsApproval = e instanceof APIError && e.code === 'clips_not_approved';
+        error = plainError(e);
+        busy = false;
+      }
+      return;
+    }
     try {
       const result = await post<{ log: string; asset_url?: string; snapshots?: string[] }>(`/compositions/${revision}/run`, {
         operation,
@@ -595,7 +692,7 @@
       log = result.log;
       if (result.asset_url) rendered = API_BASE + result.asset_url;
       if (result.snapshots) snapshots = result.snapshots.map(p => API_BASE + p);
-      notice = operation === 'render' ? 'Rendered video added to your project assets.' : 'Review complete.';
+      notice = 'Review complete.';
     } catch (e) {
       // Edits saved with an older renderer are refused; save the current edit again and retry once.
       if (retry && /source changed/.test(String(e))) {
@@ -608,6 +705,41 @@
       error = plainError(e);
     } finally {
       busy = false;
+    }
+  }
+
+  async function cancelExport(): Promise<void> {
+    if (!exportOpId || exportCancelling) return;
+    exportCancelling = true;
+    try {
+      await cancelOp(exportOpId);
+    } catch (e) {
+      exportCancelling = false;
+      error = plainError(e);
+    }
+  }
+
+  async function removeRevision(rev: string): Promise<void> {
+    if (!rev || busy) return;
+    if (!window.confirm('Delete this saved edit permanently? Active exports must be stopped first.')) return;
+    try {
+      await deleteComposition(rev);
+      if (revision === rev) {
+        revision = '';
+        rendered = '';
+        snapshots = [];
+        log = '';
+        needsApproval = false;
+        aiEditOpen = false;
+        dirty = true;
+        const url = new URL(window.location.href);
+        url.searchParams.delete('revision');
+        window.history.replaceState({}, '', url);
+      }
+      await refreshIndex();
+      notice = 'Saved edit deleted.';
+    } catch (e) {
+      error = plainError(e);
     }
   }
 
@@ -667,7 +799,7 @@
         ? 'Edit · ' + firstClipName
         : 'New edit'
   );
-  const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
+  const fmt = (t: number) => fmtTimestamp(t, 2);
   function fitLength() {
     draft.duration = Math.ceil(contentEnd(draft) * 1000) / 1000;
   }
@@ -793,7 +925,6 @@
         return;
       }
       draft.captions = r.captions;
-      draft.caption_bindings = [];
       fitLength();
       invalidate();
       scriptNote =
@@ -805,6 +936,46 @@
           : '');
     } catch (e) {
       error = errorMessage(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function exportSubtitles(format: 'srt' | 'vtt', language?: string) {
+    if (busy || (!draft.captions.length && !language)) return;
+    if (advancedDirty) {
+      error = 'Apply or revert Advanced JSON edits before exporting subtitles.';
+      return;
+    }
+    const rev = dirty || !revision ? await save() : revision;
+    if (!rev) return;
+    const a = document.createElement('a');
+    a.href = exportCompositionCaptionsUrl(rev, format, language || undefined);
+    a.download = language ? `captions-${language}.${format}` : `captions.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  async function importSubtitles(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || busy) return;
+    if (draft.captions.length > 0 && !window.confirm('Replace the current captions with the imported subtitle file?')) {
+      return;
+    }
+    busy = true;
+    error = '';
+    try {
+      const text = await file.text();
+      const res = await importCompositionCaptions({ text });
+      draft.captions = res.cues ?? [];
+      fitLength();
+      invalidate();
+      notice = `Imported ${draft.captions.length} caption${draft.captions.length === 1 ? '' : 's'} from ${file.name}.`;
+    } catch (err) {
+      error = errorMessage(err);
     } finally {
       busy = false;
     }
@@ -852,11 +1023,16 @@
        class="text-xs font-normal text-muted-foreground">{savedEdits.length?`· ${savedEdits.length} saved ▾`:''}</span></summary>
    <div class="absolute left-0 top-full z-30 mt-1 w-72 rounded-lg border border-border bg-popover p-2 shadow-lg">
     {#if indexError}<p role="alert" class="p-2 text-destructive">{indexError}</p><Button size="sm" variant="ghost" onclick={refreshIndex}>Try again</Button>
-    {:else if savedEdits.length}<ul class="max-h-72 overflow-y-auto">{#each savedEdits as edit}<li><a
-      class="block rounded-md px-2 py-2 hover:bg-accent"
+    {:else if savedEdits.length}<ul class="max-h-72 overflow-y-auto">{#each savedEdits as edit (edit.revision)}<li class="flex items-start gap-1 rounded-md hover:bg-accent"><a
+      class="min-w-0 flex-1 px-2 py-2"
       data-sveltekit-reload
       href={`/?view=edit&revision=${encodeURIComponent(edit.revision)}`}>{new Date(edit.created_at).toLocaleString([], {dateStyle:'medium',timeStyle:'short'})}{edit.revision===revision?' · open now':''}<span
-        class="block text-xs text-muted-foreground">{fmt(edit.duration)} long{#if edit.ai_edit} · {savedEditLabel(edit)}{/if}</span></a></li>{/each}</ul>
+        class="block text-xs text-muted-foreground">{fmt(edit.duration)} long{#if edit.ai_edit} · {savedEditLabel(edit)}{/if}</span></a><button
+      type="button"
+      class="mt-2 mr-1 grid size-7 shrink-0 place-items-center rounded text-muted-foreground hover:bg-background hover:text-destructive"
+      aria-label={`Delete saved edit ${edit.revision.slice(0, 8)}`}
+      title="Delete saved edit"
+      onclick={() => void removeRevision(edit.revision)}><Trash2 class="size-3.5" /></button></li>{/each}</ul>
     {:else}<p class="p-2 text-muted-foreground">No saved edits yet. Press Ctrl/⌘ S or Export → Save edit to keep this one.</p>{/if}
    </div>
   </details>
@@ -898,7 +1074,7 @@
  {#if aiEditOpen&&(aiScriptId||openProposal)}<section
    aria-label="AI edit"
    class="border-b border-border bg-muted/30 px-4 py-3"><div class="mb-2 flex items-center justify-between gap-2"><h2
-     class="text-sm font-medium">{openProposal?'AI edit proposal':'AI edit'}</h2><button
+     class="text-sm font-medium">{openProposalNote?.status === 'accepted' ? 'Accepted AI edit' : openProposal ? 'AI edit proposal' : 'AI edit'}</h2><button
      class="text-xs text-muted-foreground underline"
      onclick={()=>aiEditOpen=false}>Close</button></div>{#key openProposal||aiScriptId}<AIEditPanel
      scriptId={aiScriptId||savedEdits.find(e=>e.revision===openProposal)?.ai_edit?.script_id||''}
@@ -1024,6 +1200,24 @@
       <p class="text-xs text-muted-foreground">Free. Uses what each scene's script says, timed to when it is heard in clips made with their own sound (estimated from the shots otherwise).</p>
       {#if scriptNote}<p role="status" class="text-xs">{scriptNote}</p>{/if}
       <Button class="w-full" variant="outline" onclick={addCaptionAt}><Plus class="size-4"/>Add caption at playhead</Button>
+      <div class="grid grid-cols-3 gap-1.5 pt-1">
+       <Button size="sm" variant="outline" disabled={busy||!draft.captions.length} onclick={() => void exportSubtitles('srt')}>
+        <Download class="size-3.5"/>SRT
+       </Button>
+       <Button size="sm" variant="outline" disabled={busy||!draft.captions.length} onclick={() => void exportSubtitles('vtt')}>
+        <Download class="size-3.5"/>VTT
+       </Button>
+       <label class="inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md border border-input bg-background px-2 text-xs font-medium hover:bg-accent {busy ? 'pointer-events-none opacity-50' : ''}">
+        <Upload class="size-3.5"/>Import
+        <input
+          type="file"
+          accept=".srt,.vtt,text/vtt,application/x-subrip,text/plain"
+          class="sr-only"
+          disabled={busy}
+          onchange={importSubtitles}
+        />
+       </label>
+      </div>
      </div>
      <label class="grid gap-1 text-xs font-medium">Caption size<select
        class="w-full min-w-0 min-h-9 rounded-md border border-border bg-background px-2 py-1.5 text-sm font-normal text-foreground tabular-nums"
@@ -1041,12 +1235,7 @@
        {assets}
        disabled={busy}
        onbusy={value=>busy=value}
-       onchange={next=>{draft=next;invalidate()}}
-       onexport={async () => {
-         exportOpen = true;
-         const saved = await save();
-         if (saved) await run('render');
-       }}/>
+       onchange={next=>{draft=next;invalidate()}} />
     {/if}
    </div>
   </aside>
@@ -1072,45 +1261,42 @@
    </div>
   </section>
 
-  <!-- Right: properties of the selected item, or the assistant. -->
+  <!-- Right: properties of the selected item, or open the shared assistant. -->
   <aside class="flex min-h-0 flex-col bg-card lg:border-l lg:border-border max-lg:order-4 {mobileTab==='media'?'max-lg:hidden':''}" aria-label="Properties and assistant">
    <div role="tablist" aria-label="Side panel" class="flex border-b border-border">
-    {#each [{id:'inspect',label:'Properties',icon:SlidersHorizontal},{id:'assistant',label:'Assistant',icon:Bot}] as tab}
-     {@const Icon = tab.icon}
-     <button
-      role="tab"
-      aria-selected={rightTab===tab.id}
-      class="flex min-h-11 flex-1 items-center justify-center gap-1.5 border-b-2 text-xs font-medium {rightTab===tab.id?'border-primary text-foreground':'border-transparent text-muted-foreground hover:text-foreground'}"
-      onclick={()=>{rightTab=tab.id;mobileTab=tab.id}}><Icon class="size-3.5"/>{tab.label}</button>{/each}
+    <button
+     role="tab"
+     aria-selected={rightTab==='inspect'}
+     class="flex min-h-11 flex-1 items-center justify-center gap-1.5 border-b-2 text-xs font-medium {rightTab==='inspect'?'border-primary text-foreground':'border-transparent text-muted-foreground hover:text-foreground'}"
+     onclick={()=>{rightTab='inspect';mobileTab='inspect'}}><SlidersHorizontal class="size-3.5"/>Properties</button>
+    <button
+     type="button"
+     class="flex min-h-11 flex-1 items-center justify-center gap-1.5 border-b-2 border-transparent text-xs font-medium text-muted-foreground hover:text-foreground"
+     onclick={() => onassistant?.()}><Bot class="size-3.5"/>Assistant</button>
    </div>
-   {#if rightTab==='assistant'}
-    <div class="min-h-0 flex-1 overflow-hidden max-lg:h-[70vh]"><ChatPanel
-      editing={{draft,selected:activeClip,apply:next=>{draft=next;invalidate()}}}/></div>
-   {:else}
-    <ClipInspector
-      bind:draft
-      {selTrack}
-      {selIndex}
-      bind:advanced
-      bind:advancedDirty
-      {visualSources}
-      {busy}
-      {assetName}
-      {fitLength}
-      {invalidate}
-      {adjust}
-      {splitSelected}
-      {duplicateSelected}
-      {move}
-      {deleteSelected}
-      onReplaceMedia={(i, id) => void replaceClipMedia(i, id)}
-      onUploadReplace={(i, file) => void uploadAndReplaceClip(i, file)}
-      onReplaceClipVoice={id => void replaceClipVoice(id)}
-      onDeselect={() => (activeClip = '')}
-      {dimensions}
-      {applyAdvanced}
-    />
-   {/if}
+   <ClipInspector
+     bind:draft
+     {selTrack}
+     {selIndex}
+     bind:advanced
+     bind:advancedDirty
+     {visualSources}
+     {busy}
+     {assetName}
+     {fitLength}
+     {invalidate}
+     {adjust}
+     {splitSelected}
+     {duplicateSelected}
+     {move}
+     {deleteSelected}
+     onReplaceMedia={(i, id) => void replaceClipMedia(i, id)}
+     onUploadReplace={(i, file) => void uploadAndReplaceClip(i, file)}
+     onReplaceClipVoice={id => void replaceClipVoice(id)}
+     onDeselect={() => (activeClip = '')}
+     {dimensions}
+     {applyAdvanced}
+   />
   </aside>
  </div>
 
@@ -1120,7 +1306,7 @@
    aria-label="Editor panels">{#each [{id:'media',label:'Media'},{id:'inspect',label:'Properties'},{id:'assistant',label:'Assistant'}] as tab}<button
    class="min-h-11 flex-1 text-xs {mobileTab===tab.id?'bg-accent font-semibold':''}"
    aria-pressed={mobileTab===tab.id}
-   onclick={()=>{mobileTab=tab.id;if(tab.id!=='media')rightTab=tab.id}}>{tab.label}</button>{/each}</nav>
+   onclick={()=>{if(tab.id==='assistant'){onassistant?.();return}mobileTab=tab.id;if(tab.id!=='media')rightTab=tab.id}}>{tab.label}</button>{/each}</nav>
 
  <!-- Bottom: timeline toolbar and tracks. -->
  <div class="max-lg:order-2 flex flex-col border-t border-border bg-card">
@@ -1170,6 +1356,7 @@
   bind:open={exportOpen}
   {draft}
   {busy}
+  exporting={!!exportOpId}
   {dirty}
   {advancedDirty}
   {revision}
@@ -1177,7 +1364,6 @@
   {notice}
   {error}
   {needsApproval}
-  approving={busy}
   {recheckingRuntime}
   {rendered}
   {snapshots}
@@ -1185,6 +1371,8 @@
   {fmt}
   onsave={save}
   onrun={run}
+  oncancelExport={cancelExport}
   onapprove={approvePassedAndRender}
   onrecheckRuntime={recheckRuntime}
+  onexportSubtitles={exportSubtitles}
 />

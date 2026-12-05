@@ -23,6 +23,7 @@
   import { ArrowRight, Clapperboard, Sparkles } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import GenerationProgress from '$lib/create/GenerationProgress.svelte';
+  import { editStoryHref } from '$lib/editor/links';
   import { get, post, mediaUrl, thumbUrl } from '$lib/api';
   import type { Op } from '$lib/ops';
   import type {
@@ -93,30 +94,7 @@
   let opStatus = $state('');
   let opError = $state('');
   let stages = $state<string[]>([]);
-  let automaticReferences = $state(false),
-    continuingStory = $state(false);
-  const characterReferenceIds = () =>
-    lastResult?.cast_character_ids?.length
-      ? lastResult.cast_character_ids.flatMap(
-          id => characters.find(c => c.id === id)?.reference_asset_ids_json ?? []
-        )
-      : (lastResult?.character_reference_ids ?? []);
-  const missingCharacterReferences = () =>
-    lastResult?.cast_character_ids?.some(
-      id => !characters.find(c => c.id === id)?.reference_asset_ids_json?.length
-    );
-  const referenceIds = () => [...new Set<string>([...characterReferenceIds(), ...(lastResult?.story_asset_ids ?? [])])];
-  const excludedReferences = () =>
-    referenceIds()
-      .map(id => reviewAssets.find(a => a.id === id))
-      .filter((a): a is Asset => !a || a.metadata_json?.consistency_review === 'rejected');
-  const charactersApproved = () =>
-    !missingCharacterReferences() &&
-    referenceIds().every(id => {
-      const a = reviewAssets.find(a => a.id === id);
-      const review = a?.metadata_json?.consistency_review;
-      return !!a && review !== 'rejected';
-    });
+  let automaticReferences = $state(false);
   const createBlocker = $derived.by(() => {
     if (!idea.trim()) return 'Enter what video you want to make above first.';
     const missing = missingBriefFields({ ...creativeBrief, idea: idea.trim() });
@@ -127,58 +105,10 @@
     if (preflight.missing.length) return 'Resolve the setup requirements listed under Generation setup above.';
     return '';
   });
-  async function excludeAsset(id: string) {
-    if (continuingStory) return;
-    continuingStory = true;
-    opError = '';
-    try {
-      lastResult = await post<StoryGenerationResult>(`/videos/generate/${opId}/assets/exclude`, { asset_id: id });
-      await refreshReviewAssets();
-    } catch (e) {
-      opError = errorMessage(e);
-    } finally {
-      continuingStory = false;
-    }
-  }
-  async function continueStory() {
-    if (continuingStory || busy) return;
-    continuingStory = true;
-    opError = '';
-    try {
-      if (!(await refreshReviewAssets())) return;
-      if (!charactersApproved()) throw Error('Replace missing or excluded references before continuing.');
-      await post(`/videos/generate/${opId}/continue`, {});
-      busy = true;
-      opStatus = 'running';
-      stopPolling();
-      poller = setInterval(() => void checkOperation(), 2500);
-      await checkOperation();
-    } catch (e) {
-      opError = errorMessage(e);
-    } finally {
-      continuingStory = false;
-    }
-  }
   let preflight = $state<VideoPreflight | null>(null);
   let preflightError = $state('');
   let activeProject = $state<Project | null>(null);
   let lastResult = $state<StoryGenerationResult | null | undefined>(null);
-  let reviewAssets: Asset[] = $state([]);
-  let reviewLoading = $state(false);
-  async function refreshReviewAssets() {
-    reviewLoading = true;
-    try {
-      const [assets, cast] = await Promise.all([get<Asset[]>('/assets'), get<Character[]>('/characters')]);
-      reviewAssets = assets;
-      characters = cast;
-      return true;
-    } catch (e) {
-      opError = errorMessage(e);
-      return false;
-    } finally {
-      reviewLoading = false;
-    }
-  }
 
   let poller: ReturnType<typeof setInterval> | null = null;
   let renderPoller: ReturnType<typeof setInterval> | null = null;
@@ -199,12 +129,11 @@
   async function checkRenderJobs() {
     if (
       lastResult &&
-      ['awaiting_reference_review', 'awaiting_character_review', 'ready_to_render'].includes(lastResult.status)
+      ['awaiting_reference_review', 'ready_to_render'].includes(lastResult.status)
     ) {
       busy = false;
       opStatus = lastResult.status;
       stopRenderPolling();
-      await refreshReviewAssets();
       return;
     }
     const ids = lastResult?.render_job_ids ?? [];
@@ -412,7 +341,6 @@
         '/videos/generate?background=true',
         {
         ...confirmedBriefRequest({ ...creativeBrief, idea: idea.trim() }, briefConfirmed),
-        review_before_render: true,
         character_ids: selectedCharacters,
         ...(selectedLocations.length ? { location_ids: selectedLocations } : {}),
         create_characters: createCharacters
@@ -452,57 +380,7 @@
             class="text-muted-foreground">To have narration spoken in a character's own voice, choose it in <a
             class="underline underline-offset-4" href="/voices">Voices</a>.</p></div>{/if}
         <div class="rounded-lg border border-border p-4 text-sm">
-          {#if lastResult.status==='awaiting_character_review'}
-            <h3 class="font-semibold">Story references</h3><p
-              class="mt-2 text-muted-foreground">Characters, props and locations are saved in Library. Existing suitable assets are reused; missing images are generated. Images are ready to use without approval.</p>
-            {#if missingCharacterReferences()}
-              <p role="alert" class="mt-3 text-sm text-destructive">
-                Some story characters need reference images:
-                {#each (lastResult.cast_character_ids ?? []).filter(id => !characters.find(c => c.id === id)?.reference_asset_ids_json?.length) as cid, idx}
-                  {@const ch = characters.find(c => c.id === cid)}
-                  {#if idx}, {/if}
-                  <a class="underline underline-offset-4" href={`/characters/${encodeURIComponent(cid)}#np-character-references`}>{ch?.name || 'Character'}</a>
-                {/each}.
-              </p>
-            {/if}
-            {#if !charactersApproved() && excludedReferences().length > 0}
-              <p role="alert" class="mt-2 text-sm text-destructive">
-                Some references are missing or excluded from reuse. Restore or replace them in Library, then click Recheck references.
-              </p>
-            {/if}
-            <ul
-                class="mt-4 space-y-3">{#each referenceIds() as id}{@const asset=reviewAssets.find(a=>a.id===id)}{@const character=characters.find(c=>c.id===asset?.character_id)}{@const decision=lastResult.story_assets?.find(item=>item.asset_id===id)}<li
-                class="flex flex-wrap items-center justify-between gap-3"><a
-              class="inline-flex min-h-11 items-center gap-3 underline underline-offset-4"
-              href={character
-                ? `/characters/${encodeURIComponent(character.id)}#np-character-references`
-                : `/library?tab=media&asset_id=${encodeURIComponent(id)}`}>{#if asset?.file_path}<img
-              class="size-12 rounded-md object-cover"
-              src={thumbUrl(asset.file_path,240)??mediaUrl(asset.file_path)??''}
-              alt=""/>{/if}View {character?.name??asset?.name??'reference image'}</a>{#if decision}<span
-              class="text-xs text-muted-foreground"
-              title={decision.reason}>{decision.reuse?'Reused from Library':'Generated'}{#if decision.reason}<span
-                class="block">{decision.reason}</span>{/if}</span><Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={continuingStory}
-              onclick={()=>excludeAsset(id)}>Remove from story</Button>{/if}<span
-                class="text-xs {asset&&asset.metadata_json?.consistency_review!=='rejected'?'text-muted-foreground':'text-destructive'}">{asset&&asset.metadata_json?.consistency_review!=='rejected'?'Ready':'Excluded — fix in Library'}</span></li>{/each}</ul>
-            <div class="mt-4 flex flex-wrap gap-2"><Button
-              type="button"
-              variant="outline"
-              disabled={reviewLoading||continuingStory}
-              onclick={refreshReviewAssets}>{reviewLoading?'Checking…':'Recheck references'}</Button><Button
-              type="button"
-              disabled={!charactersApproved()||reviewLoading||continuingStory}
-              onclick={continueStory}>{continuingStory?'Continuing…':'Continue storyboarding'}</Button></div>
-              {#if !charactersApproved() && !reviewLoading}
-                <p class="mt-2 text-xs text-destructive">Resolve missing or excluded references above, then click Recheck references to unlock storyboarding.</p>
-              {/if}
-              <p
-                class="mt-2 text-xs leading-relaxed text-muted-foreground">Continuing makes a storyboard picture for each scene that needs one, which may incur provider charges. Video rendering stays separate.</p>
-          {:else if ['awaiting_reference_review','ready_to_render'].includes(lastResult.status)}
+          {#if ['awaiting_reference_review','ready_to_render'].includes(lastResult.status)}
  {@const firstScene=lastResult.scene_ids?.[0]}
  <p class="font-medium">{lastResult.storyboards_made===0?'Your story is ready for video.':'Your story and images are ready.'}</p><p
    class="mt-1 text-muted-foreground">{lastResult.storyboards_made === 0
@@ -514,7 +392,7 @@
    variant="outline"
    href={`/library?tab=media&scene_id=${encodeURIComponent(firstScene)}`}>View images</Button>{/if}{#if lastResult.script_id}<Button
    variant="ghost"
-   href={`/?view=edit&script_id=${encodeURIComponent(lastResult.script_id)}`}>Assemble story & add music</Button>{/if}</div>
+   href={editStoryHref(lastResult.script_id)}>Assemble story & add music</Button>{/if}</div>
  {:else}
  <p class="font-medium">{['failed', 'reconciliation_required'].includes(opStatus)
      ? 'Existing work is preserved.'
@@ -523,7 +401,7 @@
        : 'Render jobs submitted.'}</p>
           <p class="mt-1 text-muted-foreground">Open existing scenes to inspect completed work. Creating again starts a new pipeline and may repeat paid stages.</p>
           {/if}
-          {#if !['awaiting_reference_review','awaiting_character_review','ready_to_render'].includes(lastResult.status)}<div class="mt-3 flex flex-wrap gap-2">
+          {#if !['awaiting_reference_review','ready_to_render'].includes(lastResult.status)}<div class="mt-3 flex flex-wrap gap-2">
             <Button type="button" variant="secondary" onclick={() => goto('/?view=story')}>Open existing scenes</Button>
             {#if lastResult.render_job_ids?.length}<Button type="button" variant="outline" onclick={() => goto('/render')}>Open render jobs</Button>{/if}
 
@@ -538,14 +416,7 @@
       <GenerationProgress
         automaticAssets={lastResult?.automatic_assets??stages.includes("assets")}
         characterReferences={automaticReferences}
-        referenceCount={lastResult?.status === 'awaiting_character_review'
-          ? referenceIds().length
-          : (lastResult?.character_reference_ids?.length ?? null)}
-        reviewHref={lastResult?.status === 'awaiting_character_review'
-          ? referenceIds()[0]
-            ? `/library?tab=media&asset_id=${encodeURIComponent(referenceIds()[0])}`
-            : '/library?tab=characters'
-          : undefined}
+        referenceCount={lastResult?.character_reference_ids?.length ?? null}
         storyboardsMade={lastResult?.storyboards_made??null}
         status={opStatus}
         {stages}

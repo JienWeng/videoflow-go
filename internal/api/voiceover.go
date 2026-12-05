@@ -14,7 +14,6 @@ import (
 	"videoflow-go/internal/seedance"
 
 	"videoflow-go/internal/composition"
-	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
 	"videoflow-go/internal/providers"
 )
@@ -440,7 +439,7 @@ func (s *Server) voiceoverFaster(ctx context.Context, project string, item voice
 
 // atempoMP3 speeds speech up without changing its pitch.
 func atempoMP3(ctx context.Context, in, out string, tempo float64) error {
-	return media.NewMediaEngine().SpeedAudioMP3(ctx, in, out, tempo, voiceTempoLimit)
+	return sharedMediaEngine().SpeedAudioMP3(ctx, in, out, tempo, voiceTempoLimit)
 }
 
 // spaceVoiceover moves lines later so one voice never talks over the previous line
@@ -530,5 +529,5 @@ func (s *Server) voiceoverLine(ctx context.Context, project string, voice voiceC
 
 // wavToMP3 turns Google's WAV speech into the MP3 every saved voice line is kept as.
 func wavToMP3(ctx context.Context, wav []byte) ([]byte, error) {
-	return media.NewMediaEngine().WAVToMP3(ctx, wav)
+	return sharedMediaEngine().WAVToMP3(ctx, wav)
 }

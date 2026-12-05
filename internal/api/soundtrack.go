@@ -60,7 +60,11 @@ func (s *Server) filmSpeech(project string, m composition.Manifest) ([]compositi
 			lines = placeHeardLines(lines, saved.Words, plan.Length)
 		}
 		from, to := clip.Start, clip.Start+clip.Duration
-		at := func(t float64) float64 { return clip.Start + t - clip.Trim }
+		spd := clip.Speed
+		if spd <= 0 {
+			spd = 1
+		}
+		at := func(t float64) float64 { return clip.Start + (t-clip.Trim)/spd }
 		for _, l := range lines {
 			start, end := l.Start, l.End
 			if l.Timing == timingHeard && l.SpokenEnd > l.SpokenStart {

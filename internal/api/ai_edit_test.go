@@ -393,3 +393,94 @@ func TestAIEditNeedsAStoryOfThisProjectAndALocalSession(t *testing.T) {
 		t.Fatalf("%d %s", code, body)
 	}
 }
+
+func TestAIEditClampsFadeOvershootAndSaves(t *testing.T) {
+	f := newAIEditFixture(t)
+	overshot := strings.Replace(aiEditGood, `"volume":0.3}`, `"volume":0.3,"fade_in":0.3,"fade_out":0.9}`, 1)
+	f.useEditor(t, overshot)
+	code, result, body := f.edit(t, `{"revision":"`+f.base+`"}`)
+	if code != 200 || result.Status != aiEditProposed {
+		t.Fatalf("expected fade clamp to succeed, got %d %s", code, body)
+	}
+	if result.Engine != "codex" || len(result.Skills) == 0 {
+		t.Fatalf("expected subagent engine and skills metadata, got engine=%q skills=%v", result.Engine, result.Skills)
+	}
+	if !strings.Contains(strings.Join(result.Warnings, "; "), "clamped fades on clip sfx1") {
+		t.Fatalf("expected fade clamp warning, got %v", result.Warnings)
+	}
+	saved, err := composition.Load(f.s.compositionRoot(), f.project, result.Revision)
+	if err != nil || len(saved.Audio) != 1 {
+		t.Fatalf("saved load failed: %v", err)
+	}
+	if saved.Audio[0].FadeIn+saved.Audio[0].FadeOut > saved.Audio[0].Duration {
+		t.Fatalf("clamped fades still exceed duration: %+v", saved.Audio[0])
+	}
+}
+
+func TestAIEditSelfRepairsOnceInSameWorkspace(t *testing.T) {
+	f := newAIEditFixture(t)
+	if err := os.WriteFile(filepath.Join(f.dir, "proposal-bad.json"), []byte(fmt.Sprintf(aiEditCut, f.asset)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, "proposal-good.json"), []byte(fmt.Sprintf(aiEditGood, f.asset)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	codex := filepath.Join(f.dir, "codex")
+	script := `#!/bin/sh
+PROMPT=$(cat)
+COUNT_FILE="` + f.dir + `/repair-calls.txt"
+printf 'x\n' >> "$COUNT_FILE"
+N=$(wc -l < "$COUNT_FILE" | tr -d ' ')
+if [ "$N" = "1" ]; then
+  earshot make "a soft whoosh" -o out/media/whoosh.wav > /dev/null || exit 3
+  cp "` + f.dir + `/proposal-bad.json" out/proposal.json
+else
+  [ -f out/media/whoosh.wav ] || { echo "missing cached media on repair" >&2; exit 4; }
+  echo "$PROMPT" | grep -qi "Validation issue" || { echo "missing validation feedback" >&2; exit 5; }
+  cp "` + f.dir + `/proposal-good.json" out/proposal.json
+fi
+printf '%s\n' '{"type":"thread.started","thread_id":"editor-repair"}' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"summary\":\"Repaired.\"}"}}' '{"type":"turn.completed"}'
+`
+	if err := os.WriteFile(codex, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.s.directorRunner.Codex = codex
+
+	code, result, body := f.edit(t, `{"revision":"`+f.base+`"}`)
+	if code != 200 || result.Status != aiEditProposed {
+		t.Fatalf("expected 1x repair to succeed, got %d %s", code, body)
+	}
+	if len(f.aiEditAssets(t)) != 1 {
+		t.Fatalf("expected reused whoosh asset to be imported, got %+v", f.aiEditAssets(t))
+	}
+	if calls := strings.TrimSpace(f.seen(t, "repair-calls.txt")); calls != "x\nx" {
+		t.Fatalf("expected exactly 2 calls (initial + 1 repair), got %q", calls)
+	}
+}
+
+func TestAutopilotAIEditFlagDelegatesSubagentOutsideFullAuto(t *testing.T) {
+	f := newAIEditFixture(t)
+	ctx := plannerContext(t, f.s)
+	f.useEditor(t, aiEditGood)
+	runner := &autopilotRunner{
+		s:       f.s,
+		op:      &models.Op{},
+		project: f.project,
+		body:    autopilotRequest{ScriptID: f.script, AIEdit: true, FullAuto: false},
+	}
+	revision, note := runner.aiEditOnce(ctx, f.base)
+	if revision == f.base || note["status"] != aiEditAccepted {
+		t.Fatalf("expected auto AIEdit delegation to accept valid proposal, got %s %v", revision, note)
+	}
+	if note["engine"] != "codex" {
+		t.Fatalf("expected engine=codex in note, got %v", note)
+	}
+	if n := readAIEditNote(f.s.revisionDir(f.project, revision)); n == nil || n.DecidedBy != "auto" {
+		t.Fatalf("expected decided_by=auto outside FullAuto, got %+v", n)
+	}
+	kNoEdit := autopilotRunKey(f.project, autopilotRequest{ScriptID: f.script, JoinOnly: true, AIEdit: false}, nil)
+	kWithEdit := autopilotRunKey(f.project, autopilotRequest{ScriptID: f.script, JoinOnly: true, AIEdit: true}, nil)
+	if kNoEdit == kWithEdit {
+		t.Fatalf("expected distinct autopilotRunKey values when AIEdit differs: %q", kNoEdit)
+	}
+}

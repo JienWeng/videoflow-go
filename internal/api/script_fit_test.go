@@ -167,3 +167,40 @@ func TestFitScriptIsASceneChatAction(t *testing.T) {
 		t.Fatal("assistant modes do not say how fit_script starts")
 	}
 }
+
+func TestFitSceneDurationHonorsMinTailBuffer(t *testing.T) {
+	s, scene := productionFixture(t, "auto")
+	project := *scene.ProjectID
+	shots, _ := s.database.ListShots(scene.ID)
+	// Make a single 4s scene whose unplaced Chinese line uses ~3.57s (Free ~0.43s < MinTailBuffer 0.8s).
+	for _, sh := range shots[1:] {
+		_ = s.database.DeleteShot(sh.ID)
+	}
+	shots[0].Duration = 4
+	if err := s.database.UpdateShot(&shots[0]); err != nil {
+		t.Fatal(err)
+	}
+	scene, err := s.database.GetScene(scene.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scene.SceneJSON = voiceJSON(map[string]any{
+		"production": productionSettings{AudioMode: "native", Strategy: "auto"},
+		"spoken_lines": []SpokenLine{
+			{ID: "l1", Language: "Mandarin", Text: "今天我们一定要在这里把真相查清楚才行"}, // 15 chars / 4.2 = 3.57s -> needs 3.57 + 0.8 = 4.37s > 4s
+		},
+	})
+	if err := s.database.UpdateScene(scene); err != nil {
+		t.Fatal(err)
+	}
+	_, updatedShots, afterFit, err := s.fitSceneDurationToSpeech(context.Background(), project, scene.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updatedShots) != 1 || updatedShots[0].Duration <= 4 {
+		t.Fatalf("expected single 4s shot extended for MinTailBuffer headroom, got %+v", updatedShots)
+	}
+	if len(afterFit.Clips) == 0 || afterFit.Clips[0].Verdict == "too_long" {
+		t.Fatalf("expected clip verdict no longer too_long after tail fit: %+v", afterFit.Clips)
+	}
+}

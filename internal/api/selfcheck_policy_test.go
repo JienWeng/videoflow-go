@@ -122,7 +122,8 @@ func TestCurrentSceneClipJobsPicksTheNewestCompleteRender(t *testing.T) {
 		job("half0", "half", 0, 2, models.StatusSucceeded, 0), // incomplete: never current
 		job("fail", "x", 0, 1, models.StatusFailed, 0),
 	}
-	got := currentSceneClipJobs(jobs)["s1"]
+	s, _ := selfCheckServer(t)
+	got := s.selectedSceneClipJobs(jobs)["s1"]
 	if len(got) != 2 || got[0].ID != "new0" || got[1].ID != "new1" {
 		t.Fatalf("%+v", got)
 	}

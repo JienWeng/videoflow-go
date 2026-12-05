@@ -1,3 +1,5 @@
+import { DIRECTOR_ENGINE_NAMES } from '../director/session-state.ts';
+
 export interface SelfCheckIssue {
   code: string;
   severity: 'low' | 'medium' | 'high';
@@ -48,9 +50,7 @@ export function checkName(kind: string): string {
 
 export function engineName(engine: string): string {
   return (
-    ({ claude: 'Claude Code', codex: 'Codex', agy: 'Gemini (AGY)', openai: 'OpenAI', gemini: 'Google Gemini' } as Record<string, string>)[
-      engine
-    ] ?? engine
+    ({ ...DIRECTOR_ENGINE_NAMES, openai: 'OpenAI', gemini: 'Google Gemini' } as Record<string, string>)[engine] ?? engine
   );
 }
 

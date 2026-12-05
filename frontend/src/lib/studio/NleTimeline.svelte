@@ -1,5 +1,6 @@
 <script lang="ts">
   import { thumbUrl } from '$lib/api';
+  import { fmtTimestamp } from '$lib/format';
   import type { CompositionManifest, CompositionSource } from '$lib/composition/types';
   type Track = 'clips' | 'audio' | 'captions';
   /** A block on any track: a clip, or a caption with its length worked out. */
@@ -49,7 +50,7 @@
     track === 'captions' ? draft.captions.map(c => ({ ...c, duration: c.end - c.start })) : draft[track];
   const label = (track: Track, item: TimelineItem) =>
     track === 'captions' ? item.text || 'Empty caption' : (asset(item.asset_id)?.name ?? 'Missing media');
-  const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+  const fmt = (t: number) => fmtTimestamp(t, 1);
 
   function timeAt(clientX: number) {
     const rect = scroller!.getBoundingClientRect();

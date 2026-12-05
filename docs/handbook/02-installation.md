@@ -11,7 +11,7 @@ VideoFlow runs via Docker Compose (recommended) or directly from source. Pick on
 | Run the full stack with minimal setup | Docker (below) |
 | Develop or modify Go / Svelte code | Run from source (below) |
 
-VideoFlow is a Go backend and a SvelteKit frontend. It uses FFmpeg (with FFprobe), Chromium, HyperFrames, and Codex / Claude Code CLIs, all pre-installed in the Docker image. Text planning uses a locally signed-in Claude Code or Codex session; video, image, voice, and listening services are connected in **Settings → AI connections** and **Settings → AI setup**. See [Provider routing](../PROVIDERS.md).
+VideoFlow is a Go backend and a SvelteKit frontend. It uses FFmpeg (with FFprobe), Chromium, HyperFrames, and Codex / Claude Code / Gemini (AGY) CLIs, all pre-installed in the Docker image. Text planning uses a locally signed-in Codex, Claude Code, or Gemini (AGY) session; video, image, voice, and listening services are connected in **Settings → AI connections** and **Settings → AI setup**. See [Provider routing](../PROVIDERS.md).
 
 ## 1. Docker
 

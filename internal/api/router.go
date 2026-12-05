@@ -29,6 +29,8 @@ type Server struct {
 	agentAuth           *director.AuthManager
 	agentAuthOnce       sync.Once
 	directorCancels     sync.Map
+	opCancels           sync.Map
+	opSteers            sync.Map
 	cfg                 *config.Config
 	database            *db.DB
 	broker              *events.Broker
@@ -104,11 +106,23 @@ func (s *Server) Database() *db.DB {
 	return s.database
 }
 
+var (
+	sharedMediaOnce sync.Once
+	sharedMedia     *media.MediaEngine
+)
+
+func sharedMediaEngine() *media.MediaEngine {
+	sharedMediaOnce.Do(func() {
+		sharedMedia = media.NewMediaEngine()
+	})
+	return sharedMedia
+}
+
 func (s *Server) mediaEngine() *media.MediaEngine {
 	if s != nil && s.media != nil {
 		return s.media
 	}
-	return media.NewMediaEngine()
+	return sharedMediaEngine()
 }
 
 func (s *Server) setupRoutes() {
@@ -255,15 +269,20 @@ func (s *Server) registerSceneRoutes() {
 	s.router.Get("/production/progress", s.handleProjectProgress)
 	s.router.Get("/stages", s.handleStages)
 	s.router.Post("/scenes", s.handleCreateScene)
+	s.router.Post("/scenes/insert", s.handleInsertScenes)
+	s.router.Put("/scenes/order", s.handleReorderScenes)
 	s.router.Get("/scenes/{id}", s.handleGetScene)
 	s.router.Patch("/scenes/{id}", s.handleUpdateScene)
+	s.router.Post("/scenes/{id}/split", s.handleSplitScene)
+	s.router.Post("/scenes/merge", s.handleMergeScenes)
+	s.router.Post("/scenes/{id}/duplicate", s.handleDuplicateScene)
 	s.router.Put("/scenes/{id}/style", s.handleSceneStyle)
 	s.router.Put("/scenes/{id}/spoken-lines", s.handleSceneSpokenLines)
 	s.router.Post("/scenes/{id}/spoken-lines/fit", s.handleSceneScriptFit)
+	s.router.Post("/scenes/{id}/spoken-lines/fit-duration", s.handleSceneScriptFitDuration)
 	s.router.Get("/scenes/{id}/speech-fit", s.handleSceneSpeechFit)
 	s.router.Post("/scenes/{id}/speech-fit", s.handleSceneSpeechFit)
 	s.router.Delete("/scenes/{id}", s.handleDeleteScene)
-	s.router.Post("/scenes/{id}/generate", s.handleExpandScene)
 	s.router.Post("/scenes/{id}/refine", s.handleRefineScene)
 	s.router.Post("/scenes/{id}/render", s.handleRenderScene)
 	s.router.Get("/scenes/{id}/production", s.handleProductionPlan)
@@ -293,15 +312,21 @@ func (s *Server) registerSceneRoutes() {
 	s.router.Post("/scenes/{id}/shots", s.handleCreateShot)
 	s.router.Put("/scenes/{id}/shots/order", s.handleReorderShots)
 	s.router.Patch("/shots/{id}", s.handleUpdateShot)
+	s.router.Post("/shots/{id}/split", s.handleSplitShot)
+	s.router.Post("/shots/merge", s.handleMergeShots)
+	s.router.Post("/shots/{id}/duplicate", s.handleDuplicateShot)
 	s.router.Delete("/shots/{id}", s.handleDeleteShot)
 	s.router.Post("/shots/{id}/refine", s.handleRefineShot)
 	s.router.Post("/shots/{id}/assets/{asset_id}", s.handleShotAssetAttach)
 	s.router.Delete("/shots/{id}/assets/{asset_id}", s.handleShotAssetDetach)
 	s.router.Get("/shots/{id}/revisions", s.handleShotRevisions)
+	s.router.Get("/revisions/recent", s.handleRecentRevisions)
 	s.router.Post("/revisions/{id}/revert", s.handleRevertRevision)
+	s.router.Post("/revisions/undo-batch", s.handleUndoBatchRevision)
 
 	s.router.Post("/ideas/develop", s.handleDevelopIdea)
 	s.router.Get("/scripts", s.handleListScripts)
+	s.router.Post("/scripts", s.handleCreateScript)
 	s.router.Patch("/scripts/{id}", s.handleUpdateScript)
 	s.router.Delete("/scripts/{id}", s.handleDeleteScript)
 }
@@ -377,15 +402,16 @@ func (s *Server) registerPipelineRoutes() {
 	s.router.Post("/chat", s.handleChat)
 	// The same chat turn over A2UI, streamed (a2ui.go).
 	s.router.Post("/a2ui", s.handleA2UI)
+	s.router.Post("/chat/apply-plan", s.handleApplyChatPlan)
 
 	// Videos (Guided Pipeline)
 	s.router.Get("/videos/preflight", s.handleVideoPreflight)
 	s.router.Post("/videos/generate", s.handleGenerateVideo)
-	s.router.Post("/videos/generate/{id}/continue", s.handleContinueStory)
-	s.router.Post("/videos/generate/{id}/assets/exclude", s.handleExcludeStoryAsset)
 
 	// Ops
 	s.router.Get("/ops/{id}", s.handleGetOp)
+	s.router.Post("/ops/{id}/cancel", s.handleCancelOp)
+	s.router.Post("/ops/{id}/steer", s.handleSteerOp)
 	s.router.Get("/ops", s.handleListOps)
 
 	// Graph Canvas

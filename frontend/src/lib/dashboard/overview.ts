@@ -59,6 +59,8 @@ const kindLabel = (value?: string): string =>
   (
     {
       video_generation: 'Story generation',
+      insert_scenes: 'Add scenes',
+      asset_tweak: 'Tweak image',
       character_references: 'Character pictures',
       storyboard: 'Storyboard images',
       assets: 'Asset generation',
@@ -73,7 +75,7 @@ const operationHref = (op: DatedRecord): string =>
     ? `/?view=story&new_story=1&op_id=${encodeURIComponent(op.id)}`
     : op.scene_id
       ? `/?view=story&scene_id=${encodeURIComponent(op.scene_id)}`
-      : ['assets', 'style_ingest'].includes(op.kind ?? '')
+      : ['assets', 'asset_tweak', 'style_ingest'].includes(op.kind ?? '')
         ? '/library?tab=media'
         : op.kind === 'character_references'
           ? '/library?tab=characters'

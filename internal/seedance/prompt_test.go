@@ -3,6 +3,7 @@ package seedance
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func narrated(family string) Clip {
@@ -305,5 +306,300 @@ func TestChainedClipContinuityGuidance(t *testing.T) {
 	_, facts := Brief(c)
 	if !strings.Contains(facts, "previous scene (Hallway Approach)") || !strings.Contains(facts, "no jump cut") {
 		t.Fatalf("Brief missing chained first_frame guidance:\n%s", facts)
+	}
+}
+
+func TestChineseModelUsesChinesePromptAndCheckValidatesChinese(t *testing.T) {
+	c2 := Clip{
+		Family:     "seedance-2.0",
+		Style:      "东方神话电影级实拍质感",
+		Summary:    "孙悟空与二郎神在南天门云海激战",
+		Audio:      Native,
+		References: []Reference{{Kind: "character", Name: "孙悟空", Sheet: true}},
+		Voices:     []string{"孙悟空"},
+		Shots: []Shot{
+			{Seconds: 4, Action: "Wukong soars through storm clouds"},
+			{Seconds: 5, Action: "Staff meets three-pointed blade with a shockwave"},
+		},
+		Lines: []Line{
+			{Speaker: "孙悟空", Text: "看俺老孙的金箍棒！", Shot: 2},
+		},
+	}
+	sys2, _ := Brief(c2)
+	if !strings.Contains(sys2, "电影级中文分镜提示词") || !strings.Contains(sys2, "镜头1：") {
+		t.Fatalf("seedance-2.0 Brief did not ask for Chinese prompt:\n%s", sys2)
+	}
+	if len(sys2) > 13500 {
+		t.Fatalf("seedance-2.0 system prompt too large: %d", len(sys2))
+	}
+
+	c25 := c2
+	c25.Family = "seedance-2.5"
+	sys25, _ := Brief(c25)
+	if !strings.Contains(sys25, "电影级中文分镜提示词") || !strings.Contains(sys25, "镜头1 (0-Ns)：") {
+		t.Fatalf("seedance-2.5 Brief did not ask for timed Chinese prompt:\n%s", sys25)
+	}
+
+	omni := c2
+	omni.Family = "gemini-omni-flash"
+	sysOmni, _ := Brief(omni)
+	if !strings.Contains(sysOmni, "Write in English") || strings.Contains(sysOmni, "电影级中文分镜提示词") {
+		t.Fatalf("gemini-omni-flash Brief should stay in English:\n%s", sysOmni)
+	}
+
+	validZH := "东方神话电影级实拍质感，孙悟空（@Image 1）用@Audio 1声音在南天门云海腾云激战。镜头1：低机位仰拍凌空高速跟拍，孙悟空脚踏祥云穿过翻涌雷云，披风猎猎作响。镜头2：长焦推近，金箍棒与三尖两刃刀重重相撞炸开气浪冲击波，孙悟空冷笑喝道：{看俺老孙的金箍棒！} 无背景音乐，仅保留雷鸣风啸、兵器碰撞声与人声。无字幕，无屏幕文字，无Logo，无水印。"
+	if err := Check(c2, validZH); err != nil {
+		t.Fatalf("Check rejected valid Chinese prompt: %v", err)
+	}
+
+	badCases := map[string]string{
+		"missing shot 2":     strings.Replace(validZH, "镜头2：", "随后，", 1),
+		"extra shot 3":       validZH + " 镜头3：云海散去。",
+		"missing image tag":  strings.Replace(validZH, "@Image 1", "人物图", 1),
+		"missing audio tag":  strings.Replace(validZH, "@Audio 1", "原声", 1),
+		"missing line":       strings.Replace(validZH, "看俺老孙的金箍棒！", "吃俺一棒！", 1),
+		"duplicated line":    validZH + " 看俺老孙的金箍棒！",
+		"missing no music":   strings.Replace(validZH, "无背景音乐，", "", 1),
+		"missing no subs":    strings.Replace(validZH, "无字幕，", "", 1),
+		"leaked internal id": validZH + " scene_1234abcd",
+	}
+	for name, bad := range badCases {
+		if err := Check(c2, bad); err == nil {
+			t.Errorf("Check accepted invalid Chinese prompt (%s)", name)
+		}
+	}
+
+	silent := Clip{
+		Family: "seedance-2.0",
+		Audio:  Silent,
+		Shots:  []Shot{{Seconds: 4, Action: "Cloud sea"}, {Seconds: 4, Action: "Gate opens"}},
+	}
+	silentZH := "南天门云海翻涌。镜头1：全景俯拍云海破开。镜头2：大门缓缓开启。无音频，纯画面。无字幕，无水印。"
+	if err := Check(silent, silentZH); err != nil {
+		t.Fatalf("Check rejected valid silent Chinese prompt: %v", err)
+	}
+	if err := Check(silent, strings.Replace(silentZH, "无音频，纯画面。", "", 1)); err == nil {
+		t.Fatal("Check accepted silent Chinese prompt without no-audio statement")
+	}
+}
+
+func TestTailBufferFlowsIntoPromptsWithinBudgets(t *testing.T) {
+	cZH := Clip{
+		Family:     "seedance-2.0",
+		Summary:    "孙悟空挥棒破阵",
+		Language:   "Mandarin",
+		Audio:      Native,
+		TailBuffer: 1.2,
+		Shots:      []Shot{{Seconds: 5, Framing: "Wide shot", Move: "tracking", Action: "Wukong charges"}, {Seconds: 5, Framing: "Medium shot", Move: "push in", Action: "He lowers his staff and exhales"}},
+		Lines:      []Line{{Speaker: "Wukong", Text: "看俺老孙这一棒！", Shot: 1}},
+	}
+	sysZH, factsZH := Brief(cZH)
+	if len(sysZH) > 12000 {
+		t.Fatalf("seedance-2.0 system prompt exceeded 12000 chars: %d", len(sysZH))
+	}
+	if !strings.Contains(sysZH, "至少1.2秒") || !strings.Contains(factsZH, `"end_buffer"`) || !strings.Contains(factsZH, `"ending_settle"`) {
+		t.Fatalf("Seedance brief missing end_buffer/ending_settle: sys=%s facts=%s", sysZH, factsZH)
+	}
+	if strings.Contains(factsZH, `"at"`) {
+		t.Fatalf("Seedance facts leaked 'at' key: %s", factsZH)
+	}
+
+	cOmni := cZH
+	cOmni.Family = "gemini-omni-1.2-flash"
+	cOmni.Lines[0].At, cOmni.Lines[0].Until = 0, 2.5
+	composed := Compose(cOmni)
+	if !strings.Contains(composed, "1.2s before the clip ends, leaving a brief silent visual settle beat.") {
+		t.Fatalf("Compose missing TailBuffer instruction:\n%s", composed)
+	}
+	sysOmni, factsOmni := Brief(cOmni)
+	if len(sysOmni) > 12000 {
+		t.Fatalf("gemini-omni system prompt exceeded 12000 chars: %d", len(sysOmni))
+	}
+	if !strings.Contains(sysOmni, "at least 1.2s before the clip ends") || !strings.Contains(factsOmni, `"end_buffer"`) {
+		t.Fatalf("Omni brief missing end buffer guidance: sys=%s facts=%s", sysOmni, factsOmni)
+	}
+}
+
+func TestOmniReferencePicturesUseNaturalBindings(t *testing.T) {
+	c := Clip{
+		Family:     "gemini-omni-1.2-flash",
+		Style:      "Dark mythological live-action fantasy",
+		Summary:    "Sun Wukong clashes with Erlang Shen above the heavenly clouds",
+		Language:   "Mandarin",
+		Audio:      Native,
+		TailBuffer: 1.0,
+		References: []Reference{
+			{Kind: "character", Name: "Sun Wukong", Sheet: true},
+			{Kind: "character", Name: "Erlang Shen", Sheet: true},
+			{Kind: "place", Name: "Southern Heaven Gate"},
+		},
+		Cast: []Character{
+			{Name: "Sun Wukong", Look: "Golden armor and red cape"},
+			{Name: "Erlang Shen", Look: "Silver armor with third eye"},
+		},
+		Shots: []Shot{
+			{Seconds: 4, Framing: "low angle", Move: "aerial tracking", Action: "Sun Wukong charges at Erlang Shen at the Southern Heaven Gate"},
+			{Seconds: 4, Framing: "medium shot", Move: "slow push-in", Action: "Sun Wukong steadies his golden staff"},
+		},
+		Lines: []Line{
+			{Speaker: "Sun Wukong", Text: "看招！", Language: "Mandarin", Shot: 1, At: 0.4, Until: 1.5},
+		},
+	}
+
+	composed := Compose(c)
+	for _, want := range []string{
+		"The first reference image is a character reference sheet showing the single character Sun Wukong",
+		"The second reference image is a character reference sheet showing the single character Erlang Shen",
+		"The third reference image shows the location Southern Heaven Gate",
+	} {
+		if !strings.Contains(composed, want) {
+			t.Fatalf("Omni Compose missing %q:\n%s", want, composed)
+		}
+	}
+	if strings.Contains(composed, "@Image") {
+		t.Fatalf("Omni Compose must not contain @Image tags:\n%s", composed)
+	}
+	if err := Check(c, composed); err != nil {
+		t.Fatalf("Check rejected Omni reference Compose: %v\n%s", err, composed)
+	}
+
+	if err := Check(c, composed+" @Image 1"); err == nil {
+		t.Fatal("Check accepted @Image tag in Omni prompt")
+	}
+	if err := Check(c, strings.ReplaceAll(composed, "Erlang Shen", "Warrior")); err == nil {
+		t.Fatal("Check accepted Omni prompt missing second character name")
+	}
+
+	sys, facts := Brief(c)
+	if len(sys) > 12000 {
+		t.Fatalf("Omni reference system prompt too long: %d", len(sys))
+	}
+	if strings.Contains(sys, "## Reference pictures") || strings.Contains(facts, `"@Image 1"`) {
+		t.Fatalf("Omni Brief leaked Seedance @Image instructions:\nsys=%s\nfacts=%s", sys, facts)
+	}
+	if !strings.Contains(sys, "first reference image") || !strings.Contains(facts, `"order": "first"`) {
+		t.Fatalf("Omni Brief missing natural reference ordering guidance:\nsys=%s\nfacts=%s", sys, facts)
+	}
+}
+
+func TestChineseComposeFallbackForChineseSeedanceClips(t *testing.T) {
+	c2 := Clip{
+		Family:     "seedance-2.0",
+		Style:      "暗黑东方神话电影级质感",
+		Summary:    "孙悟空与二郎神在南天门云海激战",
+		Tone:       "悲壮凌厉",
+		Language:   "Mandarin",
+		Audio:      Native,
+		TailBuffer: 1.0,
+		References: []Reference{
+			{Kind: "character", Name: "孙悟空", Sheet: true},
+			{Kind: "place", Name: "南天门"},
+		},
+		Voices: []string{"孙悟空"},
+		Cast: []Character{
+			{Name: "孙悟空", Look: "披金甲赤焰披风的齐天大圣", Voice: "清亮桀骜"},
+		},
+		Shots: []Shot{
+			{Seconds: 4, Framing: "低机位仰拍", Move: "凌空高速跟拍", Action: "孙悟空手持金箍棒踏云冲锋"},
+			{Seconds: 4, Framing: "中景", Move: "推进", Action: "孙悟空收势立于云海"},
+		},
+		Lines: []Line{
+			{Speaker: "孙悟空", Text: "看俺老孙这一棒！", Shot: 1},
+		},
+	}
+
+	prompt2 := Compose(c2)
+	for _, want := range []string{"将 @Image 1 中的人物定义为孙悟空", "@Image 2 为场景南天门参考图", "@Audio 1", "镜头1：", "镜头2：", "孙悟空说：{看俺老孙这一棒！}", "无背景音乐", "无字幕"} {
+		if !strings.Contains(prompt2, want) {
+			t.Fatalf("Seedance 2.0 Chinese Compose missing %q:\n%s", want, prompt2)
+		}
+	}
+	if err := Check(c2, prompt2); err != nil {
+		t.Fatalf("Check rejected Chinese Seedance 2.0 Compose: %v\n%s", err, prompt2)
+	}
+
+	c25 := c2
+	c25.Family = "seedance-2.5"
+	prompt25 := Compose(c25)
+	for _, want := range []string{"镜头1 (0-4s)：", "镜头2 (4-8s)：", `孙悟空台词（清亮桀骜，悲壮凌厉）："看俺老孙这一棒！"`} {
+		if !strings.Contains(prompt25, want) {
+			t.Fatalf("Seedance 2.5 Chinese Compose missing %q:\n%s", want, prompt25)
+		}
+	}
+	if err := Check(c25, prompt25); err != nil {
+		t.Fatalf("Check rejected Chinese Seedance 2.5 Compose: %v\n%s", err, prompt25)
+	}
+
+	cSilent := c2
+	cSilent.Audio = Silent
+	promptSilent := Compose(cSilent)
+	if !strings.Contains(promptSilent, "无音频，纯画面。") || Check(cSilent, promptSilent) != nil {
+		t.Fatalf("Chinese silent Compose invalid:\n%s", promptSilent)
+	}
+}
+
+func TestSeedancePromptPhase1ARegressions(t *testing.T) {
+	// 1. brief() on long unbroken Chinese text never panics and stays UTF-8 valid.
+	longZH := strings.Repeat("玄铁战甲披肩赤焰红袍墨发飞扬眼神凌厉", 20)
+	gotBrief := brief(longZH, 40)
+	if gotBrief == "" || !utf8.ValidString(gotBrief) || len([]rune(gotBrief)) > 40 {
+		t.Fatalf("invalid brief truncation: %q", gotBrief)
+	}
+
+	// 2. hasHan excludes Japanese text containing Hiragana/Katakana so Japanese Kanji scripts stay non-Chinese.
+	jp := Clip{
+		Family:  "seedance-2.0",
+		Summary: "東京の夜明け、桜が舞う",
+		Shots:   []Shot{{Seconds: 4, Action: "東京駅で待つ"}},
+	}
+	if jp.chineseDraft() || hasHan("東京へ行く") {
+		t.Fatalf("Japanese draft misclassified as Chinese")
+	}
+
+	// 3. speechChinese names English when a Chinese Seedance clip speaks English.
+	zhWithEn := Clip{
+		Family:   "seedance-2.0",
+		Summary:  "霓虹街头对话",
+		Language: "English",
+		Audio:    Native,
+		Shots:    []Shot{{Seconds: 5, Action: "两人对视"}},
+		Lines:    []Line{{Speaker: "Mei", Text: "No way.", Shot: 1}},
+	}
+	pEn := Compose(zhWithEn)
+	if !strings.Contains(pEn, "使用英语") || !strings.Contains(pEn, "Mei说（英语）：{No way.}") {
+		t.Fatalf("expected English marking in Chinese Seedance prompt:\n%s", pEn)
+	}
+
+	// 4. Short lines (e.g. "No", "好") are not dropped by substring matches inside longer shot descriptions,
+	//    and Chinese join/sentence avoid doubled Chinese periods.
+	shortLine := Clip{
+		Family:   "seedance-2.0",
+		Style:    "电影级光影。",
+		Summary:  "正好走到门前。",
+		Language: "Mandarin",
+		Audio:    Native,
+		Shots:    []Shot{{Seconds: 4, Action: "正好站在门口犹豫"}},
+		Lines:    []Line{{Speaker: "林", Text: "好", Shot: 1}},
+	}
+	pShort := Compose(shortLine)
+	if !strings.Contains(pShort, "林说：{好}") || strings.Contains(pShort, "。。") || strings.Contains(pShort, "门前.") {
+		t.Fatalf("short line or Chinese punctuation broken:\n%s", pShort)
+	}
+	if err := Check(shortLine, pShort); err != nil {
+		t.Fatalf("Check rejected valid short-line Chinese prompt: %v\n%s", err, pShort)
+	}
+
+	// 5. Timed dialogue with inner double quotes is preserved verbatim for Check.
+	quoted := Clip{
+		Family:   "seedance-2.5",
+		Summary:  "Two detectives confer",
+		Language: "English",
+		Audio:    Native,
+		Shots:    []Shot{{Seconds: 5, Action: "They whisper across the table"}},
+		Lines:    []Line{{Speaker: "Det", Text: `He wrote "run" on it.`, Shot: 1}},
+	}
+	pQuoted := Compose(quoted)
+	if err := Check(quoted, pQuoted); err != nil {
+		t.Fatalf("Check rejected timed dialogue containing quotes: %v\n%s", err, pQuoted)
 	}
 }

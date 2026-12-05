@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -43,6 +44,9 @@ func (s *Server) registerCompositionRoutes() {
 	s.router.Get("/compositions", s.handleCompositionList)
 	s.router.Post("/compositions", s.handleCompositionSave)
 	s.router.Get("/compositions/{revision}", s.handleCompositionGet)
+	s.router.Delete("/compositions/{revision}", s.handleCompositionDelete)
+	s.router.Get("/compositions/{revision}/captions.{format}", s.handleCompositionCaptionsExport)
+	s.router.Post("/compositions/captions/import", s.handleCompositionCaptionsImport)
 	s.router.Post("/compositions/{revision}/run", s.handleCompositionRun)
 	s.registerAIEditRoutes()
 }
@@ -107,6 +111,24 @@ func (s *Server) handleCompositionList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
+func probeClipMedia(ctx context.Context, c *composition.Clip, path string) (float64, error) {
+	duration, width, height, audio, err := composition.Probe(ctx, path)
+	if err != nil {
+		return 0, err
+	}
+	c.Width = width
+	c.Height = height
+	c.HasAudio = audio
+	c.Path = ""
+	c.SHA256 = ""
+	if duration > 0 {
+		c.OriginalDuration = duration
+	} else {
+		c.OriginalDuration = c.Duration*normalizedSpeed(c.Speed) + c.Trim
+	}
+	return duration, nil
+}
+
 func (s *Server) saveComposition(ctx context.Context, project string, m composition.Manifest) (composition.Manifest, int, error) {
 	sources, _, e := s.compositionSources(project)
 	if e != nil {
@@ -119,17 +141,8 @@ func (s *Server) saveComposition(ctx context.Context, project string, m composit
 			if !ok {
 				return composition.Manifest{}, 400, fmt.Errorf("source asset not in active project")
 			}
-			duration, width, height, audio, err := composition.Probe(ctx, path)
-			if err != nil {
+			if _, err := probeClipMedia(ctx, c, path); err != nil {
 				return composition.Manifest{}, 422, err
-			}
-			c.Width = width
-			c.Height = height
-			c.HasAudio = audio
-			if duration > 0 {
-				c.OriginalDuration = duration
-			} else {
-				c.OriginalDuration = c.Duration + c.Trim
 			}
 		}
 	}
@@ -171,6 +184,151 @@ func (s *Server) handleCompositionGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, m)
+}
+
+func (s *Server) handleCompositionDelete(w http.ResponseWriter, r *http.Request) {
+	project, e := s.activeProjectID(r.Context())
+	if e != nil || !composition.ValidID(project) {
+		http.Error(w, "no active project", 400)
+		return
+	}
+	revision := chi.URLParam(r, "revision")
+	if _, e := composition.Load(s.compositionRoot(), project, revision); e != nil {
+		http.Error(w, "composition not found in active project", 404)
+		return
+	}
+	if ops, err := s.database.ListOps(project, 20); err == nil {
+		for _, op := range ops {
+			if op.Status != models.StatusRunning {
+				continue
+			}
+			switch op.Kind {
+			case "composition_export", "ai_edit", "listen", "composition_listen", "autopilot":
+				if strings.Contains(string(op.ResultJSON), revision) {
+					http.Error(w, "cannot delete a composition while an active operation uses it; stop the operation first", 409)
+					return
+				}
+			}
+		}
+	}
+	if entries, err := os.ReadDir(filepath.Join(s.compositionRoot(), project)); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() || !composition.ValidID(e.Name()) || e.Name() == revision {
+				continue
+			}
+			if note := readAIEditNote(s.revisionDir(project, e.Name())); note != nil && note.Status == aiEditProposed && note.BaseRevision == revision {
+				http.Error(w, "cannot delete an edit while an AI proposal based on it is awaiting review; accept or discard the proposal first", 409)
+				return
+			}
+		}
+	}
+	dir := filepath.Join(s.compositionRoot(), project, revision)
+	if err := os.RemoveAll(dir); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	s.cleanupOrphanedAIEditMedia(project)
+	s.broker.Publish(map[string]any{"type": "project_updated", "project_id": project, "deleted_revision": revision})
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "revision": revision})
+}
+
+func (s *Server) handleCompositionCaptionsExport(w http.ResponseWriter, r *http.Request) {
+	project, e := s.activeProjectID(r.Context())
+	if e != nil {
+		http.Error(w, "no active project", 400)
+		return
+	}
+	revision := chi.URLParam(r, "revision")
+	format := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "format")))
+	if format != "srt" && format != "vtt" {
+		http.Error(w, "unsupported caption format; use srt or vtt", 400)
+		return
+	}
+	m, e := composition.Load(s.compositionRoot(), project, revision)
+	if e != nil {
+		http.Error(w, "composition not found in active project", 404)
+		return
+	}
+	cues := m.Captions
+	if lang := strings.TrimSpace(r.URL.Query().Get("language")); lang != "" {
+		found := false
+		for _, v := range m.CaptionVariants {
+			if strings.EqualFold(v.Language, lang) {
+				cues = v.Captions
+				found = true
+				break
+			}
+		}
+		if !found {
+			http.Error(w, fmt.Sprintf("caption language %q not found", lang), http.StatusNotFound)
+			return
+		}
+	}
+	var out string
+	var contentType string
+	if format == "vtt" {
+		out = composition.ExportVTT(cues)
+		contentType = "text/vtt; charset=utf-8"
+	} else {
+		out = composition.ExportSRT(cues)
+		contentType = "application/x-subrip; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="captions.%s"`, format))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(out))
+}
+
+func (s *Server) handleCompositionCaptionsImport(w http.ResponseWriter, r *http.Request) {
+	project, e := s.activeProjectID(r.Context())
+	if e != nil || !composition.ValidID(project) {
+		http.Error(w, "no active project", 400)
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 512<<10))
+	if err != nil {
+		http.Error(w, "subtitle payload too large or unreadable", 400)
+		return
+	}
+	text := string(raw)
+	revision := strings.TrimSpace(r.URL.Query().Get("revision"))
+	var payload struct {
+		Text     string `json:"text"`
+		Revision string `json:"revision"`
+	}
+	if strings.HasPrefix(strings.TrimSpace(text), "{") && json.Unmarshal(raw, &payload) == nil {
+		text = payload.Text
+		if payload.Revision != "" {
+			revision = strings.TrimSpace(payload.Revision)
+		}
+	}
+	cues, err := composition.ParseSRTOrVTT(text)
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	if revision == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"cues": cues})
+		return
+	}
+	m, e := composition.Load(s.compositionRoot(), project, revision)
+	if e != nil {
+		http.Error(w, "composition not found in active project", 404)
+		return
+	}
+	for _, c := range cues {
+		if c.End > m.Duration+0.002 {
+			http.Error(w, fmt.Sprintf("subtitle cue %q ends at %.2fs beyond composition length %.2fs", c.Text, c.End, m.Duration), 400)
+			return
+		}
+	}
+	m.Captions = cues
+	saved, code, err := s.saveComposition(r.Context(), project, m)
+	if err != nil {
+		http.Error(w, err.Error(), code)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"cues": saved.Captions, "revision": saved.Revision, "manifest": saved})
 }
 
 func (s *Server) runComposition(ctx context.Context, project, revision, operation, expectedRevision string) (map[string]any, error) {
@@ -265,6 +423,37 @@ func (s *Server) handleCompositionRun(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "exact source revision required", 409)
 		return
 	}
+	if r.URL.Query().Get("background") == "true" {
+		m, loadErr := composition.Load(s.compositionRoot(), project, revision)
+		if loadErr != nil {
+			http.Error(w, "composition not found in active project", 404)
+			return
+		}
+		if body.Revision != m.Revision {
+			http.Error(w, "exact source revision required", 409)
+			return
+		}
+		if body.Operation == "render" {
+			if unapproved := s.compositionUnapproved(project, m); len(unapproved) > 0 {
+				msg := unapprovedMessage(unapproved)
+				writeJSON(w, 409, map[string]any{"error": msg, "code": "clips_not_approved", "unapproved": unapproved})
+				return
+			}
+		}
+		initRaw, _ := json.Marshal(map[string]any{
+			"revision":    revision,
+			"operation":   body.Operation,
+			"stage":       "Exporting video…",
+			"phase":       "exporting",
+			"cancellable": true,
+		})
+		op := &models.Op{Kind: "composition_export", ProjectID: &project, ResultJSON: initRaw}
+		s.operation(w, r, op, func(ctx context.Context) (any, error) {
+			ctx = context.WithValue(ctx, projectIDKey{}, project)
+			return s.runComposition(ctx, project, revision, body.Operation, body.Revision)
+		})
+		return
+	}
 	result, err := s.runComposition(r.Context(), project, revision, body.Operation, body.Revision)
 	if err != nil {
 		var runErr *compositionRunError
@@ -308,9 +497,9 @@ func (s *Server) compositionSources(project string) (map[string]string, []compos
 		paths[id] = full
 		mediaKind := "unknown"
 		switch strings.ToLower(filepath.Ext(full)) {
-		case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+		case ".png", ".jpg", ".jpeg", ".webp":
 			mediaKind = "image"
-		case ".mp4", ".webm", ".mov", ".mkv":
+		case ".mp4", ".webm", ".mov":
 			mediaKind = "video"
 		case ".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus":
 			mediaKind = "audio"

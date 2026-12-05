@@ -22,9 +22,6 @@
   import {
     ACTION_LABELS,
     AUTO_ASKED,
-    AUTO_FREE,
-    AUTO_FULL,
-    AUTO_PREP,
     EDITOR_PANELS,
     SCENE_SELECT_ACTIONS,
     composeDevelopedIdea,
@@ -33,9 +30,13 @@
     type IdeaOptions,
     type OpHandle
   } from './action-helpers';
+  import { executeSharedChatStep, proposalPath as buildProposalPath } from './executors';
+  import { DESTRUCTIVE_ACTION_SET, shouldAutoRunAction, type ChatMode } from './policy';
   import { runBackgroundOp, type Op } from '$lib/ops';
   import type {
+    Asset,
     AssetPlan,
+    Character,
     CharacterSheetPlan,
     PlannedAsset,
     ProjectStylePreset,
@@ -46,7 +47,7 @@
     SpeechRepair,
     StyleFields
   } from '$lib/api-types';
-  import type { ChatIntent, ChatOptions, RunContext, VoiceTrack } from './types';
+  import type { ChatActionStep, ChatIntent, ChatOptions, RunContext, VoiceTrack } from './types';
 
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
@@ -59,6 +60,8 @@
   import Save from '@lucide/svelte/icons/save';
   import SquarePen from '@lucide/svelte/icons/square-pen';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import ArrowUp from '@lucide/svelte/icons/arrow-up';
+  import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import IconTip from './IconTip.svelte';
   import { toast } from 'svelte-sonner';
 
@@ -94,14 +97,11 @@
   } = $props();
 
   let intent = $derived(normalizeChatIntent(rawIntent));
-  function proposalPath(path: string): string {
-    return intent.director_proposal
-      ? `${path}${path.includes('?') ? '&' : '?'}director_proposal=${encodeURIComponent(intent.director_proposal)}`
-      : path;
-  }
+  const proposalPath = (path: string) => buildProposalPath(path, intent.director_proposal);
   const post = <T = unknown>(path: string, body?: unknown) => apiPost<T>(proposalPath(path), body);
-  const del = <T = unknown>(path: string) => apiDel<T>(proposalPath(path));
+  const del = <T = unknown>(path: string, body?: unknown) => apiDel<T>(proposalPath(path), body);
   const patch = <T = unknown>(path: string, body: unknown) => apiPatch<T>(proposalPath(path), body);
+  const put = <T = unknown>(path: string, body?: unknown) => apiPut<T>(proposalPath(path), body);
 
   // Each card gets one fixed intent, so plain init from props is fine.
   let busy = $state(false);
@@ -125,13 +125,84 @@
   let characterId = $state(intent.character_id ?? '');
   // update_character: the assistant's rewritten fields, editable before saving.
   const changeFields = [
+    { key: 'name', label: 'Name' },
     { key: 'appearance', label: 'Appearance' },
     { key: 'description', label: 'Description' },
     { key: 'personality', label: 'Personality' }
   ] as const;
-  let characterDraft = $state<Record<string, string>>(untrack(() => ({ ...(intent.character_changes ?? {}) })));
+  let characterDraft = $state<Record<string, string>>(
+    untrack(() => {
+      const out: Record<string, string> = {};
+      for (const f of changeFields) {
+        const val = intent.character_changes?.[f.key];
+        if (typeof val === 'string') out[f.key] = val;
+      }
+      return out;
+    })
+  );
   let remakeReference = $state(true);
   const changedCharacter = $derived(options.characters.find(c => c.id === characterId));
+  let newCharName = $state(
+    untrack(() => (typeof intent.character_changes?.name === 'string' ? intent.character_changes.name : '').trim())
+  );
+  let newCharAppearance = $state(
+    untrack(() => (typeof intent.character_changes?.appearance === 'string' ? intent.character_changes.appearance : ''))
+  );
+  let newCharDescription = $state(
+    untrack(() => (typeof intent.character_changes?.description === 'string' ? intent.character_changes.description : ''))
+  );
+  let newCharPersonality = $state(
+    untrack(() => (typeof intent.character_changes?.personality === 'string' ? intent.character_changes.personality : ''))
+  );
+  let makeNewCharRef = $state(false);
+  let linkOperation = $state(
+    untrack(() => intent.operation || (intent.action === 'manage_asset_link' ? 'attach' : 'add'))
+  );
+  let assetId = $state(untrack(() => intent.asset_id ?? ''));
+  const selectedAssetOption = $derived((options.assets ?? []).find(a => a.id === assetId));
+  const imageAssets = $derived((options.assets ?? []).filter(a => a.is_image !== false));
+  const selectedCharacterOption = $derived(options.characters.find(c => c.id === characterId));
+  const batchSceneIds = $derived(intent.scene_ids?.length ? intent.scene_ids : []);
+  const batchCharIds = $derived(intent.character_ids?.length ? intent.character_ids : []);
+  let shotDuration = $state(
+    untrack(() => {
+      const d = Number(intent.shot_details?.duration);
+      return Number.isFinite(d) && d > 0 ? Math.max(1, Math.min(15, Math.round(d))) : 4;
+    })
+  );
+  let shotCamera = $state(untrack(() => intent.shot_details?.camera ?? ''));
+  let shotMovement = $state(untrack(() => intent.shot_details?.movement ?? ''));
+  let scriptId = $state(
+    untrack(() => intent.script_id ?? (options.episodes?.length === 1 ? options.episodes[0].script_id : ''))
+  );
+  let deleteEpisodeScenes = $state(true);
+  const selectedEpisode = $derived((options.episodes ?? []).find(e => e.script_id === scriptId));
+  let assetDraftName = $state(
+    untrack(() => intent.asset_changes?.name ?? (options.assets ?? []).find(a => a.id === (intent.asset_id ?? ''))?.name ?? '')
+  );
+  let assetDraftType = $state(
+    untrack(() => {
+      const t = intent.asset_changes?.type;
+      if (t) return t;
+      const cur = (options.assets ?? []).find(a => a.id === (intent.asset_id ?? ''))?.type;
+      return cur === 'background' ? 'location' : cur || '';
+    })
+  );
+  let assetDraftDescription = $state(
+    untrack(
+      () =>
+        intent.asset_changes?.description ??
+        (options.assets ?? []).find(a => a.id === (intent.asset_id ?? ''))?.description ??
+        ''
+    )
+  );
+  function syncAssetDraft(id: string) {
+    const opt = (options.assets ?? []).find(a => a.id === id);
+    if (!opt) return;
+    assetDraftName = opt.name ?? '';
+    assetDraftType = opt.type === 'background' ? 'location' : opt.type;
+    assetDraftDescription = opt.description ?? '';
+  }
   let storyFormat = $state(untrack(() => (intent.action === 'generate_image' ? '1:1' : '9:16')));
   let imageType = $state(untrack(() => intent.asset_type ?? 'other'));
   // svelte-ignore state_referenced_locally
@@ -144,14 +215,37 @@
   );
   // svelte-ignore state_referenced_locally
   let sceneId = $state(intent.scene_id ?? '');
+  // svelte-ignore state_referenced_locally
+  let insertAfter = $state(
+    untrack(() => intent.after_scene_id ?? (intent.action === 'insert_scenes' ? (intent.scene_id ?? '') : ''))
+  );
+  // svelte-ignore state_referenced_locally
+  let insertCount = $state(untrack(() => Math.max(1, Math.min(6, Number(intent.scene_count) || 1))));
   const selectedScene = $derived(options.scenes.find(s => s.id === sceneId));
   // svelte-ignore state_referenced_locally
   let shotId = $state(intent.shot_id ?? '');
   // svelte-ignore state_referenced_locally
   let outputId = $state(intent.output_id ?? '');
   let shots = $state<{ id: string; shot_order: number; prompt: string }[]>([]);
+  let orderedShots = $state<{ id: string; shot_order: number; prompt: string }[]>(
+    untrack(() => (intent.action === 'reorder_shots' && intent.shots?.length ? [...intent.shots] : []))
+  );
+  let orderedScenes = $state<{ id: string; title: string; duration?: number }[]>(
+    untrack(() => {
+      if (intent.action !== 'reorder_scenes') return [];
+      if (intent.scenes?.length) return [...intent.scenes];
+      return options.scenes.map(s => ({ id: s.id, title: s.title || s.id, duration: s.duration }));
+    })
+  );
+  function moveItem<T>(list: T[], index: number, delta: number): T[] {
+    const next = index + delta;
+    if (next < 0 || next >= list.length) return list;
+    const copy = [...list];
+    const [item] = copy.splice(index, 1);
+    copy.splice(next, 0, item);
+    return copy;
+  }
   let maxAssets = $state(4);
-  let autoAssets = $state(true);
   let plannedAssets = $state<PlannedAsset[] | null>(null);
   // fit_script: the scene's lines before and after, shown until the owner saves them.
   let scriptFit = $state<ScriptFit | null>(null);
@@ -270,6 +364,9 @@
     try {
       shots = await get(`/scenes/${sceneId}/shots`);
       if (shotId && !shots.some(s => s.id === shotId)) shotId = '';
+      if (intent.action === 'reorder_shots' && (sceneId !== intent.scene_id || !orderedShots.length)) {
+        orderedShots = shots.map(s => ({ id: s.id, shot_order: s.shot_order, prompt: s.prompt }));
+      }
     } catch (e) {
       shotsError = errorMessage(e);
     } finally {
@@ -278,12 +375,15 @@
   }
 
   // svelte-ignore state_referenced_locally
-  if (needsShot(intent.action) && sceneId) loadShots();
+  if ((needsShot(intent.action) || intent.action === 'manage_asset_link' || intent.action === 'reorder_shots') && sceneId) loadShots();
 
   const ready = $derived.by(() => {
     switch (intent.action) {
       case 'generate_image':
         return !!idea.trim();
+      case 'create_character':
+        return !!newCharName.trim();
+      case 'delete_character':
       case 'generate_character_reference':
         return !!characterId;
       case 'generate_character_references':
@@ -296,9 +396,40 @@
       case 'make_voice_tracks':
         return !!sceneId;
       case 'update_character':
-        return !!characterId && Object.values(characterDraft).some(v => v?.trim());
+        return (
+          !!characterId &&
+          (Object.values(characterDraft).some(v => v?.trim()) || Object.keys(extraCharacterFields()).length > 0)
+        );
+      case 'manage_scene_cast':
+        return !!(batchSceneIds.length || sceneId) && !!(batchCharIds.length || characterId);
+      case 'manage_asset_link': {
+        const sceneAttachOk =
+          linkOperation !== 'attach' ||
+          !!shotId ||
+          !selectedAssetOption ||
+          ['prop', 'location', 'background'].includes(selectedAssetOption.type);
+        return !!assetId && (!!shotId || (!!sceneId && sceneAttachOk));
+      }
       case 'generate_script':
         return creationBrief.idea.trim().length > 0 && missingBriefFields(creationBrief).length === 0 && briefConfirmed;
+      case 'insert_scenes':
+        return idea.trim().length > 0;
+      case 'create_shot':
+        return !!sceneId && idea.trim().length > 0;
+      case 'reorder_shots':
+        return !!sceneId && orderedShots.length >= 2;
+      case 'reorder_scenes':
+        return orderedScenes.length >= 2;
+      case 'tweak_asset':
+        return !!assetId && idea.trim().length > 0;
+      case 'update_asset':
+        return !!assetId && !!(assetDraftName.trim() || assetDraftType || assetDraftDescription.trim());
+      case 'delete_asset':
+        return !!assetId;
+      case 'delete_episode':
+        return !!scriptId;
+      case 'delete_output':
+        return !!outputId;
       case 'generate_scenes':
       case 'generate_shots':
       case 'audit_storyboard':
@@ -315,6 +446,7 @@
       case 'refine_scene':
         return !!sceneId && idea.trim().length > 0;
       case 'render_shot':
+      case 'delete_shot':
         return !!sceneId && !!shotId;
       case 'refine_shot':
         return !!sceneId && !!shotId && idea.trim().length > 0;
@@ -333,6 +465,9 @@
     switch (intent.action) {
       case 'generate_image':
         return !idea.trim() ? 'Describe the image you want to generate above.' : '';
+      case 'create_character':
+        return !newCharName.trim() ? 'Enter a character name above.' : '';
+      case 'delete_character':
       case 'generate_character_reference':
         return !characterId ? 'Choose a character above.' : '';
       case 'generate_character_references':
@@ -340,9 +475,28 @@
       case 'update_character':
         return !characterId
           ? 'Choose a character above.'
-          : !Object.values(characterDraft).some(v => v?.trim())
+          : !Object.values(characterDraft).some(v => v?.trim()) && Object.keys(extraCharacterFields()).length === 0
             ? 'Edit at least one character field above before saving.'
             : '';
+      case 'manage_scene_cast':
+        return !(batchSceneIds.length || sceneId)
+          ? 'Choose a scene above.'
+          : !(batchCharIds.length || characterId)
+            ? 'Choose a character above.'
+            : '';
+      case 'manage_asset_link': {
+        if (!assetId) return 'Choose an asset above.';
+        if (!shotId && !sceneId) return 'Choose a scene or shot above.';
+        if (
+          linkOperation === 'attach' &&
+          !shotId &&
+          selectedAssetOption &&
+          !['prop', 'location', 'background'].includes(selectedAssetOption.type)
+        ) {
+          return 'Scene links only accept prop or location assets (choose a shot or pick a prop/location).';
+        }
+        return '';
+      }
       case 'generate_script': {
         if (!creationBrief.idea.trim()) return 'Describe your story idea above.';
         const missing = missingBriefFields(creationBrief);
@@ -350,6 +504,28 @@
         if (!briefConfirmed) return 'Click "Confirm creative brief" above before creating.';
         return '';
       }
+      case 'insert_scenes':
+        return !idea.trim() ? 'Describe the scene(s) to add above.' : '';
+      case 'create_shot':
+        return !sceneId ? 'Choose a scene above.' : !idea.trim() ? 'Describe what happens in this shot.' : '';
+      case 'reorder_shots':
+        return !sceneId ? 'Choose a scene above.' : orderedShots.length < 2 ? 'Need at least 2 shots in this scene to reorder.' : '';
+      case 'reorder_scenes':
+        return orderedScenes.length < 2 ? 'Need at least 2 scenes to reorder.' : '';
+      case 'tweak_asset':
+        return !assetId ? 'Choose an image asset above.' : !idea.trim() ? 'Describe how to tweak this image.' : '';
+      case 'update_asset':
+        return !assetId
+          ? 'Choose an asset above.'
+          : !(assetDraftName.trim() || assetDraftType || assetDraftDescription.trim())
+            ? 'Edit at least one field above before saving.'
+            : '';
+      case 'delete_asset':
+        return !assetId ? 'Choose an asset above.' : '';
+      case 'delete_episode':
+        return !scriptId ? 'Choose an episode above.' : '';
+      case 'delete_output':
+        return !outputId ? 'Choose a finished video above.' : '';
       case 'storyboard':
         if (!sceneId) return 'Choose a scene above.';
         if (hasExistingBoard && editCurrent && !idea.trim()) return 'Describe what to tweak in the current scene image.';
@@ -359,6 +535,7 @@
       case 'refine_scene':
         return !sceneId ? 'Choose a scene above.' : !idea.trim() ? 'Describe what should change in this scene.' : '';
       case 'render_shot':
+      case 'delete_shot':
         return !sceneId ? 'Choose a scene above.' : !shotId ? 'Choose a shot above.' : '';
       case 'refine_shot':
         return !sceneId ? 'Choose a scene above.' : !shotId ? 'Choose a shot above.' : !idea.trim() ? 'Describe what should change in this shot.' : '';
@@ -434,28 +611,64 @@
     }
   }
 
+  function extraCharacterFields(): Record<string, unknown> {
+    const raw = intent.character_changes as Record<string, unknown> | undefined;
+    if (!raw) return {};
+    const out: Record<string, unknown> = {};
+    if (Array.isArray(raw.visual_rules) && raw.visual_rules.length) out.visual_rules_json = raw.visual_rules;
+    if (Array.isArray(raw.voice_rules) && raw.voice_rules.length) out.voice_rules_json = raw.voice_rules;
+    if (typeof raw.sample_dialogue === 'string' && raw.sample_dialogue.trim()) out.sample_dialogue = raw.sample_dialogue.trim();
+    if (Array.isArray(raw.reference_asset_ids) && raw.reference_asset_ids.length) {
+      out.reference_asset_ids_json = raw.reference_asset_ids;
+    }
+    return out;
+  }
+
   let autoStarted = false;
   $effect(() => {
+    const mode: ChatMode = full ? 'full' : auto ? 'auto' : 'manual';
     if (
       autoStarted ||
       busy ||
       !ready ||
       !(
         AUTO_ASKED.has(intent.action) ||
-        (auto && (AUTO_FREE.has(intent.action) || AUTO_PREP.has(intent.action) || (full && AUTO_FULL.has(intent.action))))
+        (auto && shouldAutoRunAction(intent.action, mode, false, { videoSwitch: !!intent.video_switch }))
       )
     )
       return;
     if (intent.action === 'render_scene' && speechHold) return;
+    if (intent.action === 'ai_edit') return;
     autoStarted = true;
     onautostart?.();
     untrack(() => void run());
   });
+  function runBgPromise(path: string, body: unknown, label: string, ctx: RunContext): Promise<Op> {
+    return new Promise((resolve, reject) => {
+      const handle = onop?.(label, ctx);
+      void runBackgroundOp(proposalPath(path), body, {
+        label,
+        onStarted: opId => handle?.started?.(opId),
+        onDone: async op => {
+          await handle?.done(op);
+          resolve(op);
+        },
+        onFail: op => {
+          handle?.fail(op);
+          reject(new Error(op.error || `${label} failed.`));
+        }
+      }).catch(reject);
+    });
+  }
+
   async function run() {
     const ctx: RunContext = {
       action: intent.action,
       characterId: characterId || undefined,
       sceneId: sceneId || undefined,
+      shotId: shotId || undefined,
+      assetId: assetId || undefined,
+      scriptId: scriptId || undefined,
       outputId: outputId || undefined
     };
     if (intent.action === 'repair_clip_speech') return repairClipSpeech(ctx);
@@ -473,7 +686,6 @@
             ...brief,
             character_ids: castIds,
             create_characters: true,
-            review_before_render: true,
             ...(full ? { first_image_only: true } : {})
           },
           'Story & reference images',
@@ -481,20 +693,15 @@
           ctx
         );
       }
-      case 'generate_image':
-        return runInBackground(
-          '/assets/generate',
-          { prompt: idea.trim(), aspect_ratio: storyFormat, type: imageType },
-          'Image generation',
-          op => op.result_json?.asset_ids?.[0],
-          ctx
-        );
       case 'update_character': {
-        const changes = Object.fromEntries(
-          Object.entries(characterDraft)
-            .map(([k, v]) => [k, v.trim()])
-            .filter(([, v]) => v)
-        );
+        const changes: Record<string, unknown> = {
+          ...Object.fromEntries(
+            Object.entries(characterDraft)
+              .map(([k, v]) => [k, v.trim()])
+              .filter(([, v]) => v)
+          ),
+          ...extraCharacterFields()
+        };
         busy = true;
         try {
           await patch(`/characters/${encodeURIComponent(characterId)}`, changes);
@@ -554,148 +761,189 @@
         }
         return;
       }
-      case 'make_voice_tracks':
-        return runInBackground(
-          `/scenes/${encodeURIComponent(sceneId)}/voice-tracks`,
-          {},
-          'Voice tracks',
-          op => {
-            if (!unmounted) voiceTracks = ((op.result_json as { tracks?: VoiceTrack[] } | undefined)?.tracks ?? []);
-            return sceneId;
-          },
-          ctx
-        );
-      case 'replace_real_people':
-        return runInBackground(
-          '/characters/stand-ins',
-          { character_ids: intent.character_ids ?? [] },
-          'Fictional characters',
-          () => intent.character_ids?.[0],
-          ctx
-        );
-      case 'generate_character_references':
-        return runInBackground(
-          '/characters/reference-sheets',
-          { character_ids: intent.character_ids ?? [], expected_image_calls: intent.image_calls },
-          'Character pictures',
-          () => intent.character_ids?.[0],
-          ctx
-        );
-      case 'generate_character_reference':
-        return runInBackground(
-          `/characters/${characterId}/reference-sheets`,
-          {},
-          'Character reference',
-          () => characterId,
-          ctx
-        );
-      case 'audit_storyboard':
-        return runInBackground(
-          `/scenes/${sceneId}/storyboard/audit`,
-          { repair: repairStoryboard },
-          'Storyboard visual audit',
-          op => op.result_json?.asset_id ?? sceneId,
-          ctx
-        );
-      case 'storyboard': {
-        const trimmed = idea.trim();
-        const body =
-          trimmed || hasExistingBoard
-            ? {
-                instruction: trimmed,
-                edit_current: hasExistingBoard && editCurrent,
-                ...(currentBoardAsset?.id ? { source_asset_id: currentBoardAsset.id } : {})
-              }
-            : undefined;
-        return runInBackground(
-          `/scenes/${sceneId}/storyboard`,
-          body,
-          isTweakMode ? 'Tweak scene image' : 'Scene image',
-          op => op.result_json?.asset_id ?? op.scene_id ?? sceneId,
-          ctx
-        );
-      }
-      case 'render_scene': {
-        const quote = { ...renderQuote };
-        const anotherVersion = newRenderVersion;
-        newRenderVersion = false;
-        return runInBackground(
-          `/scenes/${sceneId}/render`,
-          {
-            use_scene_cast: true,
-            new_version: anotherVersion,
-            confirmed_plan_id: renderPlanId,
-            confirmed_calls: quote.calls,
-            confirmed_seconds: quote.seconds,
-            confirmed_storyboard_calls: quote.storyboards
-          },
-          'Render scene',
-          op => op.result_json?.job_id,
-          ctx
-        );
-      }
-      case 'generate_shots':
-        return runInBackground(
-          `/scenes/${sceneId}/shots/generate`,
-          { auto_assets: autoAssets },
-          'Shot generation',
-          op => op.result_json?.scene_id ?? op.scene_id ?? sceneId,
-          ctx
-        );
-      case 'generate_assets':
-        return runInBackground(
-          `/scenes/${sceneId}/assets/generate`,
-          { instruction: idea.trim(), max_assets: maxAssets },
-          'Asset generation',
-          op => op.result_json?.asset_ids?.[0],
-          ctx
-        );
     }
+    const mode: ChatMode = full ? 'full' : auto ? 'auto' : 'manual';
+    const stepForExec: ChatActionStep = {
+      action: intent.action,
+      summary: intent.instruction || intent.idea || '',
+      scene_id: sceneId || undefined,
+      scene_ids: intent.scene_ids,
+      shot_id: shotId || undefined,
+      character_id: characterId || undefined,
+      character_ids: intent.character_ids,
+      asset_id: assetId || undefined,
+      asset_type: imageType,
+      output_id: outputId || undefined,
+      script_id: scriptId || undefined,
+      after_scene_id: insertAfter || undefined,
+      scene_count: Math.max(1, Math.min(6, Math.round(Number(insertCount) || 1))),
+      target_duration: intent.target_duration,
+      instruction: idea.trim()
+    };
     busy = true;
     try {
+      const shared = await executeSharedChatStep(
+        stepForExec,
+        {
+          proposal: intent.director_proposal,
+          mode,
+          options,
+          runBg: runBgPromise
+        },
+        {
+          aspectRatio: storyFormat,
+          assetType: imageType,
+          expectedImageCalls: intent.image_calls,
+          repairStoryboard,
+          editCurrent: hasExistingBoard && editCurrent,
+          sourceAssetId: currentBoardAsset?.id,
+          keepEpisodeScenes: !deleteEpisodeScenes,
+          renderConfirm: (() => {
+            const anotherVersion = newRenderVersion;
+            newRenderVersion = false;
+            return {
+              new_version: anotherVersion,
+              confirmed_plan_id: renderPlanId,
+              confirmed_calls: renderQuote.calls,
+              confirmed_seconds: renderQuote.seconds,
+              confirmed_storyboard_calls: renderQuote.storyboards
+            };
+          })()
+        }
+      );
+      if (shared.handled) {
+        if (!unmounted && intent.action === 'make_voice_tracks') {
+          voiceTracks = (shared.tracks as VoiceTrack[] | undefined) ?? [];
+        }
+        if (shared.message) toast.success(String(shared.message));
+        await onran?.(shared, ctx);
+        if (shared.focusId) onfocus?.(String(shared.focusId));
+        return;
+      }
       let result: unknown;
       let focusId: string | undefined;
       switch (intent.action) {
-        case 'generate_scenes': {
-          const scene = await post<Partial<Scene>>(`/scenes/${sceneId}/generate`, {});
-          result = scene;
-          focusId = scene.id ?? sceneId;
-          toast.success('Scene expanded');
+        case 'create_character': {
+          const payload = {
+            name: newCharName.trim(),
+            appearance: newCharAppearance.trim(),
+            description: newCharDescription.trim(),
+            personality: newCharPersonality.trim(),
+            ...extraCharacterFields()
+          };
+          const created = await post<Character>('/characters', payload);
+          if (sceneId && created?.id) {
+            await apiPost(`/scenes/${encodeURIComponent(sceneId)}/cast/${encodeURIComponent(created.id)}`);
+          }
+          result = created;
+          focusId = created?.id;
+          ctx.characterId = created?.id;
+          toast.success(`Character “${created?.name || payload.name}” created`);
+          if (makeNewCharRef && created?.id) {
+            return runBackgroundOp(
+              `/characters/${encodeURIComponent(created.id)}/reference-sheets`,
+              {},
+              {
+                label: 'Character reference',
+                onDone: async () => {
+                  await onran?.(created, ctx);
+                  onfocus?.(created.id);
+                },
+                onFail: async () => {
+                  await onran?.(created, ctx);
+                }
+              }
+            );
+          }
           break;
         }
-        case 'render_shot': {
-          const started = await post<{ job_id: string }>('/render/from-shot', { scene_id: sceneId, shot_id: shotId });
-          result = started;
-          focusId = started.job_id;
-          toast.success(`Render started — job ${started.job_id}`);
+        case 'manage_scene_cast': {
+          const targetScenes = batchSceneIds.length ? batchSceneIds : sceneId ? [sceneId] : [];
+          const targetChars = batchCharIds.length ? batchCharIds : characterId ? [characterId] : [];
+          let firstCall = true;
+          for (const sid of targetScenes) {
+            for (const cid of targetChars) {
+              const path = `/scenes/${encodeURIComponent(sid)}/cast/${encodeURIComponent(cid)}`;
+              if (linkOperation === 'remove') {
+                result = await (firstCall ? del(path) : apiDel(path));
+              } else {
+                result = await (firstCall ? post(path) : apiPost(path));
+              }
+              firstCall = false;
+            }
+          }
+          focusId = targetScenes[0];
+          const pairCount = targetScenes.length * targetChars.length;
+          toast.success(
+            linkOperation === 'remove'
+              ? `Removed from cast (${pairCount})`
+              : `Added to cast (${pairCount})`
+          );
           break;
         }
-        case 'refine_scene': {
-          const refined = await post<{ scene: Scene; note?: string }>(`/scenes/${sceneId}/refine`, {
-            instruction: idea.trim()
+        case 'manage_asset_link': {
+          if (shotId) {
+            const path = `/shots/${encodeURIComponent(shotId)}/assets/${encodeURIComponent(assetId)}`;
+            result = linkOperation === 'detach' ? await del(path) : await post(path);
+            focusId = shotId;
+          } else {
+            const currentScene = await get<Scene>(`/scenes/${encodeURIComponent(sceneId)}`);
+            const path = `/scenes/${encodeURIComponent(sceneId)}/references/${encodeURIComponent(assetId)}`;
+            const body = { expected_updated_at: currentScene.updated_at };
+            result = linkOperation === 'detach' ? await del(path, body) : await post(path, body);
+            focusId = sceneId;
+          }
+          toast.success(linkOperation === 'detach' ? 'Asset detached' : 'Asset attached');
+          break;
+        }
+        case 'create_shot': {
+          const dur = Math.max(1, Math.min(15, Math.round(Number(shotDuration) || 4)));
+          const created = await post<Shot>(`/scenes/${encodeURIComponent(sceneId)}/shots`, {
+            prompt: idea.trim(),
+            duration: dur,
+            ...(shotCamera.trim() ? { camera: shotCamera.trim() } : {}),
+            ...(shotMovement.trim() ? { movement: shotMovement.trim() } : {})
           });
-          result = refined;
+          result = created;
+          focusId = created?.id ?? sceneId;
+          toast.success('Shot added');
+          break;
+        }
+        case 'reorder_shots': {
+          const updated = await put<Shot[]>(`/scenes/${encodeURIComponent(sceneId)}/shots/order`, {
+            ordered_ids: orderedShots.map(s => s.id)
+          });
+          result = updated;
           focusId = sceneId;
-          toast.success(refined.note || 'Scene refined');
+          toast.success('Shot order updated');
           break;
         }
-        case 'refine_shot': {
-          const refined = await post<{ shot: Shot; note?: string }>(`/shots/${shotId}/refine`, {
-            instruction: idea.trim()
+        case 'reorder_scenes': {
+          const updated = await put<Scene[]>('/scenes/order', {
+            ordered_ids: orderedScenes.map(s => s.id)
           });
-          result = refined;
-          focusId = shotId;
-          toast.success(refined.note || 'Shot refined');
+          result = updated;
+          focusId = orderedScenes[0]?.id;
+          toast.success('Scene order updated');
           break;
         }
-        case 'delete_scene': {
-          const deleted = await del<{ shots_deleted?: number }>(`/scenes/${sceneId}`);
-          result = deleted;
-          toast.success(`Scene deleted — ${deleted.shots_deleted ?? 0} shots removed`);
+        case 'update_asset': {
+          const current = await get<Asset>(`/assets/${encodeURIComponent(assetId)}`);
+          const payload: Record<string, unknown> = { expected_updated_at: current.updated_at };
+          if (assetDraftName.trim()) payload.name = assetDraftName.trim();
+          const curType = current.type === 'background' ? 'location' : current.type;
+          if (assetDraftType && assetDraftType !== curType) payload.type = assetDraftType;
+          if (assetDraftDescription.trim() !== (current.description ?? '')) {
+            payload.description = assetDraftDescription.trim();
+          }
+          const updated = await patch<Asset>(`/assets/${encodeURIComponent(assetId)}`, payload);
+          result = updated;
+          focusId = updated?.id ?? assetId;
+          toast.success('Asset saved');
           break;
         }
         case 'style_ingest':
-          result = await post('/style/ingest');
+          result = await post('/style/ingest', intent.asset_ids?.length ? { asset_ids: intent.asset_ids } : {});
           toast.success('Style updated');
           break;
         case 'plan_assets': {
@@ -724,33 +972,13 @@
           scriptFit = fit;
           break;
         }
-        case 'retry_render': {
-          const started = await post<{ job_id: string }>(`/outputs/${outputId}/retry`);
-          result = started;
-          focusId = started.job_id;
-          toast.success(`Corrective re-render started — job ${started.job_id}`);
-          break;
-        }
-        case 'set_scene_background': {
-          const targetIds = intent.scene_ids?.length ? intent.scene_ids : sceneId ? [sceneId] : [];
-          const updated = await post<{ asset_id: string; updated_scene_ids: string[] }>('/scenes/batch-background', {
-            asset_id: intent.asset_id,
-            scene_ids: targetIds,
-            replace_existing: true
-          });
-          result = updated;
-          focusId = updated.updated_scene_ids?.[0] ?? targetIds[0];
-          const n = updated.updated_scene_ids?.length ?? targetIds.length;
-          toast.success(`Background applied to ${n} ${n === 1 ? 'scene' : 'scenes'}`);
-          break;
-        }
       }
       await onran?.(result, ctx); // let the canvas refresh before zooming to the new node
       if (focusId) onfocus?.(focusId);
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
-      busy = false;
+      if (!unmounted) busy = false;
     }
   }
 
@@ -827,8 +1055,14 @@
     {:else if intent.action === 'ai_edit'}
       <AIEditPanel
         scriptId={intent.script_id ?? ''}
-        auto={full}
+        revision={intent.composition_revision ?? ''}
+        initialInstruction={intent.instruction || intent.idea || ''}
+        initialAllowSpeechEdits={!!intent.allow_speech_edits}
+        autoStart={auto}
+        autoAccept={full}
         onstarted={onautostart}
+        {onbusy}
+        onran={res => void onran?.(res, { action: 'ai_edit', scriptId: intent.script_id ?? undefined })}
         onopen={rev => (window.location.href = `/?view=edit&revision=${encodeURIComponent(rev)}`)} />
     {:else}
       {#if intent.action === 'generate_script'}
@@ -963,7 +1197,7 @@
           <select
             id="scene-{intent.action}"
             bind:value={sceneId}
-            onchange={() => needsShot(intent.action) && loadShots()}
+            onchange={() => (needsShot(intent.action) || intent.action === 'reorder_shots') && loadShots()}
             class={selectClass}
           >
             <option value="">choose…</option>
@@ -1031,11 +1265,43 @@
           onOpenShots={() => (window.location.href = `/?view=story&scene_id=${encodeURIComponent(sceneId)}&focus=shots`)}
           onstate={s=>{sceneSetupBlocking=s.blocking||s.loading;speechHold=s.speechHold}}
           onask={text=>onsuggest?.(text)}/>{/if}{/if}
-      {#if intent.action === 'generate_shots'}
-        <label class="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
-          <input type="checkbox" class="w-auto" bind:checked={autoAssets} />
-          auto props
-        </label>
+      {#if intent.action === 'insert_scenes'}
+        <div class="space-y-2.5">
+          <div>
+            <label class={labelClass} for="insert-after">Place</label>
+            <select id="insert-after" bind:value={insertAfter} disabled={busy} class={selectClass}>
+              <option value="">End of episode</option>
+              <option value="start">Start of episode</option>
+              {#each options.scenes as s (s.id)}
+                <option value={s.id}>After {formatSceneOptionLabel(s)}</option>
+              {/each}
+            </select>
+          </div>
+          <div>
+            <label class={labelClass} for="insert-count">How many scenes</label>
+            <input
+              id="insert-count"
+              type="number"
+              min="1"
+              max="6"
+              bind:value={insertCount}
+              disabled={busy}
+              class={selectClass}
+            />
+          </div>
+          <div>
+            <label class={labelClass} for="instr-insert-scenes">What happens</label>
+            <Textarea
+              id="instr-insert-scenes"
+              bind:value={idea}
+              rows={3}
+              disabled={busy}
+              class="bg-muted/50"
+              placeholder="Describe the new scene(s) to add…"
+            />
+          </div>
+          <p class="text-xs text-muted-foreground">Writes the new scene(s), spoken lines, and shots into your episode and shifts later scenes automatically. Free.</p>
+        </div>
       {/if}
 
       {#if ['refine_scene', 'refine_shot'].includes(intent.action)}
@@ -1046,14 +1312,302 @@
         </div>
       {/if}
 
-      {#if intent.action === 'delete_scene'}
+      {#if intent.action === 'create_character'}
+        <div class="space-y-2">
+          <div>
+            <label class={labelClass} for="new-char-name">Name</label>
+            <input id="new-char-name" type="text" bind:value={newCharName} disabled={busy} class={selectClass} placeholder="Character name…" />
+          </div>
+          <div>
+            <label class={labelClass} for="new-char-appearance">Appearance (optional)</label>
+            <Textarea id="new-char-appearance" bind:value={newCharAppearance} rows={2} disabled={busy} class="bg-muted/50" placeholder="Permanent traits & core wardrobe…" />
+          </div>
+          <div>
+            <label class={labelClass} for="new-char-desc">Description / role (optional)</label>
+            <Textarea id="new-char-desc" bind:value={newCharDescription} rows={2} disabled={busy} class="bg-muted/50" placeholder="Who this character is in the story…" />
+          </div>
+          <div>
+            <label class={labelClass} for="new-char-pers">Personality (optional)</label>
+            <input id="new-char-pers" type="text" bind:value={newCharPersonality} disabled={busy} class={selectClass} placeholder="Temperament, speech style…" />
+          </div>
+          {#if options.scenes.length}
+            <div>
+              <label class={labelClass} for="new-char-scene">Also add to scene cast (optional)</label>
+              <select id="new-char-scene" bind:value={sceneId} disabled={busy} class={selectClass}>
+                <option value="">None</option>
+                {#each options.scenes as s (s.id)}<option value={s.id}>{formatSceneOptionLabel(s)}</option>{/each}
+              </select>
+            </div>
+          {/if}
+          <label class="flex items-start gap-2 text-xs">
+            <input type="checkbox" class="mt-0.5" bind:checked={makeNewCharRef} disabled={busy} />
+            Also generate a character reference picture (uses image credits)
+          </label>
+        </div>
+      {/if}
+
+      {#if intent.action === 'delete_character'}
+        <div class="space-y-2">
+          <div>
+            <label class={labelClass} for="del-char">Character</label>
+            <select id="del-char" bind:value={characterId} disabled={busy} class={selectClass}>
+              <option value="">choose…</option>
+              {#each options.characters as c (c.id)}<option value={c.id}>{c.name || c.id}</option>{/each}
+            </select>
+          </div>
+          <p class="text-xs text-destructive">Deletes {selectedCharacterOption?.name || 'this character'} and removes them from all scene casts and asset links.</p>
+        </div>
+      {/if}
+
+      {#if intent.action === 'manage_scene_cast'}
+        <div class="space-y-2">
+          <div>
+            <label class={labelClass} for="cast-op">Action</label>
+            <select id="cast-op" bind:value={linkOperation} disabled={busy} class={selectClass}>
+              <option value="add">Add to scene cast</option>
+              <option value="remove">Remove from scene cast</option>
+            </select>
+          </div>
+          {#if batchCharIds.length > 1}
+            <p class="text-xs"><span class="font-medium">Characters:</span> {(intent.characters ?? []).map(c => c.name).join(', ')}</p>
+          {:else}
+            <div>
+              <label class={labelClass} for="cast-char">Character</label>
+              <select id="cast-char" bind:value={characterId} disabled={busy} class={selectClass}>
+                <option value="">choose…</option>
+                {#each options.characters as c (c.id)}<option value={c.id}>{c.name || c.id}</option>{/each}
+              </select>
+            </div>
+          {/if}
+          {#if batchSceneIds.length > 1}
+            <p class="text-xs"><span class="font-medium">Scenes:</span> {(intent.scenes ?? []).map(s => s.title).join(', ')}</p>
+          {:else}
+            <div>
+              <label class={labelClass} for="cast-scene">Scene</label>
+              <select id="cast-scene" bind:value={sceneId} disabled={busy} class={selectClass}>
+                <option value="">choose…</option>
+                {#each options.scenes as s (s.id)}<option value={s.id}>{formatSceneOptionLabel(s)}</option>{/each}
+              </select>
+            </div>
+          {/if}
+          <p class="text-xs text-muted-foreground">Updates which character(s) appear in the scene(s). Free.</p>
+        </div>
+      {/if}
+
+      {#if intent.action === 'manage_asset_link'}
+        <div class="space-y-2">
+          <div>
+            <label class={labelClass} for="link-op">Action</label>
+            <select id="link-op" bind:value={linkOperation} disabled={busy} class={selectClass}>
+              <option value="attach">Attach asset</option>
+              <option value="detach">Detach asset</option>
+            </select>
+          </div>
+          <div>
+            <label class={labelClass} for="link-asset">Asset</label>
+            <select id="link-asset" bind:value={assetId} disabled={busy} class={selectClass}>
+              <option value="">choose…</option>
+              {#each options.assets ?? [] as a (a.id)}<option value={a.id}>{a.name} ({a.type})</option>{/each}
+            </select>
+          </div>
+          <div>
+            <label class={labelClass} for="link-scene">Scene</label>
+            <select
+              id="link-scene"
+              bind:value={sceneId}
+              onchange={() => loadShots()}
+              disabled={busy}
+              class={selectClass}
+            >
+              <option value="">choose…</option>
+              {#each options.scenes as s (s.id)}<option value={s.id}>{formatSceneOptionLabel(s)}</option>{/each}
+            </select>
+          </div>
+          <div>
+            <label class={labelClass} for="link-shot">Shot (optional — leave empty to link to entire scene)</label>
+            <select id="link-shot" bind:value={shotId} disabled={busy || !sceneId || shotsLoading} class={selectClass}>
+              <option value="">{shotsLoading ? 'Loading shots…' : 'Entire scene'}</option>
+              {#each shots as sh (sh.id)}
+                <option value={sh.id}>#{sh.shot_order + 1} {sh.prompt.slice(0, 50)}</option>
+              {/each}
+            </select>
+          </div>
+          <p class="text-xs text-muted-foreground">Links props, locations, or reference images cleanly. Free.</p>
+        </div>
+      {/if}
+
+      {#if intent.action === 'create_shot'}
+        <div class="space-y-2">
+          <div>
+            <label class={labelClass} for="instr-create-shot">What happens in this shot</label>
+            <Textarea id="instr-create-shot" bind:value={idea} rows={2} disabled={busy} class="bg-muted/50" placeholder="Visual action, framing, subject details…" />
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            <div>
+              <label class={labelClass} for="shot-dur">Seconds</label>
+              <input id="shot-dur" type="number" min="1" max="15" bind:value={shotDuration} disabled={busy} class={selectClass} />
+            </div>
+            <div>
+              <label class={labelClass} for="shot-cam">Camera (optional)</label>
+              <input id="shot-cam" type="text" bind:value={shotCamera} disabled={busy} class={selectClass} placeholder="close-up" />
+            </div>
+            <div>
+              <label class={labelClass} for="shot-mov">Motion (optional)</label>
+              <input id="shot-mov" type="text" bind:value={shotMovement} disabled={busy} class={selectClass} placeholder="slow push-in" />
+            </div>
+          </div>
+          <p class="text-xs text-muted-foreground">Appends one shot to the scene. Free.</p>
+        </div>
+      {/if}
+
+      {#if intent.action === 'reorder_shots'}
+        <div class="space-y-1.5">
+          {#if orderedShots.length >= 2}
+            <p class={labelClass}>Shot order</p>
+            <ul class="space-y-1">
+              {#each orderedShots as sh, idx (sh.id)}
+                <li class="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2 py-1 text-xs">
+                  <span class="truncate">{idx + 1}. {sh.prompt || sh.id}</span>
+                  <span class="flex items-center gap-1 shrink-0">
+                    <button type="button" class="rounded p-0.5 hover:bg-muted disabled:opacity-30" aria-label="Move shot up" disabled={busy || idx === 0} onclick={() => (orderedShots = moveItem(orderedShots, idx, -1))}><ArrowUp class="size-3.5" /></button>
+                    <button type="button" class="rounded p-0.5 hover:bg-muted disabled:opacity-30" aria-label="Move shot down" disabled={busy || idx === orderedShots.length - 1} onclick={() => (orderedShots = moveItem(orderedShots, idx, 1))}><ArrowDown class="size-3.5" /></button>
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      {/if}
+
+      {#if intent.action === 'reorder_scenes'}
+        <div class="space-y-1.5">
+          {#if orderedScenes.length >= 2}
+            <p class={labelClass}>Scene order</p>
+            <ul class="space-y-1">
+              {#each orderedScenes as sc, idx (sc.id)}
+                <li class="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2 py-1 text-xs">
+                  <span class="truncate">{idx + 1}. {sc.title}{sc.duration ? ` (${sc.duration}s)` : ''}</span>
+                  <span class="flex items-center gap-1 shrink-0">
+                    <button type="button" class="rounded p-0.5 hover:bg-muted disabled:opacity-30" aria-label="Move scene up" disabled={busy || idx === 0} onclick={() => (orderedScenes = moveItem(orderedScenes, idx, -1))}><ArrowUp class="size-3.5" /></button>
+                    <button type="button" class="rounded p-0.5 hover:bg-muted disabled:opacity-30" aria-label="Move scene down" disabled={busy || idx === orderedScenes.length - 1} onclick={() => (orderedScenes = moveItem(orderedScenes, idx, 1))}><ArrowDown class="size-3.5" /></button>
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      {/if}
+
+      {#if intent.action === 'tweak_asset'}
+        <div class="space-y-2">
+          <div>
+            <label class={labelClass} for="tweak-asset">Image</label>
+            <select id="tweak-asset" bind:value={assetId} disabled={busy} class={selectClass}>
+              <option value="">choose…</option>
+              {#each imageAssets as a (a.id)}<option value={a.id}>{a.name} ({a.type})</option>{/each}
+            </select>
+          </div>
+          {#if selectedAssetOption?.file_path || intent.asset_url}
+            <img
+              class="max-h-40 rounded-md border border-border object-cover"
+              src={mediaUrl(selectedAssetOption?.file_path || intent.asset_url || '')}
+              alt={selectedAssetOption?.name || 'Asset preview'}
+              loading="lazy"
+            />
+          {/if}
+          <div>
+            <label class={labelClass} for="instr-tweak-asset">What to change</label>
+            <Textarea id="instr-tweak-asset" bind:value={idea} rows={2} disabled={busy} class="bg-muted/50" placeholder="e.g. warmer lighting, add glowing runes…" />
+          </div>
+          <p class="text-xs text-muted-foreground">Tweaks this Library image in place (1 picture call) and keeps all links.</p>
+        </div>
+      {/if}
+
+      {#if intent.action === 'update_asset'}
+        <div class="space-y-2">
+          <div>
+            <label class={labelClass} for="upd-asset">Asset</label>
+            <select
+              id="upd-asset"
+              bind:value={assetId}
+              onchange={() => syncAssetDraft(assetId)}
+              disabled={busy}
+              class={selectClass}
+            >
+              <option value="">choose…</option>
+              {#each options.assets ?? [] as a (a.id)}<option value={a.id}>{a.name} ({a.type})</option>{/each}
+            </select>
+          </div>
+          <div>
+            <label class={labelClass} for="upd-asset-name">Name</label>
+            <input id="upd-asset-name" type="text" bind:value={assetDraftName} disabled={busy} class={selectClass} />
+          </div>
+          {#if !selectedAssetOption || ['character_reference', 'location', 'background', 'prop', 'other'].includes(selectedAssetOption.type)}
+            <div>
+              <label class={labelClass} for="upd-asset-type">Type</label>
+              <select id="upd-asset-type" bind:value={assetDraftType} disabled={busy} class={selectClass}>
+                <option value="prop">Prop</option>
+                <option value="location">Location / Background</option>
+                <option value="character_reference">Character reference</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+          {/if}
+          <div>
+            <label class={labelClass} for="upd-asset-desc">Description</label>
+            <Textarea id="upd-asset-desc" bind:value={assetDraftDescription} rows={2} disabled={busy} class="bg-muted/50" />
+          </div>
+        </div>
+      {/if}
+
+      {#if intent.action === 'delete_asset'}
+        <div class="space-y-2">
+          <div>
+            <label class={labelClass} for="del-asset">Asset</label>
+            <select id="del-asset" bind:value={assetId} disabled={busy} class={selectClass}>
+              <option value="">choose…</option>
+              {#each options.assets ?? [] as a (a.id)}<option value={a.id}>{a.name} ({a.type})</option>{/each}
+            </select>
+          </div>
+          {#if selectedAssetOption?.file_path || intent.asset_url}
+            <img
+              class="max-h-32 rounded-md border border-border object-cover"
+              src={mediaUrl(selectedAssetOption?.file_path || intent.asset_url || '')}
+              alt={selectedAssetOption?.name || 'Asset preview'}
+              loading="lazy"
+            />
+          {/if}
+          <p class="text-xs text-destructive">Deletes {selectedAssetOption?.name || 'this asset'} and detaches it from active scenes, shots, and characters; existing exported videos keep their files.</p>
+        </div>
+      {/if}
+
+      {#if intent.action === 'delete_episode'}
+        <div class="space-y-2">
+          <div>
+            <label class={labelClass} for="del-episode">Episode</label>
+            <select id="del-episode" bind:value={scriptId} disabled={busy} class={selectClass}>
+              <option value="">choose…</option>
+              {#each options.episodes ?? [] as ep (ep.script_id)}
+                <option value={ep.script_id}>Episode {ep.number}: {ep.title} ({ep.scene_count} scenes)</option>
+              {/each}
+            </select>
+          </div>
+          <label class="flex items-start gap-2 text-xs">
+            <input type="checkbox" class="mt-0.5" bind:checked={deleteEpisodeScenes} disabled={busy} />
+            Also delete this episode's {selectedEpisode?.scene_count ?? ''} scenes &amp; shots
+          </label>
+          <p class="text-xs text-destructive">Deletes {selectedEpisode ? `Episode ${selectedEpisode.number}: ${selectedEpisode.title}` : 'this episode'} permanently.</p>
+        </div>
+      {/if}
+
+      {#if intent.action === 'delete_scene' || intent.action === 'delete_shot'}
         <div class="space-y-1 text-xs text-destructive">
-          {#if selectedScene}
+          {#if intent.action === 'delete_scene' && selectedScene}
             <p class="font-medium">
               Will delete: {formatSceneOptionLabel(selectedScene)}{selectedScene.summary ? ` — ${selectedScene.summary.length > 100 ? selectedScene.summary.slice(0, 99) + '…' : selectedScene.summary}` : ''}
             </p>
           {/if}
-          <p>Deletes the scene and its shots; renders are kept.</p>
+          <p>{intent.action === 'delete_shot' ? 'Deletes only this shot; the scene and renders stay.' : 'Deletes the scene and its shots; renders are kept.'}</p>
         </div>
       {/if}
 
@@ -1128,16 +1682,19 @@
         </div>
       {/if}
 
-      {#if intent.action === 'retry_render' && !options.outputs.length}
+      {#if ['retry_render', 'delete_output'].includes(intent.action) && !options.outputs.length}
         <p role="status"
           class="text-sm text-muted-foreground">There is no finished video yet, so there is nothing to pick here. Make the scene's video first: ask "make the video for" and the scene name.</p>
-      {:else if intent.action === 'retry_render'}
-        <div>
+      {:else if ['retry_render', 'delete_output'].includes(intent.action)}
+        <div class="space-y-1.5">
           <label class={labelClass} for="output-{intent.action}">Output</label>
           <select id="output-{intent.action}" bind:value={outputId} class={selectClass}>
             <option value="">choose…</option>
             {#each options.outputs as o (o.id)}<option value={o.id}>{videoOptionLabel(o)}</option>{/each}
           </select>
+          {#if intent.action === 'delete_output'}
+            <p class="text-xs text-destructive">Deletes this rendered take permanently.</p>
+          {/if}
         </div>
       {/if}
 
@@ -1175,19 +1732,19 @@
           {:else}
             <Button
               size="sm"
-              variant={intent.action === 'delete_scene' ? 'destructive' : 'default'}
+              variant={DESTRUCTIVE_ACTION_SET.has(intent.action) ? 'destructive' : 'default'}
               class="rounded-full px-4"
               disabled={busy || !ready || (intent.action==='render_scene'&&sceneSetupBlocking)}
               onclick={run}
             >
               {#if busy}
                 <LoaderCircle class="size-4 mr-1 animate-spin" />
-              {:else if intent.action === 'delete_scene'}
+              {:else if DESTRUCTIVE_ACTION_SET.has(intent.action)}
                 <Trash2 class="size-4 mr-1" />
               {:else}
                 <Play class="size-4 mr-1" />
               {/if}
-              {busy ? 'Running…' : intent.action==='storyboard' ? (isTweakMode ? 'Tweak scene image' : 'Generate scene image') : intent.action==='render_scene' ? 'Render scene' : intent.action==='repair_clip_speech'&&speechRepair ? `Save & re-render (${speechRepair.quote.seconds} s of video)` : intent.action==='set_sound_mode' ? (intent.sound_mode==='voice_first' ? (intent.video_switch ? `Use voice first with ${intent.video_switch.label}` : 'Use voice first') : 'Make picture and voices together') : (ACTION_LABELS[intent.action] ?? 'Run')}
+              {busy ? 'Running…' : intent.action==='insert_scenes' ? (Math.max(1, Math.min(6, Math.round(Number(insertCount) || 1))) === 1 ? 'Add scene' : `Add ${Math.max(1, Math.min(6, Math.round(Number(insertCount) || 1)))} scenes`) : intent.action==='manage_scene_cast' ? (linkOperation === 'remove' ? 'Remove from cast' : 'Add to cast') : intent.action==='manage_asset_link' ? (linkOperation === 'detach' ? 'Detach asset' : 'Attach asset') : intent.action==='storyboard' ? (isTweakMode ? 'Tweak scene image' : 'Generate scene image') : intent.action==='render_scene' ? 'Render scene' : intent.action==='repair_clip_speech'&&speechRepair ? `Save & re-render (${speechRepair.quote.seconds} s of video)` : intent.action==='set_sound_mode' ? (intent.sound_mode==='voice_first' ? (intent.video_switch ? `Use voice first with ${intent.video_switch.label}` : 'Use voice first') : 'Make picture and voices together') : (ACTION_LABELS[intent.action] ?? 'Run')}
             </Button>
           {/if}
         </div>

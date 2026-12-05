@@ -165,3 +165,33 @@ func TestSpokenLinesShotsAreValidatedAndFitted(t *testing.T) {
 		t.Fatal("a draft fit must not save")
 	}
 }
+
+func TestSpeechPlanRequiresEndBufferOnClips(t *testing.T) {
+	doc := map[string]any{"generation_brief": map[string]any{"language": "Chinese"}}
+	scene := &models.Scene{ID: "scene-tail", Title: "Battle", Duration: 10, SceneJSON: voiceJSON(doc)}
+	shots := []models.Shot{
+		{ID: "sh1", ShotOrder: 1, Duration: 5},
+		{ID: "sh2", ShotOrder: 2, Duration: 5},
+	}
+	// Shot 2 starts at 5s; 19 Chinese chars = 4.52s -> ends at 9.52s (Free = 0.48s < MinTailBuffer 0.8s).
+	tightLines := []SpokenLine{
+		{ID: "l1", Language: "Chinese", Text: "冲上去！", ShotID: "sh1"},
+		{ID: "l2", Language: "Chinese", Text: "今天一定要把这扇天门彻底打开给兄弟看", ShotID: "sh2"},
+	}
+	plan := planSpeech(scene, tightLines, shots, nil, nil, nil)
+	if len(plan.Clips) != 1 || plan.Clips[0].Verdict != speech.TooLong || plan.Clips[0].TailBuffer != 1.2 || plan.Clips[0].TailRoomOK {
+		t.Fatalf("expected TooLong without tail buffer: %+v", plan.Clips)
+	}
+	if !strings.Contains(plan.Summary, "end buffer") {
+		t.Fatalf("expected end buffer in summary, got %q", plan.Summary)
+	}
+	// Finishing around 8.3s leaves ~1.7s >= TailBuffer(1.2s) -> OK & TailRoomOK.
+	roomyLines := []SpokenLine{
+		{ID: "l1", Language: "Chinese", Text: "冲上去！", ShotID: "sh1"},
+		{ID: "l2", Language: "Chinese", Text: "把天门彻底打开！", ShotID: "sh2"},
+	}
+	roomy := planSpeech(scene, roomyLines, shots, nil, nil, nil)
+	if len(roomy.Clips) != 1 || roomy.Clips[0].Verdict != speech.OK || !roomy.Clips[0].TailRoomOK {
+		t.Fatalf("expected OK with tail buffer: %+v", roomy.Clips)
+	}
+}

@@ -3,6 +3,7 @@
   // Switch the service that makes the videos with one click. Free, but it changes the
   // price per second, so it always waits for the owner, even in Full auto.
   import { put } from '$lib/api';
+  import { usd as formatUsd } from '$lib/format';
   import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import { Button } from '$lib/components/ui/button';
@@ -10,7 +11,7 @@
   import type { VideoSwitchChoice as Choice } from './types';
   let { choice, onswitched }: { choice: Choice; onswitched: (text: string) => void } = $props();
   let busy = $state(false), error = $state('');
-  const usd = (v: number) => '$' + v.toFixed(3).replace(/0$/, '');
+  const usd = (v: number) => formatUsd(v, { digits: 3, trimTrailingZero: true });
   async function use() {
     busy = true; error = '';
     try {

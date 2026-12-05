@@ -118,7 +118,7 @@ func placeScriptLines(lines []SpokenLine, assign map[string]string, shots []shot
 	return out
 }
 
-func round3(v float64) float64 { return float64(int64(v*1000+0.5)) / 1000 }
+func round3(v float64) float64 { return math.Round(v*1000) / 1000 }
 
 // clipScript is a rendered clip with the script lines it should speak, at their
 // estimated times in the clip's own time.

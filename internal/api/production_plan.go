@@ -427,12 +427,15 @@ func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (
 					madeFromRefs = madeFromRefs || strings.HasPrefix(key, refID+":")
 				}
 			}
-			// Photo-first default saves video cost and lets users inspect scene photos first.
-			// Use reference mode only when requested, in voice_first mode, or when keeping
-			// existing completed reference-mode renders.
+			// Photo-first default saves video cost on single-character scenes, while
+			// unchained multi-character scenes automatically prefer references mode so
+			// the video model sees every character sheet explicitly. Explicit overrides,
+			// voice_first, and existing completed renders are always preserved.
+			multiCharAuto := p.Settings.VideoInput == "" && !madeFromFrames && s.autoPreferReferences(scene, pictures)
 			useRefs := p.Settings.VideoInput == inputReferences ||
 				(p.Settings.VideoInput == "" && p.SoundMode == soundVoiceFirst) ||
-				(p.Settings.VideoInput == "" && madeFromRefs && !madeFromFrames)
+				(p.Settings.VideoInput == "" && madeFromRefs && !madeFromFrames) ||
+				multiCharAuto
 			if useRefs {
 				p.VideoInput, p.Pictures, p.ID = inputReferences, pictures, refID
 			}
@@ -635,12 +638,17 @@ func (s *Server) handleProductionPlan(w http.ResponseWriter, r *http.Request) {
 			doc = map[string]any{}
 		}
 		doc["production"] = body.Settings
-		scene.SceneJSON = voiceJSON(doc)
-		// Resolve capabilities and validate the plan before persisting an unusable choice.
-		if _, err := s.sceneProductionPlan(r.Context(), scene); err != nil {
+		candidate := *scene
+		candidate.SceneJSON = voiceJSON(doc)
+		// Resolve capabilities and validate the plan before snapshotting/persisting an unusable choice.
+		if _, err := s.sceneProductionPlan(r.Context(), &candidate); err != nil {
 			http.Error(w, err.Error(), 422)
 			return
 		}
+		if oldSnap, err := json.Marshal(scene); err == nil {
+			_, _ = s.database.CreateRevision("scene", scene.ID, oldSnap)
+		}
+		scene = &candidate
 		if err := s.database.UpdateScene(scene); err != nil {
 			http.Error(w, "scene changed; reload before saving", 409)
 			return
@@ -867,18 +875,6 @@ func (s *Server) shouldChainFromPrevious(prev, curr *models.Scene) bool {
 				return true
 			}
 		}
-		return false
-	}
-	if len(prevLocs) == 0 && len(currLocs) == 0 {
-		prevCast := map[string]bool{}
-		for _, id := range append(models.IDList(prev.CharacterIDsJSON), sceneBrief(prev).CharacterIDs...) {
-			prevCast[id] = true
-		}
-		for _, id := range append(models.IDList(curr.CharacterIDsJSON), sceneBrief(curr).CharacterIDs...) {
-			if prevCast[id] {
-				return true
-			}
-		}
 	}
 	return false
 }
@@ -887,7 +883,7 @@ func (s *Server) previousSceneTailOutput(prev *models.Scene, jobs []models.Rende
 	if prev == nil {
 		return nil
 	}
-	current := currentSceneClipJobs(jobs)[prev.ID]
+	current := s.selectedSceneClipJobs(jobs)[prev.ID]
 	if len(current) == 0 {
 		return nil
 	}
@@ -895,6 +891,10 @@ func (s *Server) previousSceneTailOutput(prev *models.Scene, jobs []models.Rende
 	outs, err := s.database.ListOutputsForJob(last.ID)
 	if err != nil {
 		return nil
+	}
+	if sel := preferredOutput(outs); sel != nil && strings.TrimSpace(sel.VideoPath) != "" {
+		out := *sel
+		return &out
 	}
 	for i := len(outs) - 1; i >= 0; i-- {
 		if strings.TrimSpace(outs[i].VideoPath) != "" {

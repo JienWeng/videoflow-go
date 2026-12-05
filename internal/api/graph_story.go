@@ -33,7 +33,7 @@ func (s *Server) storyGraph(project string, g *models.GraphResponse) {
 	}
 	jobs, _ := s.database.ListRenderJobs(project)
 	latestJobs := map[string]bool{}
-	for _, unitJobs := range currentSceneClipJobs(jobs) {
+	for _, unitJobs := range s.selectedSceneClipJobs(jobs) {
 		for _, job := range unitJobs {
 			latestJobs[job.ID] = true
 		}

@@ -9,8 +9,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"net/http"
 	"strings"
-
-	"videoflow-go/internal/media"
 )
 
 // registerVoiceCaptionRoutes is called once during route setup. These routes keep
@@ -22,6 +20,7 @@ func (s *Server) registerVoiceCaptionRoutes() {
 	s.router.Get("/voice/preferences", s.handleVoicePreferences)
 	s.router.Put("/voice/preferences", s.handleVoicePreferences)
 	s.router.Put("/voice/profiles/{character}", s.handleVoiceProfile)
+	s.router.Delete("/voice/profiles/{character}", s.handleDeleteVoiceProfile)
 	s.router.Post("/voice/samples/{character}", s.handleVoiceSample)
 	s.router.Delete("/voice/samples/{character}", s.handleDeleteVoiceSample)
 	s.router.Post("/voice/auto-assign", s.handleVoiceAutoAssign)
@@ -86,7 +85,7 @@ func (s *Server) primaryVoiceProvider() string {
 // voiceRequireMedia returns the length of a local audio or video file, or an error
 // when the file is not that kind of media.
 func voiceRequireMedia(ctx context.Context, path, kind string) (float64, error) {
-	return media.NewMediaEngine().InspectMedia(ctx, path, kind)
+	return sharedMediaEngine().InspectMedia(ctx, path, kind)
 }
 func (s *Server) handleVoiceState(w http.ResponseWriter, r *http.Request) {
 	project, ok := s.voiceProject(w, r)
@@ -156,4 +155,25 @@ func (s *Server) handleVoiceProfile(w http.ResponseWriter, r *http.Request) {
 		s.forgetDecision(project, "voice:"+id)
 	}
 	writeJSON(w, 200, saved)
+}
+
+func (s *Server) handleDeleteVoiceProfile(w http.ResponseWriter, r *http.Request) {
+	project, ok := s.voiceProject(w, r)
+	if !ok {
+		return
+	}
+	id := chi.URLParam(r, "character")
+	if err := s.voiceCharacter(project, id); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	s.voiceProfileMu.Lock()
+	defer s.voiceProfileMu.Unlock()
+	if err := s.database.DeleteVoiceDocument(project, "profile", id); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	s.forgetDecision(project, "voice:"+id)
+	s.broker.Publish(map[string]any{"type": "voice_updated", "character_id": id, "project_id": project})
+	writeJSON(w, 200, map[string]string{"deleted": id})
 }

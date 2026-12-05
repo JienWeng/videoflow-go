@@ -438,16 +438,20 @@ func (s *Server) handleSetDirectorSessionModel(w http.ResponseWriter, r *http.Re
 		http.Error(w, "session not found", 404)
 		return
 	}
-	body.Model, body.Effort = strings.TrimSpace(body.Model), strings.TrimSpace(body.Effort)
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body) != nil || !director.ValidModel(strings.TrimSpace(body.Model)) || !director.ValidEffort(session.Engine, strings.TrimSpace(body.Effort)) {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body) != nil {
 		http.Error(w, "choose a listed model and reasoning level", 400)
 		return
 	}
-	if err = s.database.SetDirectorSessionModel(session.ID, binding.ProjectID, strings.TrimSpace(body.Model), strings.TrimSpace(body.Effort)); err != nil {
+	body.Model, body.Effort = strings.TrimSpace(body.Model), strings.TrimSpace(body.Effort)
+	if !director.ValidModel(body.Model) || !director.ValidEffort(session.Engine, body.Effort) {
+		http.Error(w, "choose a listed model and reasoning level", 400)
+		return
+	}
+	if err = s.database.SetDirectorSessionModel(session.ID, binding.ProjectID, body.Model, body.Effort); err != nil {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	session.Model, session.Effort = strings.TrimSpace(body.Model), strings.TrimSpace(body.Effort)
+	session.Model, session.Effort = body.Model, body.Effort
 	writeJSON(w, 200, session)
 }
 
@@ -583,7 +587,12 @@ func (s *Server) handleCancelDirectorTurn(w http.ResponseWriter, r *http.Request
 }
 
 // activeProjectID uses the request snapshot so concurrent tab/project changes cannot redirect writes.
+type projectIDKey struct{}
+
 func (s *Server) activeProjectID(ctx context.Context) (string, error) {
+	if id, ok := ctx.Value(projectIDKey{}).(string); ok && id != "" {
+		return id, nil
+	}
 	if binding, ok := ctx.Value(directorBindingKey{}).(directorBinding); ok && binding.ProjectID != "" {
 		return binding.ProjectID, nil
 	}

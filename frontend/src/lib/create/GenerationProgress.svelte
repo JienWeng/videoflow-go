@@ -35,9 +35,7 @@
           ? 'Reconnecting…'
           : `Step ${creationSteps.findIndex(step => step.key === progress.current) + 1} of ${creationSteps.length}`}{/if}</p>
     <h2 class="text-xl font-semibold tracking-tight sm:text-2xl">{progress.title}</h2>
-    <p class="mt-2 max-w-prose text-sm leading-relaxed text-muted-foreground">{progress.characterReview
-        ? 'Continue your saved story to prepare its scenes for video.'
-        : progress.review
+    <p class="mt-2 max-w-prose text-sm leading-relaxed text-muted-foreground">{progress.review
           ? progress.noStoryboards
             ? "No storyboard pictures were made: each scene's clips use its connected character, place and prop pictures. Start video generation when you are ready."
             : 'Images are ready to use. Start video generation when you are ready.'
@@ -50,14 +48,14 @@
                 : currentStep?.detail}</p>
     {#if progress.review&&reviewHref}<a
       href={reviewHref}
-      class="mt-4 inline-flex min-h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">{progress.characterReview?'View references':progress.noStoryboards?'View scenes':'View storyboard'}<ArrowRight
+      class="mt-4 inline-flex min-h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">{progress.noStoryboards?'View scenes':'View storyboard'}<ArrowRight
         class="size-4"/></a>{/if}
   </div>
   <ol aria-label="Creation steps" class="divide-y divide-border border-y border-border">
     {#each creationSteps as step,i}
       {@const done=progress.completed.has(step.key)}
       {@const active=!done&&progress.current===step.key}
-      {@const notNeeded=done&&((referenceCount===0&&['characters','character_review'].includes(step.key))||(progress.noStoryboards&&step.key==='visuals'))}
+      {@const notNeeded=done&&((referenceCount===0&&step.key==='characters')||(progress.noStoryboards&&step.key==='visuals'))}
       <li
         aria-current={active?'step':undefined}
         data-creation-step={step.key}

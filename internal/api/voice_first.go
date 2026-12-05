@@ -16,7 +16,6 @@ import (
 	"videoflow-go/internal/composition"
 	"videoflow-go/internal/costs"
 	"videoflow-go/internal/db"
-	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
 )
 
@@ -297,7 +296,7 @@ func (s *Server) voiceTrack(ctx context.Context, scene *models.Scene, unit rende
 // joinVoiceLines joins voice lines into one track: a short lead-in, then each line with a
 // short pause after it.
 func joinVoiceLines(ctx context.Context, files []string, out string) error {
-	return media.NewMediaEngine().ConcatAudioMP3(ctx, files, out, voiceTrackLead, voiceTrackGap)
+	return sharedMediaEngine().ConcatAudioMP3(ctx, files, out, voiceTrackLead, voiceTrackGap)
 }
 
 // sceneVoiceTracks finds or makes the dialogue track of every clip of the scene's plan.

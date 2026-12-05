@@ -242,6 +242,7 @@ export type OpResult = {
   subagents?: unknown[];
   scene_id?: string;
   scene_ids?: string[];
+  character_ids?: string[];
   asset_id?: string;
   asset_ids?: string[];
   job_id?: string;
@@ -270,6 +271,28 @@ export type OpResult = {
   summary?: string;
   voice_warning?: string;
   approval?: { approved: { label: string }[]; skipped: { label: string; reason: string }[] };
+  phase?: string;
+  step?: number;
+  total_steps?: number;
+  cancellable?: boolean;
+  interrupted?: boolean;
+  awaiting_confirmation?: boolean;
+  checkpoint?: string;
+  history?: { phase?: string; stage: string; step?: number; at?: string }[];
+  references?: { asset_id: string; name: string; kind: string; file_path: string; character_id?: string; scene_ids?: string[] }[];
+  clips?: { scene_id: string; title: string; output_id?: string; video_path?: string }[];
+  ai_edit?: {
+    status?: string;
+    revision?: string;
+    base_revision?: string;
+    summary?: string;
+    reason?: string;
+    reasons?: string[];
+    changes?: string[];
+    engine?: string;
+    skills?: string[];
+    tools?: string[];
+  };
 };
 
 /** A picture or clip the self-check flagged (kind clip_audio: the speech check). */

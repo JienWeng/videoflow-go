@@ -48,7 +48,6 @@
     image_model: string;
     ref_image_model: string;
     video_model: string;
-    vl_model: string;
     media_model_preferences: Record<string, Record<string, string>>;
     render_negatives: string[];
   };
@@ -305,6 +304,9 @@
     refresh()
       .catch(e => (error = e.message))
       .finally(() => (loaded = true));
+    const onMutated = () => void refresh();
+    window.addEventListener('videoflow-workspace-mutated', onMutated);
+    return () => window.removeEventListener('videoflow-workspace-mutated', onMutated);
   });
 
   let providerModelInput = $state<Record<string, boolean>>({});
@@ -486,8 +488,8 @@
       catalogBusy = false;
     }
   }
-  function engineOptions(key: keyof AppSettings): string[] {
-    return engineCatalogs[key === 'vl_model' ? 'vision' : key === 'video_model' ? 'video' : 'image'] ?? [];
+  function engineOptions(key: 'image_model' | 'ref_image_model' | 'video_model'): string[] {
+    return engineCatalogs[key === 'video_model' ? 'video' : 'image'] ?? [];
   }
   function videoModelHint(): string {
     const model = videoCapabilities.find(model => model.id === app?.video_model);

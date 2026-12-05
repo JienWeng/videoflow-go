@@ -61,3 +61,8 @@ func (d *DB) SaveVoiceDocument(project, kind, id string, revision int, data json
 	}
 	return d.GetVoiceDocument(project, kind, id)
 }
+
+func (d *DB) DeleteVoiceDocument(project, kind, id string) error {
+	_, err := d.conn.Exec(`DELETE FROM voice_documents WHERE project_id=? AND kind=? AND id=?`, project, kind, id)
+	return err
+}

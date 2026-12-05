@@ -60,6 +60,9 @@ func (s *Server) materializeStoryAssets(ctx context.Context, scene *models.Scene
 	}
 	result := []models.Asset{}
 	for index, item := range plan.Assets {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		item.Type = normalizeAssetType(item.Type)
 		plan.Assets[index].Type = item.Type
 		if (item.Type != "prop" && !isLocationType(item.Type)) || strings.TrimSpace(item.Name) == "" || strings.TrimSpace(item.Description) == "" {
@@ -149,9 +152,9 @@ func sceneStoryAssetIDs(scene *models.Scene) []string {
 func productionAssetPrompt(kind, description string) string {
 	switch kind {
 	case "location", "background":
-		return description + "\nReusable location reference: show a single readable space with foreground, middle ground, background, entrances and pathways. Preserve stable architecture, lighting sources and spatial landmarks. Do not include characters, story action, captions or watermarks. Respect the selected visual medium."
+		return description + "\nReusable location reference: ONE single unified wide establishing frame (never a collage or split panels) showing a readable space with foreground, middle ground, background, entrances and pathways. Preserve stable architecture, lighting sources, atmospheric depth, and spatial landmarks. Do not include characters, people, silhouettes, story action, captions, subtitles, or watermarks. Respect the selected visual medium."
 	case "prop":
-		return description + "\nReusable prop reference: clearly show the complete object, silhouette, material, colors and distinguishing structural details against a simple background. No hands, characters, story action, captions or watermarks. Respect the selected visual medium."
+		return description + "\nReusable prop reference: clearly show the complete object centered on a clean, neutral, uncluttered background with distinct silhouette, material texture, color accents and craftsmanship details. No hands, characters, people, story action, captions, subtitles, or watermarks. Respect the selected visual medium."
 	}
 	return description
 }

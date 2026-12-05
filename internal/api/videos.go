@@ -3,12 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"videoflow-go/internal/models"
 )
@@ -95,36 +95,25 @@ func (s *Server) handleGenerateVideo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": fmt.Sprint(missing[0]["reason"]), "missing": missing})
 		return
 	}
-	select {
-	case s.operationSlots <- struct{}{}:
-	default:
-		http.Error(w, "Three background operations are already running. Check Activity before starting another.", 429)
-		return
-	}
-	op := &models.Op{Kind: "video_generation", Status: models.StatusRunning, ProjectID: &project}
-	if err = s.database.CreateOp(op); err != nil {
-		<-s.operationSlots
-		http.Error(w, "failed to save operation", 500)
-		return
-	}
+	op := &models.Op{Kind: "video_generation", ProjectID: &project}
 	run := &videoGeneration{
 		s: s, op: op, project: project, brief: brief, routes: routes,
 		stages: []string{}, createdCharacters: []string{}, savedSceneIDs: []string{}, cast: []string{},
 		characterReferences: []string{}, storyAssets: []string{}, assetDecisions: []plannedAsset{},
 	}
-	binding := r.Context().Value(directorBindingKey{})
-	s.tasks.Add(1)
+	ctx, cleanup, ok := s.beginAsyncOp(w, r, op, "Three background operations are already running. Check Activity before starting another.", nil)
+	if !ok {
+		return
+	}
 	go func() {
-		defer s.tasks.Done()
-		defer func() { <-s.operationSlots }()
-		ctx, cancel := context.WithTimeout(s.ctx, 45*time.Minute)
-		defer cancel()
-		if binding != nil {
-			ctx = context.WithValue(ctx, directorBindingKey{}, binding)
-		}
+		defer cleanup()
 		ctx = guidedStoryContext(ctx, project, brief.CharacterIDs)
 		ctx = context.WithValue(brief.context(ctx), mediaRoutesKey{}, routes)
 		if err := run.run(ctx); err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+				run.cancel()
+				return
+			}
 			run.fail(err)
 		}
 	}()
@@ -152,20 +141,32 @@ type videoGeneration struct {
 }
 
 func (g *videoGeneration) run(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	script, scenes, err := g.writeStory(ctx)
 	if err != nil {
 		return err
 	}
 	g.record("story")
 	g.record("scenes")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err = g.writeShots(ctx, scenes); err != nil {
 		return err
 	}
 	g.record("shots")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err = g.makeStoryAssets(ctx, scenes); err != nil {
 		return err
 	}
 	g.record("assets")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var approved bool
 	g.characterReferences, approved, err = g.s.storyCharacterReferences(ctx, g.project, g.cast, g.brief.Style)
 	if err != nil {
@@ -174,6 +175,9 @@ func (g *videoGeneration) run(ctx context.Context) error {
 	g.record("characters")
 	if !approved {
 		return fmt.Errorf("story references are unavailable or excluded")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	storyboardsMade, err := g.s.storyboardStory(ctx, scenes, g.brief.FirstImageOnly)
 	if err != nil {
@@ -186,7 +190,15 @@ func (g *videoGeneration) run(ctx context.Context) error {
 func (g *videoGeneration) fail(err error) {
 	message := err.Error()
 	raw, _ := json.Marshal(map[string]any{"stages": g.stages, "brief": g.brief, "created_character_ids": g.createdCharacters, "script_id": g.savedScriptID, "scene_ids": g.savedSceneIDs, "project_id": g.project, "cast_character_ids": g.cast, "character_reference_ids": g.characterReferences, "story_asset_ids": g.storyAssets, "story_assets": g.assetDecisions, "automatic_assets": true, "character_references": true, "media_routes": g.routes})
-	g.s.database.UpdateOp(g.op.ID, models.StatusFailed, raw, &message)
+	_ = g.s.database.UpdateOp(g.op.ID, models.StatusFailed, raw, &message)
+	g.s.broker.Publish(map[string]any{"type": "op_done", "op_id": g.op.ID, "kind": g.op.Kind, "status": models.StatusFailed, "error": &message})
+}
+
+func (g *videoGeneration) cancel() {
+	message := "Stopped by user. Everything created so far was saved."
+	raw, _ := json.Marshal(map[string]any{"stage": "Stopped by user", "interrupted": true, "stages": g.stages, "brief": g.brief, "created_character_ids": g.createdCharacters, "script_id": g.savedScriptID, "scene_ids": g.savedSceneIDs, "project_id": g.project, "cast_character_ids": g.cast, "character_reference_ids": g.characterReferences, "story_asset_ids": g.storyAssets, "story_assets": g.assetDecisions, "automatic_assets": true, "character_references": true, "media_routes": g.routes})
+	_ = g.s.database.UpdateOp(g.op.ID, models.StatusCanceled, raw, &message)
+	g.s.broker.Publish(map[string]any{"type": "op_done", "op_id": g.op.ID, "kind": g.op.Kind, "status": models.StatusCanceled, "error": &message})
 }
 
 func (g *videoGeneration) record(stage string) {
@@ -236,11 +248,18 @@ func (g *videoGeneration) writeStory(ctx context.Context) (*models.Script, []mod
 
 // writeShots breaks each scene into shots.
 func (g *videoGeneration) writeShots(ctx context.Context, scenes []models.Scene) error {
+	return g.s.generateShotsForScenes(ctx, g.project, scenes)
+}
+
+func (s *Server) generateShotsForScenes(ctx context.Context, project string, scenes []models.Scene) error {
 	for i := range scenes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		scene := &scenes[i]
 		localBrief := sceneBrief(scene)
-		sceneCtx := localBrief.context(guidedStoryContext(ctx, g.project, localBrief.CharacterIDs))
-		drafts, err := g.s.agents.GenerateShots(sceneCtx, scene.Title, scene.Summary+"\n"+localBrief.prompt(), scene.Duration, g.s.shotLines(scene)...)
+		sceneCtx := localBrief.context(guidedStoryContext(ctx, project, localBrief.CharacterIDs))
+		drafts, err := s.agents.GenerateShots(sceneCtx, scene.Title, scene.Summary+"\n"+localBrief.prompt(), scene.Duration, s.shotLines(scene)...)
 		if err != nil {
 			return err
 		}
@@ -250,13 +269,13 @@ func (g *videoGeneration) writeShots(ctx context.Context, scenes []models.Scene)
 			shots = append(shots, models.Shot{ShotOrder: d.Order, Duration: d.Duration, Prompt: d.Prompt, Camera: &camera, Movement: &movement})
 		}
 		placeDraftLines(scene, shots, drafts)
-		if err = g.s.database.ReplaceSceneShots(scene, shots); err != nil {
+		if err = s.database.ReplaceSceneShots(scene, shots); err != nil {
 			return err
 		}
 		// A new story's script is checked against its shots once: a scene with a line
 		// that cannot be said in its shot gets one rewrite of its spoken lines.
-		if speechNeedsFit(g.s.sceneSpeechFor(sceneCtx, scene, nil)) {
-			if _, err = g.s.fitSceneScript(sceneCtx, scene); err != nil {
+		if speechNeedsFit(s.sceneSpeechFor(sceneCtx, scene, nil)) {
+			if _, err = s.fitSceneScript(sceneCtx, scene); err != nil {
 				slog.Warn("the new script was not fitted to its shots; it is flagged before rendering", "scene", scene.ID, "reason", err.Error())
 			}
 		}
@@ -272,6 +291,9 @@ func (g *videoGeneration) makeStoryAssets(ctx context.Context, scenes []models.S
 		pinnedLocations[id] = true
 	}
 	for i := range scenes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		scene := &scenes[i]
 		plan, planErr := g.s.planAssets(ctx, scene, g.brief.Style, 3)
 		if planErr != nil {
@@ -311,5 +333,9 @@ func (g *videoGeneration) finish(script *models.Script, scenes []models.Scene, s
 		sceneIDs = append(sceneIDs, scene.ID)
 	}
 	raw, _ := json.Marshal(map[string]any{"project_id": g.project, "script_id": script.ID, "scene_ids": sceneIDs, "stages": g.stages, "status": "ready_to_render", "storyboards_made": storyboardsMade, "cast_character_ids": g.cast, "character_reference_ids": g.characterReferences, "story_asset_ids": g.storyAssets, "story_assets": g.assetDecisions, "automatic_assets": true, "character_references": true, "brief": g.brief, "media_routes": g.routes})
-	return g.s.database.UpdateOp(g.op.ID, "succeeded", raw, nil)
+	if err := g.s.database.UpdateOp(g.op.ID, "succeeded", raw, nil); err != nil {
+		return err
+	}
+	g.s.broker.Publish(map[string]any{"type": "op_done", "op_id": g.op.ID, "kind": g.op.Kind, "status": models.StatusSucceeded, "scene_id": g.op.SceneID, "output_id": g.op.OutputID, "project_id": g.project})
+	return nil
 }

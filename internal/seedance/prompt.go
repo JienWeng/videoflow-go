@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // ShotRules is the part of the guides a writer of single shots needs, and no more. It is
@@ -17,12 +18,12 @@ const ShotRules = `Write each shot for the Seedance video model:
 - prompt: what is seen, in this order: who (by name, as already described), doing what, where, light and colour. Describe the scene's look once in shot 1 and do not repeat the style or the frame shape in later shots.
 - Keep every character's hair, face and clothing faithful to their cast profile (do not invent conflicting outfits or slip real people's names into prompts or camera notes).
 - Keep each shot visually achievable for AI video: focus on one clear main beat per shot, avoid asking for readable text, numbers, equations or tiny phone UI, and avoid intricate fine-finger mechanical interactions.
-- Actions are specific and small: name the body part and the speed or force ("slowly raises his right hand", "turns her head a little"). Prefer slow, gentle, continuous movement; avoid sprints, jumps and violent motion. Say how one action flows into the next.
-- Show feelings through the body, not adjectives: "shoulders drop, eyes redden, fingers grip the railing" instead of "very sad". Keep emotional words mild ("amazed", not "extremely shocked").
-- camera: shot size and angle only (wide shot, medium shot, close-up, low angle, over-the-shoulder).
-- movement: exactly ONE camera move per shot in standard terms (slow push-in, pull back, pan left, tracking shot, orbit, fixed camera, handheld). Never combine moves.
+- Match movement energy to the story: for calm talking scenes keep gestures small and steady ("slowly raises a hand", "turns her head") so faces and lips stay stable; for epic action, martial arts, fantasy or aerial battles, direct sweeping continuous blockbuster momentum — soaring trajectories through churning clouds, billowing capes and banners, heavy weapon clashes with expanding shockwaves and dramatic volumetric lighting — as one clear, readable physical trajectory per shot rather than chaotic rapid cuts. Always say how one motion flows into the next.
+- Show feelings through the body, not adjectives: "shoulders drop, eyes redden, fingers grip the railing" instead of "very sad", and match intensity to the scene.
+- camera: shot size and angle only (wide shot, medium shot, close-up, low angle, over-the-shoulder, aerial view).
+- movement: exactly ONE camera move per shot in standard terms (slow push-in, pull back, pan left, continuous tracking shot, aerial tracking, sweeping crane, low-angle heroic orbit, FPV dive, fixed camera, handheld). Never combine moves.
 - Do not write spoken lines, subtitles, captions or on-screen text into the prompt, and do not mention music. Speech and music are added separately.
-- Use positive descriptions; do not list things to avoid. Give each shot enough to fill its seconds, and no more.`
+- Use positive descriptions; do not list things to avoid. Give each shot enough to fill its seconds, let each shot's movement flow continuously into the next, and leave a brief visual settle beat at the end of the final shot.`
 
 // Shot is one planned shot of the clip.
 type Shot struct {
@@ -117,6 +118,9 @@ type Clip struct {
 	// MusicInEdit is set when one music track is laid under the whole film in the edit:
 	// the clip then has voices and ambience only, so the music does not restart at a cut.
 	MusicInEdit bool
+	// TailBuffer is the non-speaking completion tail in seconds reserved before the clip
+	// ends so dialogue finishes cleanly and motion settles before cutting.
+	TailBuffer float64
 }
 
 func (c Clip) timed() bool { return strings.Contains(c.Family, "2.5") || c.omni() }
@@ -126,6 +130,76 @@ func (c Clip) timed() bool { return strings.Contains(c.Family, "2.5") || c.omni(
 // the chorus starts"), and Google's video guide asks for quotes around exact speech;
 // see docs/PROVIDERS.md, "Speech in Gemini Omni clips".
 func (c Clip) omni() bool { return strings.HasPrefix(c.Family, "gemini-omni") }
+
+func (c Clip) chineseModel() bool {
+	return strings.Contains(strings.ToLower(c.Family), "seedance")
+}
+
+func hasJapaneseKana(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasHan(s string) bool {
+	if hasJapaneseKana(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// chineseDraft picks the Simplified Chinese template for Seedance clips whose visual
+// summary or shot descriptions were drafted in Chinese, while preserving English
+// template structure for English drafts.
+func (c Clip) chineseDraft() bool {
+	if !c.chineseModel() {
+		return false
+	}
+	if hasJapaneseKana(c.Style) || hasJapaneseKana(c.Summary) {
+		return false
+	}
+	for _, sh := range c.Shots {
+		if hasJapaneseKana(sh.Action) {
+			return false
+		}
+	}
+	if hasHan(c.Summary) {
+		return true
+	}
+	for _, sh := range c.Shots {
+		if hasHan(sh.Action) {
+			return true
+		}
+	}
+	return false
+}
+
+func ordinal(i int) string {
+	switch i {
+	case 0:
+		return "first"
+	case 1:
+		return "second"
+	case 2:
+		return "third"
+	case 3:
+		return "fourth"
+	case 4:
+		return "fifth"
+	case 5:
+		return "sixth"
+	default:
+		return fmt.Sprintf("#%d", i+1)
+	}
+}
 
 // binding defines what a reference picture shows, the way the guides ask: "Define ... in
 // Image N as <name>", after which the name alone refers to it.
@@ -141,8 +215,36 @@ func (r Reference) binding(i int) string {
 	return fmt.Sprintf("%s is %s; keep its shape and colours.", Tag(i), r.Name)
 }
 
+func (r Reference) omniBinding(i int) string {
+	ord := ordinal(i)
+	switch {
+	case r.Kind == "character" && r.Sheet:
+		return fmt.Sprintf("The %s reference image is a character reference sheet showing the single character %s in two views (face close-up and full body); there is only one %s, so keep exactly this face, build, hair, and outfit.", ord, r.Name, r.Name)
+	case r.Kind == "character":
+		return fmt.Sprintf("The %s reference image shows the character %s; keep exactly this face, build, hair, and outfit.", ord, r.Name)
+	case r.Kind == "place":
+		return fmt.Sprintf("The %s reference image shows the location %s; match its architecture, lighting, and materials.", ord, r.Name)
+	}
+	return fmt.Sprintf("The %s reference image shows %s; keep its exact shape, materials, and colours.", ord, r.Name)
+}
+
+func (r Reference) zhBinding(i int) string {
+	switch {
+	case r.Kind == "character" && r.Sheet:
+		return fmt.Sprintf("将 %s 中的人物定义为%s；该图是同一人物的参考设定图（面部特写与全身正面），画面中只有这一个%s，严格保持其面容、体型、发型与服饰一致。", Tag(i), r.Name, r.Name)
+	case r.Kind == "character":
+		return fmt.Sprintf("将 %s 中的人物定义为%s；严格保持其面容、体型、发型与服饰一致。", Tag(i), r.Name)
+	case r.Kind == "place":
+		return fmt.Sprintf("%s 为场景%s参考图；严格匹配其建筑结构、光影氛围与材质。", Tag(i), r.Name)
+	}
+	return fmt.Sprintf("%s 为道具%s参考图；严格保持其造型、材质与色彩。", Tag(i), r.Name)
+}
+
 // Compose writes the prompt.
 func Compose(c Clip) string {
+	if c.chineseDraft() {
+		return composeChinese(c)
+	}
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
 
@@ -157,7 +259,11 @@ func Compose(c Clip) string {
 		line("Visual fix from prior review: %s.", strings.TrimRight(strings.TrimSpace(c.VisualCorrection), "."))
 	}
 	for i, ref := range c.References {
-		line("%s", ref.binding(i))
+		if c.omni() {
+			line("%s", ref.omniBinding(i))
+		} else {
+			line("%s", ref.binding(i))
+		}
 	}
 	for i, name := range c.Voices {
 		line("%s speaks with the voice in %s; keep exactly this voice, its pitch and its accent, for everything %s says.", name, VoiceTag(i), name)
@@ -228,7 +334,7 @@ func (c Clip) say(line func(string, ...any), shot int) {
 	}
 	for _, l := range c.Lines {
 		text := strings.TrimSpace(l.Text)
-		if pinned := l.Shot >= 1 && l.Shot <= len(c.Shots); text == "" || strings.Contains(shown, text) || (pinned && l.Shot != shot) || (!pinned && shot != 0) {
+		if pinned := l.Shot >= 1 && l.Shot <= len(c.Shots); text == "" || lineShownInAction(shown, text) || (pinned && l.Shot != shot) || (!pinned && shot != 0) {
 			continue
 		}
 		text = SpokenText(text)
@@ -245,9 +351,9 @@ func (c Clip) say(line func(string, ...any), shot int) {
 		case c.omni():
 			line("%s", c.omniLine(l, who, how, language, text))
 		case c.timed() && how != "":
-			line("%s's line (%s): %q", who, how, text)
+			line(`%s's line (%s): "%s"`, who, how, text)
 		case c.timed():
-			line("%s's line: %q", who, text)
+			line(`%s's line: "%s"`, who, text)
 		case l.Speaker == "":
 			line("Voice-over%s: {%s}", marked(language), text)
 		default:
@@ -276,7 +382,7 @@ func (c Clip) omniLine(l Line, who, how, language, text string) string {
 	if how != "" {
 		how = " (" + how + ")"
 	}
-	return fmt.Sprintf("%s%s says%s%s: %q", when, who, in, how, text)
+	return fmt.Sprintf(`%s%s says%s%s: "%s"`, when, who, in, how, text)
 }
 
 // seconds writes a time with at most one decimal.
@@ -316,9 +422,9 @@ func (c Clip) speech(line func(string, ...any)) {
 		return
 	}
 	if c.Narration {
-		line("The voice is one unseen narrator, a warm, natural, expressive human voice%s, telling this like a documentary: unhurried, with real feeling, natural breaths and a short pause between sentences. Nobody on screen moves their lips. Each line is spoken once and the last one ends before the final second.", in)
+		line("The voice is one unseen narrator, a warm, natural, expressive human voice%s, telling this like a documentary: unhurried, with real feeling, natural breaths and a short pause between sentences. Nobody on screen moves their lips. Each line is spoken once and %s", in, lowerFirst(c.tailEndNote()))
 	} else {
-		line("Each character speaks%s in their own natural, expressive human voice, at a relaxed conversational pace with small pauses, and their lips match the words. Each line is spoken once and the last one ends before the final second.", in)
+		line("Each character speaks%s in their own natural, expressive human voice, at a relaxed conversational pace with small pauses, and their lips match the words. Each line is spoken once and %s", in, lowerFirst(c.tailEndNote()))
 	}
 	switch {
 	case c.Ambience != "" && !c.timed():
@@ -348,8 +454,23 @@ func (c Clip) omniSpeech(line func(string, ...any), in string) {
 	} else {
 		line("Each character speaks%s in their own natural, expressive human voice at a relaxed conversational pace. Only one person speaks at a time; the speaker is on screen and their lips match the words.", in)
 	}
-	line("Say every quoted line exactly once, word for word%s, starting at its time; never translate, add or skip words. The last line ends before the final second.", in)
+	line("Say every quoted line exactly once, word for word%s, starting at its time; never translate, add or skip words. %s", in, c.tailEndNote())
 	line("Sound design: %s, quiet under the voices.", c.ambience())
+}
+
+func (c Clip) tailEndNote() string {
+	if c.TailBuffer > 0 {
+		return fmt.Sprintf("The last line finishes at least %ss before the clip ends, leaving a brief silent visual settle beat.", seconds(c.TailBuffer))
+	}
+	return "The last line ends before the final second."
+}
+
+func lowerFirst(s string) string {
+	if len(s) == 0 {
+		return s
+	}
+	r := []rune(s)
+	return string(unicode.ToLower(r[0])) + string(r[1:])
 }
 
 func (c Clip) music(line func(string, ...any)) {
@@ -385,29 +506,241 @@ func marked(language string) string {
 func join(sep string, parts ...string) string {
 	kept := []string{}
 	for _, part := range parts {
-		if part = strings.TrimRight(strings.TrimSpace(part), ".,; "); part != "" {
+		if part = strings.TrimRight(strings.TrimSpace(part), ".,; 。！？；"); part != "" {
 			kept = append(kept, part)
 		}
 	}
 	return strings.Join(kept, sep)
 }
 
+func lineShownInAction(shown, text string) bool {
+	if strings.Contains(shown, `"`+text+`"`) || strings.Contains(shown, "{"+text+"}") || strings.Contains(shown, "“"+text+"”") {
+		return true
+	}
+	return len([]rune(text)) >= 6 && strings.Contains(shown, text)
+}
+
+func composeChinese(c Clip) string {
+	var b strings.Builder
+	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+
+	line("%s", sentence(join("。", c.Style, c.Summary)))
+	if c.ChainedFrom != "" {
+		line("紧接上一镜（%s）的尾帧无缝延续运动：严格保持完全一致的机位视角、光线、构图、人物站位、服饰与场景环境，绝不跳切或重置姿态。", c.ChainedFrom)
+	}
+	if c.EndFrame != "" {
+		line("平滑过渡并精准落幅于预设收尾画面（%s）：动作与光线自然衔接至该画面的构图与站位，无突兀跳跃。", c.EndFrame)
+	}
+	if c.VisualCorrection != "" {
+		line("画面修正意见：%s。", strings.TrimRight(strings.TrimSpace(c.VisualCorrection), "。."))
+	}
+	for i, ref := range c.References {
+		line("%s", ref.zhBinding(i))
+	}
+	for i, name := range c.Voices {
+		line("%s使用 %s 中的声音；全程严格保持该音色、音高与口音，原声演绎其全部台词。", name, VoiceTag(i))
+	}
+	if c.VoiceTrack {
+		line("@Audio 1 是本段视频的完整对白音轨，所有台词均在其中。画面中说话角色的口型与节奏须与 @Audio 1 逐字精准同步，不再添加任何其他台词或旁白。")
+	}
+	used := strings.ToLower(c.Summary)
+	for _, shot := range c.Shots {
+		used += " " + strings.ToLower(shot.Action)
+	}
+	for _, l := range c.Lines {
+		used += " " + strings.ToLower(l.Speaker)
+	}
+	for _, person := range c.Cast {
+		if person.Name != "" && strings.Contains(used, strings.ToLower(person.Name)) {
+			voiceDesc := ""
+			if c.Audio == Native && strings.TrimSpace(person.Voice) != "" {
+				voiceDesc = "音色：" + strings.TrimSpace(person.Voice)
+			}
+			desc := join("；", brief(person.Look, 260), voiceDesc)
+			if desc != "" {
+				line("%s：%s", person.Name, sentence(desc))
+			}
+		}
+	}
+
+	at := 0
+	for i, shot := range c.Shots {
+		head := fmt.Sprintf("镜头%d", i+1)
+		if c.timed() && shot.Seconds > 0 {
+			head = fmt.Sprintf("镜头%d (%d-%ds)", i+1, at, at+shot.Seconds)
+		}
+		at += shot.Seconds
+		line("%s：%s", head, sentence(join("。", join("，", shot.Framing, shot.Move), shot.Action)))
+		if c.Audio == Native {
+			c.sayChinese(line, i+1)
+		}
+	}
+
+	switch {
+	case c.Audio != Native:
+		line("无音频，纯画面。")
+	default:
+		c.speechChinese(line)
+		c.musicChinese(line)
+	}
+	line("无字幕，无屏幕文字，无Logo，无水印。动作连贯流畅自然，人物面容与服饰全程稳定一致。")
+	return strings.TrimSpace(b.String())
+}
+
+func (c Clip) sayChinese(line func(string, ...any), shot int) {
+	shown := ""
+	for _, s := range c.Shots {
+		shown += " " + s.Action
+	}
+	voices := map[string]string{}
+	for _, person := range c.Cast {
+		voices[person.Name] = person.Voice
+	}
+	for _, l := range c.Lines {
+		text := strings.TrimSpace(l.Text)
+		if pinned := l.Shot >= 1 && l.Shot <= len(c.Shots); text == "" || lineShownInAction(shown, text) || (pinned && l.Shot != shot) || (!pinned && shot != 0) {
+			continue
+		}
+		text = SpokenText(text)
+		language := l.Language
+		if language == "" {
+			language = c.Language
+		}
+		who, how := l.Speaker, voices[l.Speaker]
+		if who == "" {
+			who, how = "旁白", ""
+		}
+		how = join("，", how, c.Tone)
+		mark := ""
+		if strings.EqualFold(strings.TrimSpace(language), "english") {
+			mark = "（英语）"
+		} else if m := marked(language); m != "" {
+			mark = "（" + strings.TrimPrefix(m, " in ") + "）"
+		}
+		switch {
+		case c.timed() && how != "":
+			line(`%s台词（%s）："%s"`, who, how, text)
+		case c.timed():
+			line(`%s台词："%s"`, who, text)
+		case l.Speaker == "":
+			line("旁白%s：{%s}", mark, text)
+		default:
+			line("%s说%s：{%s}", who, mark, text)
+		}
+	}
+}
+
+func (c Clip) speechChinese(line func(string, ...any)) {
+	c.sayChinese(line, 0)
+	language, spoken := c.Language, 0
+	for _, l := range c.Lines {
+		if strings.TrimSpace(l.Text) != "" {
+			spoken++
+			if l.Language != "" {
+				language = l.Language
+			}
+		}
+	}
+	if spoken == 0 {
+		if c.Ambience != "" {
+			line("无对白。环境音效：%s，仅保留环境声与动作音效。", c.ambience())
+		} else {
+			line("无对白。仅保留自然环境音与动作音效。")
+		}
+		return
+	}
+	inZH := ""
+	if lang := strings.TrimSpace(language); strings.EqualFold(lang, "english") {
+		inZH = "使用英语"
+	} else if m := marked(language); m != "" {
+		inZH = "使用" + strings.TrimPrefix(m, " in ")
+	}
+	tailNote := "最后一句台词在片尾最后一秒前自然说完。"
+	if c.TailBuffer > 0 {
+		tailNote = fmt.Sprintf("所有台词须在片尾前至少 %s 秒自然说完，片尾留出简短无台词的动作收尾与画面平稳过渡缓冲。", seconds(c.TailBuffer))
+	}
+	if c.Narration {
+		line("配音为一位画外旁白，%s声音自然沉稳富有表现力，节奏从容有呼吸停顿，画面中无人张口说话。每句台词仅说一次，%s", inZH, tailNote)
+	} else {
+		line("各角色以%s自然富有表现力的真人原声对话，节奏从容有停顿，口型与台词匹配。每句台词仅说一次，%s", inZH, tailNote)
+	}
+	switch {
+	case c.Ambience != "" && !c.timed():
+		line("< 全程可清晰听见%s，垫在人声下方 >", c.ambience())
+	case c.Ambience != "":
+		line("环境音效：%s，全程稳定垫在人声下方。", c.ambience())
+	default:
+		line("自然环境音与动作音效贴合画面并垫在人声下方。")
+	}
+}
+
+func (c Clip) musicChinese(line func(string, ...any)) {
+	music := strings.TrimRight(strings.TrimSpace(c.Music), "。.")
+	switch {
+	case music != "" && c.timed():
+		line("背景音乐：%s，在人声下方轻柔铺底并在片尾淡出。", music)
+	case music != "":
+		line("（%s 在人声下方轻柔伴奏，并在片尾自然淡出）", music)
+	case c.timed():
+		line("无背景音乐，无任何BGM、配乐或旋律底噪。")
+	case c.MusicInEdit:
+		line("无背景音乐；仅保留人声、环境音与动作音效。")
+	default:
+		line("无背景音乐。")
+	}
+}
+
 func sentence(text string) string {
-	if text = strings.Join(strings.Fields(text), " "); text == "" || strings.ContainsAny(text[len(text)-1:], ".!?\"”。！？") {
+	if text = strings.Join(strings.Fields(text), " "); text == "" {
 		return text
+	}
+	last, _ := utf8.DecodeLastRuneInString(text)
+	if strings.ContainsRune(".!?\"”。！？；", last) {
+		return text
+	}
+	if hasHan(text) {
+		return text + "。"
 	}
 	return text + "."
 }
 
-// brief keeps the leading whole sentences of a description within limit characters.
+// brief keeps the leading whole sentences or clauses of a description within limit runes.
 func brief(text string, limit int) string {
 	text = strings.Join(strings.Fields(text), " ")
-	if len(text) <= limit {
+	if limit <= 0 {
+		return ""
+	}
+	runes := []rune(text)
+	if len(runes) <= limit {
 		return text
 	}
-	cut := strings.LastIndex(text[:limit], ". ")
-	if cut < limit/3 {
-		cut = strings.LastIndex(text[:limit], " ")
+	window := string(runes[:limit])
+	cut := -1
+	for _, sep := range []string{"。", "！", "？", "；", ". "} {
+		if i := strings.LastIndex(window, sep); i >= 0 {
+			end := i + len(sep)
+			if sep == ". " {
+				end = i + 1
+			}
+			if end > cut {
+				cut = end
+			}
+		}
 	}
-	return text[:cut]
+	minBreak := len(window) / 3
+	if cut < minBreak {
+		clauseCut := -1
+		for _, sep := range []string{"，", ", ", "; ", " "} {
+			if i := strings.LastIndex(window, sep); i > clauseCut {
+				clauseCut = i
+			}
+		}
+		if clauseCut >= minBreak {
+			cut = clauseCut
+		}
+	}
+	if cut <= 0 {
+		return strings.TrimRight(window, " .,;，；")
+	}
+	return strings.TrimSpace(window[:cut])
 }

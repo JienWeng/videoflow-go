@@ -138,23 +138,6 @@ func (s *Server) handlePutAppSettings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	for key, modality := range map[string]string{"vl_model": "vision"} {
-		if value, ok := body[key]; ok {
-			model, valid := value.(string)
-			if !valid || strings.TrimSpace(model) == "" {
-				http.Error(w, "model ID is required", 400)
-				return
-			}
-			client, err := s.routes().Client("openrouter")
-			if err == nil {
-				_, err = client.Model(r.Context(), model, modality)
-			}
-			if err != nil {
-				http.Error(w, err.Error(), 400)
-				return
-			}
-		}
-	}
 	if raw, ok := body["listen_provider"]; ok {
 		if value, valid := raw.(string); !valid || (value != "openai" && value != "gemini") {
 			http.Error(w, "choose OpenAI or Google Gemini to listen to clips", 400)

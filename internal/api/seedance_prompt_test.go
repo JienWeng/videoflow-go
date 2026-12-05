@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"videoflow-go/internal/models"
+	"videoflow-go/internal/seedance"
 )
 
 // What a planned scene clip asks the video service for: the scene's own
@@ -244,5 +245,99 @@ func TestOmniClipPromptPlacesEachLineInItsShot(t *testing.T) {
 	seedance := prompt("fal", "bytedance/seedance-2.0/fast/image-to-video")
 	if strings.Contains(seedance, "At 0s") || !strings.Contains(seedance, "Mei says: {如果钱不需要靠银行来信任呢？}") || !strings.Contains(seedance, "Shot 3: Action 3.\nMei says: {我们试试吧。}") {
 		t.Fatalf("Seedance prompt changed:\n%s", seedance)
+	}
+}
+
+func TestAIWrittenChinesePromptAcceptedForSeedance(t *testing.T) {
+	s, scene := productionFixture(t, "auto")
+	project := *scene.ProjectID
+	scene.Summary = "孙悟空在南天门云海与天兵激战"
+	scene.SceneJSON = voiceJSON(map[string]any{
+		"production":       productionSettings{AudioMode: "native", Strategy: "auto"},
+		"generation_brief": map[string]any{"style": "Dark Mythological Fantasy", "language": "Mandarin"},
+		"spoken_lines": []SpokenLine{
+			{ID: "l1", Language: "Mandarin", Text: "看俺老孙破开南天门！"},
+		},
+	})
+	if err := s.database.UpdateScene(scene); err != nil {
+		t.Fatal(err)
+	}
+	shots, _ := s.database.ListShots(scene.ID)
+	ids := []string{shots[0].ID, shots[1].ID, shots[2].ID}
+
+	var gotSystems []string
+	previous := writeVideoPrompt
+	t.Cleanup(func() { writeVideoPrompt = previous })
+	zhPrompt := "暗黑东方神话电影级质感，花果山猴王云海破阵。镜头1：仰拍凌空高速跟拍，金甲红袍战神踏云破阵，雷霆体积光穿透云层。镜头2：长焦推近，铁棒横扫天兵护盾炸开气浪冲击波，旁白：{看俺老孙破开南天门！} 镜头3：全景航拍，南天门金门缓缓开启，光束泻出。无背景音乐，仅保留雷鸣风啸、兵器交锋与人声。无字幕，无屏幕文字，无水印。"
+	writeVideoPrompt = func(_ *Server, _ context.Context, system, _ string) (string, error) {
+		gotSystems = append(gotSystems, system)
+		return zhPrompt, nil
+	}
+
+	run := func(provider, model string, write bool) (string, string) {
+		job := &models.RenderJob{
+			ProjectID: &project,
+			SceneID:   &scene.ID,
+			Provider:  provider,
+			Model:     model,
+			RequestJSON: voiceJSON(map[string]any{
+				"render_unit":  renderUnit{ShotIDs: ids, Length: 9, Count: 1},
+				"voice_policy": map[string]any{"mode": "native"},
+			}),
+		}
+		s.writeScenePrompt(context.Background(), job, write)
+		var payload map[string]any
+		_ = json.Unmarshal(job.RequestJSON, &payload)
+		p, _ := payload[finalPromptKey].(string)
+		by, _ := payload["prompt_writer"].(string)
+		return p, by
+	}
+
+	gotPrompt, gotBy := run("argolink", "seedance-2.0", true)
+	if gotBy != "ai" || gotPrompt != zhPrompt {
+		t.Fatalf("argolink seedance-2.0: by=%s prompt=%q", gotBy, gotPrompt)
+	}
+	if len(gotSystems) != 1 || !strings.Contains(gotSystems[0], "电影级中文分镜提示词") || !strings.Contains(gotSystems[0], "镜头1：") {
+		t.Fatalf("argolink seedance-2.0 did not receive Chinese directing brief")
+	}
+
+	// Second call with write=false uses cached Chinese prompt.
+	cachedPrompt, cachedBy := run("argolink", "seedance-2.0", false)
+	if cachedBy != "ai" || cachedPrompt != zhPrompt || len(gotSystems) != 1 {
+		t.Fatalf("expected cached Chinese AI prompt without re-calling writer: by=%s calls=%d", cachedBy, len(gotSystems))
+	}
+
+	// Seedance 2.5 gets timed Chinese instructions.
+	gotSystems = nil
+	if _, by25 := run("argolink", "seedance-2.5", true); by25 != "ai" || len(gotSystems) != 1 || !strings.Contains(gotSystems[0], "镜头1 (0-Ns)：") {
+		t.Fatalf("argolink seedance-2.5 did not receive timed Chinese directing brief (calls=%d)", len(gotSystems))
+	}
+
+	// Gemini Omni stays English.
+	gotSystems = nil
+	enPrompt := "Dark fantasy battle in clouds. Shot 1 (0-3s): Wide shot. Shot 2 (3-6s): At 3s, Narrator says in Mandarin: \"看俺老孙破开南天门！\" Shot 3 (6-9s): Gate opens. Sound design: thunder. No music. No subtitles."
+	writeVideoPrompt = func(_ *Server, _ context.Context, system, _ string) (string, error) {
+		gotSystems = append(gotSystems, system)
+		return enPrompt, nil
+	}
+	if gotEn, byEn := run("gemini", "gemini-omni-1.2-flash", true); byEn != "ai" || gotEn != enPrompt || len(gotSystems) != 1 || !strings.Contains(gotSystems[0], "Write in English") {
+		t.Fatalf("gemini-omni-1.2-flash unexpected result: by=%s", byEn)
+	}
+}
+
+func TestPullOmniLinesBeforeTailUpdatesShotBoundary(t *testing.T) {
+	shots := []seedance.Shot{{Seconds: 3}, {Seconds: 3}}
+	lines := []seedance.Line{
+		{Speaker: "A", Text: "First", Shot: 1, At: 0.5, Until: 2.0},
+		{Speaker: "B", Text: "Second", Shot: 2, At: 4.5, Until: 5.8},
+	}
+	// Clip is 6s, TailBuffer 0.8s -> limit 5.2s; pulling Second earlier pushes it to 3.9s (Shot 2),
+	// and when tight enough (TailBuffer 3.2s -> limit 2.8s), pulls Second into Shot 1 (< 3s).
+	pulled := pullOmniLinesBeforeTail(lines, 6.0, 3.2, shots)
+	if pulled[1].At >= 3.0 {
+		t.Fatalf("expected second line pulled below 3s boundary, got At=%.2f", pulled[1].At)
+	}
+	if pulled[1].Shot != 1 {
+		t.Fatalf("expected pulled line Shot updated to 1 across shot boundary, got %d", pulled[1].Shot)
 	}
 }

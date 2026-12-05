@@ -25,6 +25,27 @@
     last = 0;
   const source = (id: string) => assets.find(a => a.id === id);
   const active = (c: Clip) => time >= c.start && time < c.start + c.duration;
+  function clipPreviewStyle(clip: Clip, currentTime: number): string {
+    const base = clipStyle(clip);
+    if (clip.transition !== 'crossfade' && clip.transition !== 'fade_black') return base;
+    const td =
+      clip.transition_duration && clip.transition_duration > 0
+        ? Math.min(clip.transition_duration, clip.duration)
+        : Math.min(0.5, clip.duration / 2);
+    const local = currentTime - clip.start;
+    if (td <= 0 || local < 0 || local >= td) return base;
+    const p = Math.max(0, Math.min(1, local / td));
+    const a = clip.adjustments;
+    const op = (a?.opacity ?? 1) * p;
+    const parts = [base, `opacity:${op}`];
+    if (clip.transition === 'fade_black') {
+      const b = (a?.brightness ?? 1) * p;
+      const c = a?.contrast ?? 1;
+      const s = a?.saturation ?? 1;
+      parts.push(`filter:brightness(${b}) contrast(${c}) saturate(${s})`);
+    }
+    return parts.join(';');
+  }
   function tick(now: number) {
     if (!playing) return;
     if (last) time = Math.min(draft.duration, time + (now - last) / 1000);
@@ -61,7 +82,9 @@
       const clip = tracks.find(c => c.id === el.dataset.clip);
       if (!clip) continue;
       const on = t >= clip.start && t < clip.start + clip.duration;
-      const target = Math.max(0, clip.trim + t - clip.start);
+      const speed = clip.speed && clip.speed > 0 ? clip.speed : 1;
+      if (Math.abs(el.playbackRate - speed) > 0.01) el.playbackRate = speed;
+      const target = Math.max(0, clip.trim + (t - clip.start) * speed);
       if (on && el.readyState > 0 && Number.isFinite(target) && Math.abs(el.currentTime - target) > 0.15)
         el.currentTime = target;
       el.muted = clip.muted || !clip.has_audio;
@@ -92,7 +115,7 @@
    src={mediaUrl(asset.url)??''}
    alt={asset.name}
    class="absolute inset-0 size-full"
-   style={clipStyle(clip)} />
+   style={clipPreviewStyle(clip, time)} />
  {:else if asset?.media_kind==='video'}<video
    data-clip={clip.id}
    src={mediaUrl(asset.url)??''}
@@ -100,7 +123,7 @@
    preload="metadata"
    onloadedmetadata={syncMedia}
    class="absolute inset-0 size-full"
-   style={clipStyle(clip)+`;visibility:${active(clip)?'visible':'hidden'}`}
+   style={clipPreviewStyle(clip, time)+`;visibility:${active(clip)?'visible':'hidden'}`}
    onerror={()=>error='A source cannot be previewed in this browser. Try another supported file.'}><track kind="captions" /></video>{/if}
  {/each}
  {#each draft.audio as clip(clip.id)}{@const asset=source(clip.asset_id)}<audio

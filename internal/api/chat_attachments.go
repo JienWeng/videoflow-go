@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
 	"videoflow-go/internal/providers"
 )
@@ -76,7 +75,7 @@ func attachmentPreviews(ctx context.Context, attachments []chatAttachment) (path
 	if len(attachments) == 0 {
 		return nil, "", nil
 	}
-	eng := media.NewMediaEngine()
+	eng := sharedMediaEngine()
 	if !eng.Available() {
 		return nil, "", nil // The assistant still gets names and kinds, just not the pixels.
 	}

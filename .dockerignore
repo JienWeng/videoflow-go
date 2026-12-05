@@ -11,8 +11,6 @@ bin
 dist
 docs
 scripts
-electron
-handbook
 compose.override.yml
 storage
 **/*.sqlite*

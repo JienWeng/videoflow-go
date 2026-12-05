@@ -42,6 +42,7 @@ func videoServiceLabel(provider string) string {
 func (s *Server) registerRenderRecoveryRoutes() {
 	s.router.Post("/render-jobs/{id}/check", s.handleCheckRender)
 	s.router.Post("/render-jobs/{id}/stop-waiting", s.handleStopWaitingRender)
+	s.router.Post("/render-jobs/{id}/cancel", s.handleCancelRenderJob)
 	s.router.Post("/render-jobs/clear-failed", s.handleClearFailedRenders)
 }
 
@@ -66,6 +67,37 @@ func (s *Server) handleStopWaitingRender(w http.ResponseWriter, r *http.Request)
 	if job, ok := s.projectRenderJob(w, r); ok {
 		writeJSON(w, 200, s.stopWaitingRender(job))
 	}
+}
+
+func (s *Server) handleCancelRenderJob(w http.ResponseWriter, r *http.Request) {
+	job, ok := s.projectRenderJob(w, r)
+	if !ok {
+		return
+	}
+	if job.Status == models.StatusReconciliationRequired {
+		http.Error(w, "This render has an uncertain upstream request. Use Check again or Stop waiting instead of canceling.", http.StatusConflict)
+		return
+	}
+	if !job.Active() {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"job_id":           job.ID,
+			"status":           job.Status,
+			"canceled":         job.Status == models.StatusCanceled,
+			"already_finished": true,
+		})
+		return
+	}
+	s.cancelRenderJobBestEffort(job.ID)
+	fresh, _ := s.database.GetRenderJob(job.ID)
+	status := job.Status
+	if fresh != nil {
+		status = fresh.Status
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"job_id":   job.ID,
+		"status":   status,
+		"canceled": status == models.StatusCanceled,
+	})
 }
 
 // checkUncertainRender asks the video service once about an uncertain job. It is free:
@@ -100,8 +132,16 @@ func (s *Server) checkUncertainRender(ctx context.Context, job *models.RenderJob
 	switch {
 	case status == models.StatusFailed || status == "cancelled" || status == "canceled" || status == "expired":
 		s.routes().NoteServiceAnswer(job.Provider, nil)
-		if _, e := s.database.FailUncertainRender(job.ID, service+" did not make this video."); e != nil {
+		ok, e := s.database.FailUncertainRender(job.ID, service+" did not make this video.")
+		if e != nil {
 			out.Outcome, out.Message = "unknown", "VideoFlow could not save the answer. Press Check again."
+			return out
+		}
+		if !ok {
+			if fresh, ferr := s.database.GetRenderJob(job.ID); ferr == nil && fresh.Status != models.StatusReconciliationRequired {
+				return s.checkUncertainRender(ctx, fresh)
+			}
+			out.Outcome, out.Message = "unknown", "This render changed state; press Check again."
 			return out
 		}
 		out.Outcome, out.Message = "failed", service+" says it did not make this video, so the scene can be made again."
@@ -109,8 +149,16 @@ func (s *Server) checkUncertainRender(ctx context.Context, job *models.RenderJob
 	case providers.NoSuchRequest(err):
 		// The service answered, and it has no such request: nothing was made.
 		s.routes().NoteServiceAnswer(job.Provider, nil)
-		if _, e := s.database.FailUncertainRender(job.ID, service+" has no record of this request."); e != nil {
+		ok, e := s.database.FailUncertainRender(job.ID, service+" has no record of this request.")
+		if e != nil {
 			out.Outcome, out.Message = "unknown", "VideoFlow could not save the answer. Press Check again."
+			return out
+		}
+		if !ok {
+			if fresh, ferr := s.database.GetRenderJob(job.ID); ferr == nil && fresh.Status != models.StatusReconciliationRequired {
+				return s.checkUncertainRender(ctx, fresh)
+			}
+			out.Outcome, out.Message = "unknown", "This render changed state; press Check again."
 			return out
 		}
 		out.Outcome, out.Message = "failed", service+" has no record of this request, so it did not make this video. The scene can be made again."
@@ -129,8 +177,16 @@ func (s *Server) checkUncertainRender(ctx context.Context, job *models.RenderJob
 		return out
 	}
 	s.routes().NoteServiceAnswer(job.Provider, nil)
-	if _, e := s.database.ResumeUncertainRender(job.ID); e != nil {
+	ok, e := s.database.ResumeUncertainRender(job.ID)
+	if e != nil {
 		out.Outcome, out.Message = "unknown", "VideoFlow could not save the answer. Press Check again."
+		return out
+	}
+	if !ok {
+		if fresh, ferr := s.database.GetRenderJob(job.ID); ferr == nil && fresh.Status != models.StatusReconciliationRequired {
+			return s.checkUncertainRender(ctx, fresh)
+		}
+		out.Outcome, out.Message = "unknown", "This render changed state; press Check again."
 		return out
 	}
 	s.workers.Enqueue(job.ID)
@@ -154,8 +210,14 @@ func (s *Server) stopWaitingRender(job *models.RenderJob) renderCheck {
 	if job.Status != models.StatusReconciliationRequired {
 		return s.checkUncertainRender(context.Background(), job)
 	}
-	if _, err := s.database.FailUncertainRender(job.ID, "Stopped waiting for "+service+". The earlier request might still be billed."); err != nil {
+	ok, err := s.database.FailUncertainRender(job.ID, "Stopped waiting for "+service+". The earlier request might still be billed.")
+	if err != nil {
 		out.Outcome, out.Message = "unknown", "VideoFlow could not save that. Press Stop waiting again."
+	} else if !ok {
+		if fresh, ferr := s.database.GetRenderJob(job.ID); ferr == nil && fresh.Status != models.StatusReconciliationRequired {
+			return s.checkUncertainRender(context.Background(), fresh)
+		}
+		out.Outcome, out.Message = "unknown", "This render changed state; reload to inspect it."
 	}
 	return out
 }

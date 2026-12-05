@@ -12,6 +12,7 @@ import (
 	"videoflow-go/internal/costs"
 	"videoflow-go/internal/models"
 	"videoflow-go/internal/seedance"
+	"videoflow-go/internal/speech"
 )
 
 // finalPromptKey holds the prompt the video service receives for a planned scene clip.
@@ -87,12 +88,16 @@ func (s *Server) writeScenePrompt(ctx context.Context, job *models.RenderJob, wr
 	if provider == "" {
 		provider, model = s.routes().MediaSelection("video")
 	}
+	family := costs.FamilyOf(provider, model)
+	if family == "" {
+		family = strings.ToLower(strings.TrimSpace(model))
+	}
 	style := s.sceneVisualStyle(scene)
 	if style == defaultStyleGuide(*scene.ProjectID).StylePrompt {
 		style = "" // no look was chosen; the placeholder is advice for a writer, not a look
 	}
 	clip := seedance.Clip{
-		Family: costs.FamilyOf(provider, model), Style: style, Summary: scene.Summary, Tone: brief.Tone,
+		Family: family, Style: style, Summary: scene.Summary, Tone: brief.Tone,
 		Narration: brief.ConversationMode == "narration", Language: brief.Language, Audio: seedance.Silent,
 	}
 	if policy, _ := payload["voice_policy"].(map[string]any); policy["mode"] == "native" {
@@ -175,6 +180,16 @@ func (s *Server) writeScenePrompt(ctx context.Context, job *models.RenderJob, wr
 			place[id] = len(clip.Shots)
 		}
 	}
+	clipSeconds := unit.Length
+	if clipSeconds <= 0 {
+		clipSeconds = unit.Duration
+	}
+	if clipSeconds <= 0 {
+		for _, sh := range clip.Shots {
+			clipSeconds += sh.Seconds
+		}
+	}
+	clip.TailBuffer = speech.TailBuffer(float64(clipSeconds))
 	spoken := sceneSpokenLines(scene)
 	sceneShots, _ := s.database.ListShots(scene.ID) // unreadable shots leave every line unplaced
 	inScene := map[string]bool{}
@@ -185,7 +200,11 @@ func (s *Server) writeScenePrompt(ctx context.Context, job *models.RenderJob, wr
 		// Gemini Omni is told, per shot, who says what and when: every line has its shot
 		// (its own, the clip chosen for it, or the one on screen when it would start)
 		// and a start time from the speech budget.
-		plan := planSpeech(scene, spoken, sceneShots, nil, names, s.speechCalibration())
+		var units []renderUnit
+		if unit.Length > 0 {
+			units = []renderUnit{unit}
+		}
+		plan := planSpeech(scene, spoken, sceneShots, units, names, s.speechCalibration())
 		for _, sh := range plan.Shots {
 			if place[sh.ShotID] == 0 {
 				continue
@@ -196,6 +215,7 @@ func (s *Server) writeScenePrompt(ctx context.Context, job *models.RenderJob, wr
 				clip.Lines = append(clip.Lines, seedance.Line{Speaker: speaker, Text: line.Text, Language: line.Language, Shot: place[sh.ShotID], At: at, Until: offset[sh.ShotID] + line.End})
 			}
 		}
+		clip.Lines = pullOmniLinesBeforeTail(clip.Lines, float64(clipSeconds), clip.TailBuffer, clip.Shots)
 		spoken = nil
 	}
 	for _, line := range spoken {
@@ -233,4 +253,59 @@ func textValues(v any) []string {
 		}
 	}
 	return out
+}
+
+// pullOmniLinesBeforeTail shifts trailing Gemini Omni line cues into earlier slack
+// whenever the last spoken line would otherwise finish inside the clip's tail buffer,
+// updating Shot if a line is pulled across a shot boundary.
+func pullOmniLinesBeforeTail(lines []seedance.Line, clipSeconds, tailBuffer float64, shots []seedance.Shot) []seedance.Line {
+	n := len(lines)
+	if n == 0 || clipSeconds < 3 || tailBuffer <= 0 {
+		return lines
+	}
+	limit := clipSeconds - tailBuffer
+	if lines[n-1].Until <= limit {
+		return lines
+	}
+	out := append([]seedance.Line{}, lines...)
+	const minGap = 0.25
+	targetEnd := limit
+	for i := n - 1; i >= 0; i-- {
+		if out[i].Until > targetEnd {
+			dur := max(0, out[i].Until-out[i].At)
+			out[i].Until = targetEnd
+			out[i].At = targetEnd - dur
+		}
+		targetEnd = out[i].At - minGap
+	}
+	if out[0].At < 0 {
+		shift := -out[0].At
+		out[0].At = 0
+		out[0].Until += shift
+	}
+	for i := 1; i < n; i++ {
+		minAt := out[i-1].Until + minGap
+		if out[i].At < minAt {
+			dur := max(0, out[i].Until-out[i].At)
+			out[i].At = minAt
+			out[i].Until = minAt + dur
+		}
+	}
+	if len(shots) > 0 {
+		for i := range out {
+			out[i].Shot = shotIndexAt(shots, out[i].At)
+		}
+	}
+	return out
+}
+
+func shotIndexAt(shots []seedance.Shot, at float64) int {
+	elapsed := 0.0
+	for idx, sh := range shots {
+		elapsed += float64(sh.Seconds)
+		if at < elapsed-1e-9 {
+			return idx + 1
+		}
+	}
+	return len(shots)
 }

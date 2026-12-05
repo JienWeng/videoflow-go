@@ -25,7 +25,6 @@ import (
 	_ "golang.org/x/image/webp" // picture sizes for the aspect check
 
 	"videoflow-go/internal/director"
-	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
 )
 
@@ -40,6 +39,7 @@ import (
 const (
 	selfCheckCharacterSheet = "character_sheet"
 	selfCheckScenePicture   = "scene_picture"
+	selfCheckReferenceAsset = "reference_asset"
 	selfCheckClip           = "clip"
 )
 
@@ -362,6 +362,9 @@ func (s *Server) selfCheckMode() string {
 // VideoFlow's image generator. Generated assets always record provider or
 // consistency_review; uploads record uploaded:true (or empty/note-only metadata on older uploads).
 func isUploadedAsset(raw json.RawMessage) bool {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return true
+	}
 	var m struct {
 		Uploaded bool   `json:"uploaded"`
 		Provider string `json:"provider"`
@@ -391,6 +394,8 @@ func selfCheckKind(kind string) string {
 		return selfCheckCharacterSheet
 	case selfCheckScenePicture, "storyboard":
 		return selfCheckScenePicture
+	case selfCheckReferenceAsset, "location", "background", "prop":
+		return selfCheckReferenceAsset
 	case selfCheckClip, "output":
 		return selfCheckClip
 	case selfCheckClipAudio, "speech", "audio":
@@ -411,12 +416,14 @@ func (s *Server) selfCheckTarget(project, kind, id string) (*selfCheckTarget, er
 		target, err = s.characterSheetTarget(project, id)
 	case selfCheckScenePicture:
 		target, err = s.scenePictureTarget(project, id)
+	case selfCheckReferenceAsset:
+		target, err = s.referenceAssetTarget(project, id)
 	case selfCheckClip:
 		target, err = s.clipTarget(project, id)
 	case selfCheckClipAudio:
 		target, err = s.clipAudioTarget(project, id)
 	default:
-		return nil, fmt.Errorf("choose character_sheet, scene_picture, clip or clip_audio")
+		return nil, fmt.Errorf("choose character_sheet, reference_asset, scene_picture, clip or clip_audio")
 	}
 	if err == nil && target != nil && target.Mode == "" {
 		target.Mode = s.selfCheckMode()
@@ -448,8 +455,30 @@ func (s *Server) characterSheetTarget(project, id string) (*selfCheckTarget, err
 	if err != nil || c.ProjectID == nil || *c.ProjectID != project {
 		return nil, errSelfCheckNotFound
 	}
-	brief := fmt.Sprintf("Name: %s\nAppearance: %s\nDescription: %s\nPersonality: %s\nVisual rules: %s", c.Name, c.Appearance, c.Description, c.Personality, string(c.VisualRulesJSON))
+	brief := fmt.Sprintf("Name: %s\nAppearance: %s\nDescription: %s\nPersonality: %s\nVisual rules: %s\nVisual style: %s", c.Name, c.Appearance, c.Description, c.Personality, string(c.VisualRulesJSON), s.stylePrompt(&project))
 	return &selfCheckTarget{Kind: selfCheckCharacterSheet, ID: asset.ID, ProjectID: project, Label: c.Name + "’s picture", File: path, Brief: brief, CharacterID: c.ID, Uploaded: isUploadedAsset(asset.MetadataJSON), asset: asset}, nil
+}
+
+func (s *Server) referenceAssetTarget(project, id string) (*selfCheckTarget, error) {
+	asset, path, err := s.projectAsset(project, id)
+	if err != nil {
+		return nil, err
+	}
+	kindLabel := "location"
+	if asset.Type == "prop" {
+		kindLabel = "prop"
+	}
+	brief := fmt.Sprintf("Asset type: %s\nName: %s\nDescription: %s\nVisual style: %s", kindLabel, asset.Name, asset.Description, s.stylePrompt(&project))
+	return &selfCheckTarget{
+		Kind:      selfCheckReferenceAsset,
+		ID:        asset.ID,
+		ProjectID: project,
+		Label:     asset.Name + " reference",
+		File:      path,
+		Brief:     brief,
+		Uploaded:  isUploadedAsset(asset.MetadataJSON),
+		asset:     asset,
+	}, nil
 }
 
 func (s *Server) scenePictureTarget(project, id string) (*selfCheckTarget, error) {
@@ -743,7 +772,7 @@ func picturePreview(ctx context.Context, path, dir, name string) (string, int, i
 		}
 		file.Close()
 	}
-	if eng := media.NewMediaEngine(); eng.Available() {
+	if eng := sharedMediaEngine(); eng.Available() {
 		out := filepath.Join(dir, name+".jpg")
 		err := eng.SampleJPEG(ctx, 30*time.Second, path, out, "scale='min(1280,iw)':-2", 1, nil, true)
 		if info, e := os.Stat(out); err == nil && e == nil && info.Size() > 0 && info.Size() <= maxSelfCheckImageBytes {
@@ -762,7 +791,7 @@ func picturePreview(ctx context.Context, path, dir, name string) (string, int, i
 
 // extractClipFrames samples evenly spaced frames (3 for short clips, 5 for >= 5s) with ffmpeg.
 func extractClipFrames(ctx context.Context, video, dir string) ([]string, error) {
-	return media.NewMediaEngine().SampleClipFrames(ctx, video, dir)
+	return sharedMediaEngine().SampleClipFrames(ctx, video, dir)
 }
 
 // selfCheckAnswerShape is the JSON every reviewer answers with.
@@ -787,6 +816,8 @@ func selfCheckPrompt(t *selfCheckTarget, images int) string {
 		}
 	case selfCheckScenePicture:
 		b.WriteString("The first image is a scene picture (the storyboard keyframe a video is made from)." + refs + " Judge the overall opening setting, cast identities, and beat. Minor differences in gaze direction, which hand gestures, camera height, or background elements appearing slightly early are low-severity notes with verdict pass, NOT fix. If the scene summary says a prop is lost, missing, or not yet found, do NOT expect a character to hold it even if their cast profile mentions it. Flag fix/fail for collage/grid panels (collage), wrong framing ratio (wrong_aspect), missing required characters (missing_character), major character mismatch (character_inconsistent), unexpected extra people (extra_character), distorted_anatomy, prominent text_or_watermark, or real_person_risk.\n")
+	case selfCheckReferenceAsset:
+		b.WriteString("The image is a reusable location or prop reference image used to keep visuals consistent across video scenes. For a location reference, check that it is ONE coherent wide frame matching the setting and visual style with NO unexpected people, characters, text, or collage panels. For a prop reference, check that the complete object is clearly visible on a clean background matching the description and style with NO hands, people, or text. Flag fix/fail only for unmistakable contamination (extra_character, collage, text_or_watermark, wrong_subject, or distorted_geometry).\n")
 	case selfCheckClip:
 		fmt.Fprintf(&b, "The first %d images are frames sampled from a generated video clip, evenly spaced in chronological order from start to end.%s Judge whether the clip works cleanly for a viewer. CRITICAL: these are sparse still frames from a moving multi-second video, so brief gestures, turns, handoffs, and quick intermediate shots regularly happen between frames — NEVER flag action_mismatch or missing_character solely because a brief moment was not captured in these samples; only flag action_mismatch when the frames clearly contradict the scene (wrong place, opposite action, or frozen/unrelated video). If the shot prompt text contradicts a character's reference sheet and the video followed the reference sheet, treat the prompt wording as a low-severity note with verdict pass, NOT fix. Ignore tiny ambient screen UI, clocks, or distant board scribbles; only flag text_or_watermark for prominent burned-in subtitles, watermarks, or glaring banners. Check right characters present (missing_character), consistent identity (character_inconsistent, identity_drift), blank/corrupted/morphing frames (blank_frame, corrupted_frame, artifact, distorted_anatomy), and real_person_risk. You cannot hear the clip: never judge or mention sound, voices, music or lip-sync. A video is never re-made automatically: put in retry.change the prompt change you would make, and worth_it true only if re-making it with that change would likely help.\n", max(1, images-len(t.RefNames)), strings.Replace(refs, "The images after it", "The images after them", 1))
 	}

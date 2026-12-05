@@ -52,6 +52,20 @@ const (
 // TightShare is the share of the time above which speech is tight.
 const TightShare = 0.9
 
+// MinTailBuffer is the shortest acceptable non-speaking settle tail at the end of a
+// speaking clip (>= 3 s) before cutting to the next scene.
+const MinTailBuffer = 0.8
+
+// TailBuffer is the target non-speaking completion buffer kept at the end of a clip so
+// the final spoken line finishes cleanly and visual motion settles before the next scene:
+// 12% of the clip, clamped to 0.8–1.2 s (0 for clips under 3 s).
+func TailBuffer(seconds float64) float64 {
+	if seconds < 3 {
+		return 0
+	}
+	return Round(math.Min(1.2, math.Max(MinTailBuffer, seconds*0.12)))
+}
+
 // Target is the share of a shot's seconds a script writer aims to fill: low and high.
 var Target = [2]float64{0.7, 0.9}
 

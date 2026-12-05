@@ -32,6 +32,8 @@ export type Clip = {
   original_duration?: number;
   width?: number;
   height?: number;
+  transition?: '' | 'none' | 'crossfade' | 'fade_black';
+  transition_duration?: number;
 };
 
 export type Cue = {
@@ -45,7 +47,7 @@ export type Cue = {
   source_clip_id?: string;
   /** How the time was found: when the words are heard in the clip, estimated per
    * shot, or when a voice-over line speaks it. */
-  timing?: 'heard' | 'estimated' | 'voice';
+  timing?: 'heard' | 'estimated' | 'voice' | 'imported';
   /** The script's wording when `text` shows what was actually said instead. */
   scripted?: string;
 };
@@ -76,7 +78,6 @@ export type CompositionManifest = {
   caption_variants?: { language: string; captions: Cue[] }[];
   renderer?: string;
   revision?: string;
-  caption_bindings?: unknown[];
 };
 
 /** A media item the editor can place (compositionSource), plus details GET /compositions/sources/{id} adds. */
@@ -156,6 +157,7 @@ export type AIEditNote = {
   refined_by?: string;
   engine: string;
   summary: string;
+  warnings?: string[];
   diff: AIEditDiff;
   media: AIEditMedia[];
   decided_by?: string;
@@ -167,6 +169,9 @@ export type AIEditNote = {
 export type AIEditResult = {
   stage: string;
   status?: 'proposed' | 'accepted' | 'rejected' | 'unchanged';
+  engine?: string;
+  skills?: string[];
+  tools?: string[];
   revision?: string;
   base_revision: string;
   summary?: string;
@@ -177,6 +182,7 @@ export type AIEditResult = {
   video_url?: string;
   asset_id?: string;
   script_id: string;
+  warnings?: string[];
 };
 
 /** A spoken line VoiceoverPanel hands the editor to place on the audio track. */

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // The BytePlus prompt guides for the Seedance 2.0 and 2.5 series, kept as a playbook:
@@ -39,11 +40,17 @@ func Sections(c Clip) []string {
 	if c.timed() {
 		series = "2.5"
 	}
-	frame := "first-frame"
-	if len(c.References) > 0 {
-		frame = "references"
+	names := []string{"index"}
+	if c.omni() && len(c.References) > 0 {
+		// Omni describes reference images naturally (omni-visual) and rejects Seedance @Image tags.
+		names = append(names, "shots-"+series, "action", "camera")
+	} else {
+		frame := "first-frame"
+		if len(c.References) > 0 {
+			frame = "references"
+		}
+		names = append(names, "bindings", frame, "shots-"+series, "action", "camera")
 	}
-	names := []string{"index", "bindings", frame, "shots-" + series, "action", "camera"}
 	if c.omni() {
 		names = append(names, "omni-visual")
 	}
@@ -67,6 +74,41 @@ func (c Clip) speaks() bool {
 	return false
 }
 
+func (c Clip) taskInstruction() string {
+	tail := c.TailBuffer
+	if tail <= 0 {
+		tail = 1.2
+	}
+	if c.chineseModel() {
+		shotSpec := `按顺序标注“镜头1：”“镜头2：”（遵循指南不写秒数/时间戳），台词原样放进 {...}。`
+		if c.timed() {
+			shotSpec = `按顺序标注连续时间轴“镜头1 (0-Ns)：”“镜头2 (N-Ms)：”（与秒数一致、无断档），台词原样放进 "..." 并标明说话人。`
+		}
+		constraint := "结尾写中文约束：无字幕，无文字，无Logo，无水印；面部稳定流畅无闪烁。"
+		if c.Audio != Native {
+			constraint += "写明：无音频，纯画面。"
+		} else if c.Music == "" {
+			constraint += "写明：无背景音乐，仅人声、环境音与动作音效。"
+		}
+		tailRule := "动作在片尾前自然收尾并留出简短定格缓冲，绝不在动作中途生硬截断。"
+		if c.Audio == Native && c.speaks() {
+			tailRule = fmt.Sprintf("台词必须在片尾前至少%s秒自然说完，片尾留出简短无台词的动作收尾与画面平稳过渡缓冲，绝不在句中或动作中途生硬截断。", seconds(tail))
+		}
+		return "\n\n# Your task\n" +
+			"你是 Seedance 电影导演，请严格依据 facts 用极具电影实拍质感的**简体中文**撰写电影级中文分镜提示词，忠实保留全部剧情、角色、动作、运镜与音效：\n" +
+			"- `@Image 1`/`@Audio 1` 标签一字不差；台词保持原语言原文且仅出现一次。\n" +
+			"- 按题材匹配动能：神话/武侠/空战史诗用地道中文大片视听词（电影级实拍质感、腾云驾雾、神光威压、凌空高速跟拍、气浪冲击波、体积光），每镜一条清晰运动轨迹；" + tailRule + "\n" +
+			"- " + shotSpec + "\n" +
+			"- 画风与角色外貌各只写一次，总长控制在 3000 字符内。" + constraint + "\n" +
+			`返回 JSON：{"prompt": "..."}。`
+	}
+	speechEndRule := ""
+	if c.Audio == Native && c.speaks() {
+		speechEndRule = fmt.Sprintf(" All spoken lines must finish at least %ss before the clip ends, leaving a quiet settle beat.", seconds(tail))
+	}
+	return "\n\n# Your task\nWrite one prompt for the clip in the facts. Use every shot in order (\"Shot 1\", \"Shot 2\", ...), adding specific movement, physical emotion, one camera move, sound, and smooth settle follow-through (for epic/aerial battles, sweeping momentum, scale, rim light, and cloud-parallax along one readable path per shot), keeping what happens, who is in it and where." + speechEndRule + " Write in English; keep spoken lines verbatim in their own language. Say look/cast once, keep under 3,000 characters, return JSON: {\"prompt\": \"...\"}."
+}
+
 // Brief is what the AI prompt writer is asked: the playbook for this clip, and the
 // facts of the clip with a plain draft to improve on.
 func Brief(c Clip) (system, facts string) {
@@ -74,7 +116,7 @@ func Brief(c Clip) (system, facts string) {
 	for _, name := range Sections(c) {
 		parts = append(parts, section(name))
 	}
-	system = strings.Join(parts, "\n\n") + "\n\n# Your task\nWrite the one prompt for the clip described in the facts. Use every shot, in order, labelled \"Shot 1\", \"Shot 2\" and so on. Improve the wording of each shot to follow the playbook (specific small actions, feelings shown through the body, one camera move, the sound of the shot), but keep what happens, who is in it and where. Write in English; spoken lines stay exactly as given, in their own language. The draft shows the minimum that must be there; your prompt should be better directed than the draft and shorter where the draft repeats itself: say the look once, describe each character once, and keep the whole prompt under 3,000 characters. Return JSON: {\"prompt\": \"...\"}."
+	system = strings.Join(parts, "\n\n") + c.taskInstruction()
 
 	type line struct {
 		Speaker string `json:"speaker"`
@@ -101,12 +143,31 @@ func Brief(c Clip) (system, facts string) {
 	doc := map[string]any{
 		"model": c.Family, "look": c.Style, "summary": c.Summary, "mood": c.Tone, "speech": speech, "language": c.Language,
 		"music": c.Music, "cast": c.Cast, "connected_places_and_props": c.Things, "first_frame": "a storyboard picture of the opening is sent as the first frame",
-		"draft": Compose(c),
+		"ending_settle": "complete the final movement smoothly and hold a brief natural visual settle beat before the clip ends so it never cuts mid-action",
+		"draft":         Compose(c),
+	}
+	if c.Audio == Native && c.speaks() {
+		tail := c.TailBuffer
+		if tail <= 0 {
+			tail = 1.2
+		}
+		doc["end_buffer"] = fmt.Sprintf("all spoken lines must finish completely at least %ss before the clip ends, leaving a clean non-speaking settle beat at the tail", seconds(tail))
 	}
 	if len(c.References) > 0 {
 		pictures := []map[string]any{}
 		for i, ref := range c.References {
-			pictures = append(pictures, map[string]any{"tag": Tag(i), "shows": ref.Kind, "name": ref.Name, "reference_sheet": ref.Sheet})
+			if c.omni() {
+				pictures = append(pictures, map[string]any{
+					"image_index":     i + 1,
+					"order":           ordinal(i),
+					"shows":           ref.Kind,
+					"name":            ref.Name,
+					"reference_sheet": ref.Sheet,
+					"binding_rule":    fmt.Sprintf("describe naturally as the %s reference image and name it %s; never use @Image tags", ordinal(i), ref.Name),
+				})
+			} else {
+				pictures = append(pictures, map[string]any{"tag": Tag(i), "shows": ref.Kind, "name": ref.Name, "reference_sheet": ref.Sheet})
+			}
 		}
 		delete(doc, "first_frame")
 		doc["reference_pictures"] = pictures
@@ -171,9 +232,16 @@ func Brief(c Clip) (system, facts string) {
 var (
 	// imageTagsRe finds mentions of numbered pictures ("@Image 2", "@image2", "Image 2").
 	imageTagsRe = regexp.MustCompile(`(?i)@?\bimage ?([0-9]+)\b`)
+	// atImageTagRe specifically catches @Image N tags which Gemini Omni should never receive.
+	atImageTagRe = regexp.MustCompile(`(?i)@image ?([0-9]+)\b`)
 	// audioTagsRe finds mentions of numbered voice recordings ("@Audio 1").
 	audioTagsRe = regexp.MustCompile(`(?i)@audio ?([0-9]+)\b`)
-	internalID  = regexp.MustCompile(`\b(char|asset|scene|shot|project|job|script|output)_[0-9a-f]{6,}\b`)
+	// shotLabelsRe finds numbered English ("Shot 1") or Chinese ("镜头1", "分镜 1") shot headers.
+	shotLabelsRe  = regexp.MustCompile(`(?i)(?:\bshot|镜头|分镜)\s*([0-9]+)\b`)
+	noSubtitleZHR = regexp.MustCompile(`(?:无|没有|不要|不含|不生成|禁止|去除|避免).{0,6}字幕`)
+	noMusicZHR    = regexp.MustCompile(`(?:无|没有|不要|不含|不加|禁止|避免).{0,6}(?:背景音乐|配乐|音乐|bgm|BGM)`)
+	noAudioZHR    = regexp.MustCompile(`(?:无|没有|不要|不含|禁止).{0,4}(?:音频|声音)|纯画面无声|静音`)
+	internalID    = regexp.MustCompile(`\b(char|asset|scene|shot|project|job|script|output)_[0-9a-f]{6,}\b`)
 )
 
 func hasTag(re *regexp.Regexp, prompt string, n int) bool {
@@ -186,35 +254,62 @@ func hasTag(re *regexp.Regexp, prompt string, n int) bool {
 	return false
 }
 
+func hasNoSubtitles(lower, prompt string) bool {
+	return strings.Contains(lower, "subtitle") || noSubtitleZHR.MatchString(prompt)
+}
+
+func hasNoMusic(lower, prompt string) bool {
+	return strings.Contains(lower, "no bgm") ||
+		strings.Contains(lower, "no music") ||
+		strings.Contains(lower, "no background music") ||
+		noMusicZHR.MatchString(prompt)
+}
+
+func hasNoAudio(lower, prompt string) bool {
+	return strings.Contains(lower, "no audio") || noAudioZHR.MatchString(prompt)
+}
+
 // Check says whether a written prompt may be sent for this clip. It guards the facts
 // the writer must not change; how well the prompt is directed is the writer's job.
 func Check(c Clip, prompt string) error {
 	prompt = strings.TrimSpace(prompt)
+	lower := strings.ToLower(prompt)
 	switch {
 	case prompt == "":
 		return fmt.Errorf("empty prompt")
-	case len(prompt) > 4000:
-		return fmt.Errorf("prompt is %d characters; the guides ask for concise prompts", len(prompt))
+	case utf8.RuneCountInString(prompt) > 4000:
+		return fmt.Errorf("prompt is %d characters; the guides ask for concise prompts", utf8.RuneCountInString(prompt))
 	case internalID.MatchString(prompt) || strings.Contains(prompt, `{"`):
 		return fmt.Errorf("prompt contains internal ids or raw data")
-	case !strings.Contains(strings.ToLower(prompt), "subtitle"):
+	case !hasNoSubtitles(lower, prompt):
 		return fmt.Errorf("prompt does not rule out subtitles")
 	}
 	for i := range c.Shots {
-		if !strings.Contains(prompt, fmt.Sprintf("Shot %d", i+1)) {
+		if !hasTag(shotLabelsRe, prompt, i+1) {
 			return fmt.Errorf("shot %d is missing", i+1)
 		}
 	}
-	if strings.Contains(prompt, fmt.Sprintf("Shot %d", len(c.Shots)+1)) {
+	if hasTag(shotLabelsRe, prompt, len(c.Shots)+1) {
 		return fmt.Errorf("prompt has more shots than the scene")
 	}
-	for i := range c.References {
-		if !hasTag(imageTagsRe, prompt, i+1) {
-			return fmt.Errorf("reference picture %s is never named", Tag(i))
+	if c.omni() {
+		if atImageTagRe.MatchString(prompt) {
+			return fmt.Errorf("Gemini Omni prompts should describe reference images naturally instead of using @Image tags")
 		}
-	}
-	if hasTag(imageTagsRe, prompt, len(c.References)+1) {
-		return fmt.Errorf("prompt names a picture past the %d that are sent", len(c.References))
+		for _, ref := range c.References {
+			if name := strings.TrimSpace(ref.Name); name != "" && !strings.Contains(lower, strings.ToLower(name)) {
+				return fmt.Errorf("reference %s %q is never named", ref.Kind, ref.Name)
+			}
+		}
+	} else {
+		for i := range c.References {
+			if !hasTag(imageTagsRe, prompt, i+1) {
+				return fmt.Errorf("reference picture %s is never named", Tag(i))
+			}
+		}
+		if hasTag(imageTagsRe, prompt, len(c.References)+1) {
+			return fmt.Errorf("prompt names a picture past the %d that are sent", len(c.References))
+		}
 	}
 	for i := range c.Voices {
 		if !hasTag(audioTagsRe, prompt, i+1) {
@@ -236,16 +331,15 @@ func Check(c Clip, prompt string) error {
 		if text == "" {
 			continue
 		}
-		if n := strings.Count(prompt, text); c.Audio == Native && n != 1 {
+		if n := countSpokenOccurrences(prompt, text); c.Audio == Native && n != 1 {
 			return fmt.Errorf("spoken line %q appears %d times; it must appear exactly once, word for word", text, n)
 		} else if c.Audio != Native && n != 0 {
 			return fmt.Errorf("a spoken line appears in a silent clip")
 		}
 	}
-	lower := strings.ToLower(prompt)
-	noMusic := strings.Contains(lower, "no bgm") || strings.Contains(lower, "no music") || strings.Contains(lower, "no background music")
+	noMusic := hasNoMusic(lower, prompt)
 	switch {
-	case c.Audio != Native && !strings.Contains(lower, "no audio"):
+	case c.Audio != Native && !hasNoAudio(lower, prompt):
 		return fmt.Errorf("a silent clip must say there is no audio")
 	case c.Audio == Native && c.Music == "" && !noMusic:
 		return fmt.Errorf("no music was asked for, and the prompt does not rule it out")
@@ -253,4 +347,15 @@ func Check(c Clip, prompt string) error {
 		return fmt.Errorf("music was asked for, and the prompt rules it out")
 	}
 	return nil
+}
+
+func countSpokenOccurrences(prompt, text string) int {
+	if utf8.RuneCountInString(text) >= 6 {
+		return strings.Count(prompt, text)
+	}
+	delimited := 0
+	for _, wrapped := range []string{"{" + text + "}", `"` + text + `"`, "“" + text + "”"} {
+		delimited += strings.Count(prompt, wrapped)
+	}
+	return delimited
 }

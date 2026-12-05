@@ -17,7 +17,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"videoflow-go/internal/media"
 	"videoflow-go/internal/models"
 	"videoflow-go/internal/providers"
 )
@@ -72,7 +71,7 @@ func referenceImages(ctx context.Context, data []byte) ([]string, string, error)
 	if !referenceIsVideo(data) {
 		return nil, "", fmt.Errorf("unsupported reference; upload PNG, JPEG, GIF, WebP, MP4, MOV or WebM")
 	}
-	eng := media.NewMediaEngine()
+	eng := sharedMediaEngine()
 	if !eng.Available() {
 		return nil, "", fmt.Errorf("FFmpeg is required to analyze video references")
 	}

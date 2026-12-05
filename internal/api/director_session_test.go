@@ -168,7 +168,7 @@ printf '%s\n' \
 		t.Fatalf("models %d %s", modelsResp.Code, modelsResp.Body.String())
 	}
 	agyCatalog, ok := modelsBody["agy"]
-	if !ok || len(agyCatalog.Models) != 2 || agyCatalog.Models[0] != "gemini-4-neon" || agyCatalog.Models[1] != "gemini-3.8-flash" || len(agyCatalog.Efforts) != 4 {
+	if !ok || len(agyCatalog.Models) != 2 || agyCatalog.Models[0] != "gemini-4-neon" || agyCatalog.Models[1] != "gemini-3.8-flash" || len(agyCatalog.Efforts) != 5 || agyCatalog.Efforts[4] != "max" {
 		t.Fatalf("unexpected agy models catalog: %+v (%s)", agyCatalog, modelsResp.Body.String())
 	}
 

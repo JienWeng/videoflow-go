@@ -103,9 +103,35 @@ func overlaps(aStart, aEnd, bStart, bEnd float64) bool {
 	return aStart < bEnd-0.01 && aEnd > bStart+0.01
 }
 
-// sameTiming says whether a clip is in a proposal exactly as it was in the edit.
+func normalizedSpeed(s float64) float64 {
+	if s <= 0 {
+		return 1
+	}
+	return s
+}
+
+func adjustmentsEqual(a, b *composition.Adjustments) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// sameTiming says whether a clip is in a proposal identically to how it was in the edit.
 func sameTiming(a, b composition.Clip) bool {
-	return a.AssetID == b.AssetID && a.Start == b.Start && a.Trim == b.Trim && a.Duration == b.Duration && clipVolume(a) == clipVolume(b) && a.Muted == b.Muted && (a.Overlay == nil) == (b.Overlay == nil)
+	return a.AssetID == b.AssetID &&
+		a.Start == b.Start &&
+		a.Trim == b.Trim &&
+		a.Duration == b.Duration &&
+		normalizedSpeed(a.Speed) == normalizedSpeed(b.Speed) &&
+		a.Transition == b.Transition &&
+		a.TransitionDuration == b.TransitionDuration &&
+		a.FadeIn == b.FadeIn &&
+		a.FadeOut == b.FadeOut &&
+		clipVolume(a) == clipVolume(b) &&
+		a.Muted == b.Muted &&
+		(a.Overlay == nil) == (b.Overlay == nil) &&
+		adjustmentsEqual(a.Adjustments, b.Adjustments)
 }
 
 func quoteLine(text string) string {
@@ -120,8 +146,70 @@ func quoteLine(text string) string {
 // saved. mediaSeconds is each asset's probed length (0 for a still), allowed the media
 // the proposal may use (the project's and the session's new files).
 func checkAIEditProposal(base, proposal composition.Manifest, mediaSeconds map[string]float64, allowed map[string]bool) []string {
+	reasons, _ := checkAIEditProposalWithOptions(base, proposal, mediaSeconds, allowed, false, "")
+	return reasons
+}
+
+func instructionPermitsSpeechOrTimingEdit(instruction string) bool {
+	lower := strings.ToLower(strings.TrimSpace(instruction))
+	if lower == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"speed up", "slow down", "playback speed",
+		"j-cut", "l-cut", "j cut", "l cut",
+		"cut speech", "trim speech", "trim dialogue", "cut dialogue",
+		"edit caption", "shift caption", "change caption", "remove caption",
+		"replace audio", "mute speech", "mute dialogue",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeAIEditFades(m *composition.Manifest) []string {
+	warnings := []string{}
+	clampTrack := func(clips []composition.Clip) {
+		for i := range clips {
+			c := &clips[i]
+			if c.Duration <= 0 || c.FadeIn < 0 || c.FadeOut < 0 || c.FadeIn+c.FadeOut <= c.Duration {
+				continue
+			}
+			oldIn, oldOut := c.FadeIn, c.FadeOut
+			scale := c.Duration / (oldIn + oldOut)
+			newIn := math.Floor(oldIn*scale*1000) / 1000
+			newOut := math.Floor(oldOut*scale*1000) / 1000
+			if newIn+newOut > c.Duration {
+				if newOut >= newIn {
+					newOut = math.Max(0, math.Floor((c.Duration-newIn)*1000)/1000)
+				} else {
+					newIn = math.Max(0, math.Floor((c.Duration-newOut)*1000)/1000)
+				}
+			}
+			c.FadeIn, c.FadeOut = newIn, newOut
+			warnings = append(warnings, fmt.Sprintf("clamped fades on clip %s (%.3gs + %.3gs → %.3gs + %.3gs to fit %.3gs)", c.ID, oldIn, oldOut, c.FadeIn, c.FadeOut, c.Duration))
+		}
+	}
+	clampTrack(m.Clips)
+	clampTrack(m.Audio)
+	return warnings
+}
+
+func checkAIEditProposalWithOptions(base, proposal composition.Manifest, mediaSeconds map[string]float64, allowed map[string]bool, allowSpeechEdits bool, instruction string) ([]string, []string) {
 	reasons := []string{}
+	warnings := []string{}
+	speechAllowed := allowSpeechEdits || instructionPermitsSpeechOrTimingEdit(instruction)
 	add := func(format string, args ...any) { reasons = append(reasons, fmt.Sprintf(format, args...)) }
+	addSpeechOrWarn := func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		if speechAllowed {
+			warnings = append(warnings, msg)
+		} else {
+			reasons = append(reasons, msg)
+		}
+	}
 	if proposal.Version != 1 {
 		add("the proposal is not a version-1 edit")
 	}
@@ -129,21 +217,45 @@ func checkAIEditProposal(base, proposal composition.Manifest, mediaSeconds map[s
 		add("format changed: the film must stay %dx%d at %d fps", base.Width, base.Height, base.FPS)
 	}
 	low, high := aiEditBounds(base)
+	if speechAllowed {
+		low = math.Max(0.5, round3(base.Duration*0.25))
+		high = math.Min(600, round3(base.Duration*2.0+5))
+	}
 	if proposal.Duration < low || proposal.Duration > high {
 		add("length out of bounds: %.2f s, but the film must stay between %.2f s and %.2f s", proposal.Duration, low, high)
 	}
-	// Media: only the project's own, within its length, at normal speed.
+	if err := composition.ValidateManifest(&proposal); err != nil {
+		add("%s", err.Error())
+	}
+	// Media: only the project's own, within its length and valid playback speed.
 	for _, track := range [][]composition.Clip{proposal.Clips, proposal.Audio} {
 		for _, c := range track {
 			if !allowed[c.AssetID] {
 				add("clip %s uses media %q that is not in this project", c.ID, c.AssetID)
 				continue
 			}
-			if c.Speed != 1 {
-				add("clip %s plays at speed %v; only normal speed keeps the speech timing", c.ID, c.Speed)
+			spd := c.Speed
+			if spd == 0 {
+				spd = 1
 			}
-			if length, ok := mediaSeconds[c.AssetID]; ok && length > 0 && c.Trim+c.Duration > length+aiEditMediaSlack {
-				add("media exceeded: clip %s uses %.2f s of its media (from %.2f s for %.2f s) but the media is %.2f s long", c.ID, c.Trim+c.Duration, c.Trim, c.Duration, length)
+			if spd < 0.5 || spd > 2.0 {
+				add("clip %s speed %v must be between 0.5 and 2.0", c.ID, c.Speed)
+			} else if spd != 1 {
+				addSpeechOrWarn("clip %s plays at speed %v; only normal speed keeps the speech timing", c.ID, spd)
+			}
+			if c.Volume != nil && (*c.Volume < 0 || *c.Volume > 1) {
+				add("clip %s audio volume %.3g must be between 0 and 1", c.ID, *c.Volume)
+			}
+			if c.FadeIn < 0 || c.FadeOut < 0 {
+				add("clip %s fades (fade_in %.3gs, fade_out %.3gs) must be >= 0", c.ID, c.FadeIn, c.FadeOut)
+			}
+			if c.Start < 0 || c.Trim < 0 || c.Duration <= 0 {
+				add("clip %s needs start >= 0, trim >= 0, and duration > 0", c.ID)
+			} else if proposal.Duration > 0 && c.Start+c.Duration > proposal.Duration+0.002 {
+				add("clip %s ends at %.3fs, after the end of the video (%.3fs)", c.ID, c.Start+c.Duration, proposal.Duration)
+			}
+			if length, ok := mediaSeconds[c.AssetID]; ok && length > 0 && c.Trim+c.Duration*spd > length+aiEditMediaSlack {
+				add("media exceeded: clip %s uses %.2f s of its media (from %.2f s for %.2f s) but the media is %.2f s long", c.ID, c.Trim+c.Duration*spd, c.Trim, c.Duration, length)
 			}
 		}
 	}
@@ -174,30 +286,35 @@ func checkAIEditProposal(base, proposal composition.Manifest, mediaSeconds map[s
 			if c.AssetID != line.AssetID || (line.Track == "clips" && c.Overlay != nil) {
 				continue
 			}
-			if c.Trim > line.MediaStart+aiEditLineSlack || c.Trim+c.Duration < line.MediaEnd-aiEditLineSlack {
+			spd := normalizedSpeed(c.Speed)
+			if c.Trim > line.MediaStart+aiEditLineSlack || c.Trim+c.Duration*spd < line.MediaEnd-aiEditLineSlack {
 				continue
 			}
 			if c.Muted || clipVolume(c) < aiEditSpeechVolume {
 				muted = true
 				continue
 			}
-			covering = append(covering, placement{i, round3(c.Start + line.MediaStart - c.Trim), round3(c.Start + line.MediaEnd - c.Trim)})
+			covering = append(covering, placement{
+				i,
+				round3(c.Start + (line.MediaStart-c.Trim)/spd),
+				round3(c.Start + (line.MediaEnd-c.Trim)/spd),
+			})
 		}
 		if len(covering) == 0 {
 			if muted {
-				add("speech muted: the line %s (clip %s) is turned down below %.1f or muted", quoteLine(line.Text), line.ClipID, aiEditSpeechVolume)
+				addSpeechOrWarn("speech muted: the line %s (clip %s) is turned down below %.1f or muted", quoteLine(line.Text), line.ClipID, aiEditSpeechVolume)
 			} else {
-				add("speech cut: the line %s (clip %s, %.2f-%.2f s of its media) no longer plays whole", quoteLine(line.Text), line.ClipID, line.MediaStart, line.MediaEnd)
+				addSpeechOrWarn("speech cut: the line %s (clip %s, %.2f-%.2f s of its media) no longer plays whole", quoteLine(line.Text), line.ClipID, line.MediaStart, line.MediaEnd)
 			}
 			continue
 		}
 		cue, ok := captions[line.CaptionID]
 		if !ok {
-			add("caption removed: the caption of the line %s is gone", quoteLine(line.Text))
+			addSpeechOrWarn("caption removed: the caption of the line %s is gone", quoteLine(line.Text))
 			continue
 		}
 		if strings.TrimSpace(cue.Text) != strings.TrimSpace(line.Text) {
-			add("caption changed: the caption of the line %s has new words", quoteLine(line.Text))
+			addSpeechOrWarn("caption changed: the caption of the line %s has new words", quoteLine(line.Text))
 		}
 		var at *placement
 		for i := range covering {
@@ -207,7 +324,7 @@ func checkAIEditProposal(base, proposal composition.Manifest, mediaSeconds map[s
 			}
 		}
 		if at == nil {
-			add("caption moved off the heard time: the line %s is spoken at %.2f-%.2f s but its caption shows at %.2f-%.2f s", quoteLine(line.Text), covering[0].start, covering[0].end, cue.Start, cue.End)
+			addSpeechOrWarn("caption moved off the heard time: the line %s is spoken at %.2f-%.2f s but its caption shows at %.2f-%.2f s", quoteLine(line.Text), covering[0].start, covering[0].end, cue.Start, cue.End)
 			at = &covering[0]
 		}
 		// Nothing new may hide the speaker or drown the line.
@@ -215,7 +332,7 @@ func checkAIEditProposal(base, proposal composition.Manifest, mediaSeconds map[s
 			for i := at.index + 1; i < len(proposal.Clips); i++ {
 				c := proposal.Clips[i]
 				if c.Overlay == nil && !unchanged(c) && overlaps(c.Start, c.Start+c.Duration, at.start, at.end) && (c.Adjustments == nil || c.Adjustments.Opacity > 0) {
-					add("speaker hidden: full-frame clip %s covers the line %s; make it an overlay or move it off the line", c.ID, quoteLine(line.Text))
+					addSpeechOrWarn("speaker hidden: full-frame clip %s covers the line %s; make it an overlay or move it off the line", c.ID, quoteLine(line.Text))
 				}
 			}
 		}
@@ -224,11 +341,11 @@ func checkAIEditProposal(base, proposal composition.Manifest, mediaSeconds map[s
 				continue
 			}
 			if !unchanged(c) && !c.Muted && clipVolume(c) > aiEditUnderSpeech && overlaps(c.Start, c.Start+c.Duration, at.start, at.end) {
-				add("sound too loud under speech: track %s plays at volume %.2f during the line %s (at most %.1f)", c.ID, clipVolume(c), quoteLine(line.Text), aiEditUnderSpeech)
+				addSpeechOrWarn("sound too loud under speech: track %s plays at volume %.2f during the line %s (at most %.1f)", c.ID, clipVolume(c), quoteLine(line.Text), aiEditUnderSpeech)
 			}
 		}
 	}
-	return reasons
+	return reasons, warnings
 }
 
 // carryCaptionVariants keeps the edit's translated captions and moves each with the
@@ -317,6 +434,19 @@ func describeAIEdit(base, proposal composition.Manifest, newMedia map[string]aiE
 		}
 		if clipVolume(b) != clipVolume(c) || b.Muted != c.Muted || b.FadeIn != c.FadeIn || b.FadeOut != c.FadeOut {
 			d.VolumeChanges++
+		}
+		bSpd, cSpd := b.Speed, c.Speed
+		if bSpd == 0 {
+			bSpd = 1
+		}
+		if cSpd == 0 {
+			cSpd = 1
+		}
+		if bSpd != cSpd {
+			d.Lines = append(d.Lines, fmt.Sprintf("Clip %s speed %gx → %gx", c.ID, bSpd, cSpd))
+		}
+		if b.Transition != c.Transition && c.Transition != "" && c.Transition != "none" {
+			d.Lines = append(d.Lines, fmt.Sprintf("Clip %s transition: %s", c.ID, c.Transition))
 		}
 	}
 	for id := range before {

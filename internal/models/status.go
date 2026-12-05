@@ -9,6 +9,7 @@ const (
 	StatusRunning                = "running"
 	StatusSucceeded              = "succeeded"
 	StatusFailed                 = "failed"
+	StatusCanceled               = "canceled"
 	StatusReconciliationRequired = "reconciliation_required"
 )
 

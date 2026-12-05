@@ -1,9 +1,10 @@
 <script lang="ts">
   import { errorMessage } from '../errors';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { RefreshCw } from '@lucide/svelte';
   import * as Dialog from '$lib/components/ui/dialog';
   import { get, post, mediaUrl, isImage } from '$lib/api';
+  import { subscribeJobs } from '$lib/sse';
   import { Button } from '$lib/components/ui/button';
   import LibraryPreview from '$lib/library/LibraryPreview.svelte';
   import { runBackgroundOp } from '$lib/ops';
@@ -59,6 +60,17 @@
     assets = [];
     notice = '';
     void refresh(id);
+  });
+  onMount(() => {
+    const onRefresh = () => {
+      if (characterId) void refresh(characterId);
+    };
+    const unsubscribe = subscribeJobs(onRefresh, onRefresh);
+    window.addEventListener('videoflow-workspace-mutated', onRefresh);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('videoflow-workspace-mutated', onRefresh);
+    };
   });
   async function regenerate(bypassDisabled = false) {
     if ((!bypassDisabled && disabled) || loading || generatingFor) return;

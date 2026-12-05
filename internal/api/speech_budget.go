@@ -76,6 +76,10 @@ type clipSpeech struct {
 	RoomForMusic  bool    `json:"room_for_music"`
 	// Room says it in words: "6.1 s of speech + 1 s for music and ambience = 7.1 of 8 s".
 	Room string `json:"room,omitempty"`
+	// TailBuffer is the target non-speaking completion tail at the end of the clip;
+	// TailRoomOK reports whether Free leaves at least TailBuffer seconds.
+	TailBuffer float64 `json:"tail_buffer,omitempty"`
+	TailRoomOK bool    `json:"tail_room_ok"`
 }
 
 // sceneSpeech is a scene's speech budget: per shot (for writing) and per clip (what the
@@ -108,6 +112,8 @@ func seconds1(v float64) string {
 // speechSummary is the line the confirm card and the stages show for one clip.
 func speechSummary(used, seconds float64, verdict string, shotsOver int) string {
 	switch {
+	case verdict == speech.TooLong && used <= seconds+1e-9:
+		return fmt.Sprintf("Won't finish before cut: %s of %s (needs at least %.1f s end buffer) — fit the script first", seconds1(used), seconds1(seconds), speech.MinTailBuffer)
 	case verdict == speech.TooLong:
 		return fmt.Sprintf("Won't fit: %s of %s — fit the script first", seconds1(used), seconds1(seconds))
 	case shotsOver > 0:
@@ -281,9 +287,19 @@ func planSpeech(scene *models.Scene, lines []SpokenLine, shots []models.Shot, un
 		c.SpeechSeconds = speech.Round(c.SpeechSeconds)
 		c.BreathingRoom = speech.MusicRoom(c.Seconds)
 		c.RoomForMusic = c.Free+1e-9 >= c.BreathingRoom
+		c.TailBuffer = speech.TailBuffer(c.Seconds)
+		c.TailRoomOK = c.Free+1e-9 >= c.TailBuffer
 		c.Room = fmt.Sprintf("%s of speech + %s for music and ambience = %s of %s", seconds1(c.Used), seconds1(c.BreathingRoom), seconds1(speech.Round(c.Used+c.BreathingRoom)), seconds1(c.Seconds))
 		if !c.RoomForMusic {
 			c.Room += " (no moment without speech)"
+		}
+		if c.Seconds >= 3 {
+			switch {
+			case c.Free+1e-9 < speech.MinTailBuffer:
+				c.Verdict = worstVerdict(c.Verdict, speech.TooLong)
+			case !c.TailRoomOK:
+				c.Verdict = worstVerdict(c.Verdict, speech.Tight)
+			}
 		}
 		if c.ShotsOver > 0 {
 			c.Verdict = worstVerdict(c.Verdict, speech.Tight)

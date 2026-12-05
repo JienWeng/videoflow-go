@@ -17,10 +17,10 @@
   import { Badge } from '$lib/components/ui/badge';
   import { Separator } from '$lib/components/ui/separator';
   import { toast } from 'svelte-sonner';
-  import { Captions, Clapperboard, History, RefreshCw, Sparkles, Trash2, Upload, X } from '@lucide/svelte';
-  import { APIError, get, put, patch, post, del, upload, mediaUrl, isImage } from '$lib/api';
+  import { Captions, History, RefreshCw, Sparkles, Star, Trash2, Upload, X } from '@lucide/svelte';
+  import { APIError, get, patch, post, del, upload, mediaUrl, isImage, revertRevision, selectRenderOutput } from '$lib/api';
   import { uploadProblem } from '$lib/upload-limits';
-  import type { Asset, Character, EditRevision, GraphNodeData, Scene, Shot } from '$lib/api-types';
+  import type { Asset, Character, EditRevision, GraphNodeData, RenderJob, RenderOutput, Scene, Shot } from '$lib/api-types';
 
   type Trait = { name: string; value: string };
   /** One editable form for every node kind; each kind seeds only its own fields. */
@@ -119,8 +119,10 @@
   let revisions = $state<EditRevision[]>([]);
   let reverting = $state('');
 
-  // Output node action: make another take.
+  // Output node action: make another take or select active take.
   let retrying = $state(false);
+  let choosingTake = $state(false);
+  let takeSiblings = $state<RenderOutput[]>([]);
   let assetFileOverride = $state<string | null>(null);
   let replacingImage = $state(false);
   let tweakingImage = $state(false);
@@ -167,6 +169,21 @@
     formDirty = false;
     assetFileOverride = null;
     tweakPrompt = '';
+    takeSiblings = [];
+    if (shown && String(d.kind) === 'output') {
+      const targetOutId = shown.id;
+      get<RenderJob[]>('/render-jobs?include=outputs&summary=1')
+        .then(jobs => {
+          if (token !== recordToken) return;
+          const job = jobs.find(j => j.outputs?.some(o => o.id === targetOutId));
+          if (!job) return;
+          const sid = job.scene_id;
+          takeSiblings = sid
+            ? jobs.filter(j => j.status === 'succeeded' && j.scene_id === sid).flatMap(j => j.outputs ?? [])
+            : (job.outputs ?? []);
+        })
+        .catch(() => {});
+    }
     if (shown && String(d.kind) === 'scene') {
       form = {
         title: String(d.label ?? ''),
@@ -271,6 +288,21 @@
       toast.error(errorMessage(err));
     } finally {
       retrying = false;
+    }
+  }
+
+  async function chooseThisTake() {
+    if (!shown || choosingTake) return;
+    choosingTake = true;
+    try {
+      await selectRenderOutput(shown.id);
+      takeSiblings = takeSiblings.map(o => ({ ...o, selected: o.id === shown!.id }));
+      toast.success('Chosen take updated.');
+      onsaved();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      choosingTake = false;
     }
   }
 
@@ -427,7 +459,7 @@
     if (!shown) return;
     reverting = revisionId;
     try {
-      const entity = await post<Partial<Scene & Shot>>(`/revisions/${revisionId}/revert`);
+      const entity = await revertRevision<Partial<Scene & Shot>>(revisionId);
       seedForm(entity);
       remember();
       revisions = await get<EditRevision[]>(`/${kind}s/${shown.id}/revisions`);
@@ -654,6 +686,20 @@
           {#if data.captioned_path}<p class="truncate">Captioned: {data.captioned_path}</p>{/if}
           {#if data.video_path}<p class="truncate">Video: {data.video_path}</p>{/if}
         </div>
+
+        {#if takeSiblings.length > 1 && shown}
+          {@const isSelected = takeSiblings.some(o => o.id === shown!.id && o.selected)}
+          <div class="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/20 p-2 text-xs">
+            <span class="text-muted-foreground">{takeSiblings.length} takes for this scene</span>
+            {#if isSelected}
+              <Badge class="gap-1"><Star class="size-3 fill-current" />Chosen take</Badge>
+            {:else}
+              <Button size="sm" variant="outline" disabled={choosingTake} onclick={() => void chooseThisTake()}>
+                <Star class="size-3 mr-1" />{choosingTake ? 'Saving…' : 'Choose this take'}
+              </Button>
+            {/if}
+          </div>
+        {/if}
 
         <Separator />
 

@@ -1,7 +1,13 @@
 <script lang="ts">
   import { errorMessage } from '$lib/errors';
   import { completeSceneRenders } from '$lib/production/completion';
-  let { embedded = false }: { embedded?: boolean } = $props();
+  let {
+    embedded = false,
+    onselectscene
+  }: {
+    embedded?: boolean;
+    onselectscene?: (scene: { id: string; title: string } | null) => void;
+  } = $props();
   const operationScope = new AbortController();
   onDestroy(() => operationScope.abort());
   import { onMount, onDestroy } from 'svelte';
@@ -10,7 +16,8 @@
   import { sceneSpokenLines } from './spoken';
   import { afterNavigate, beforeNavigate, replaceState } from '$app/navigation';
   import { page } from '$app/state';
-  import { get, patch, post, put, del, upload } from '$lib/api';
+  import { get, patch, post, put, del, upload, isImage, isLocation, selectRenderOutput } from '$lib/api';
+  import { subscribeJobs } from '$lib/sse';
   import { runBackgroundOp } from '$lib/ops';
   import { Button } from '$lib/components/ui/button';
   import { Skeleton } from '$lib/components/ui/skeleton';
@@ -60,6 +67,7 @@
   const usesReferences = (id: string) => !!progressFor(id)?.reference_mode;
   let renderedScenes: Record<string, boolean> = $state({});
   let videoOutputs: Record<string, RenderOutput | null> = $state({});
+  let videoOutputsByScene: Record<string, RenderOutput[]> = $state({});
   const videoThumbs = $derived(
     Object.fromEntries(
       Object.entries(videoOutputs).map(([sid, out]) => [sid, out ? (out.thumbnail_path || out.video_path) : null])
@@ -280,6 +288,9 @@
   );
 
   const selectedScene = $derived(scenes.find(s => s.id === selectedId) ?? null);
+  $effect(() => {
+    onselectscene?.(selectedScene ? { id: selectedScene.id, title: selectedScene.title || 'Untitled scene' } : null);
+  });
 
   // Keep selection valid as scenes change: default to first visible, fall back
   // on delete. Never auto-switch away from a still-present selection.
@@ -378,10 +389,9 @@
       }
     }
     const picture = (a: Asset) =>
-      /\.(png|jpe?g|webp|gif)$/i.test(a.file_path ?? '') &&
+      isImage(a.file_path) &&
       a.type !== 'storyboard' &&
       a.metadata_json?.consistency_review !== 'rejected';
-    const isLocation = (a: Asset) => a.type === 'location' || a.type === 'background';
     previews = Object.fromEntries(
       freshScenes.map(scene => [
         scene.id,
@@ -398,9 +408,11 @@
     );
     renderedScenes = Object.fromEntries([...completeSceneRenders(jobs)].map(id => [id, true]));
     const nextOutputs: Record<string, RenderOutput | null> = {};
+    const nextOutputsByScene: Record<string, RenderOutput[]> = {};
     const sortedJobs = jobs.slice().sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''));
     for (const job of sortedJobs) {
       if (job.status !== 'succeeded' || !job.scene_id || !job.outputs?.length) continue;
+      (nextOutputsByScene[job.scene_id] ??= []).push(...job.outputs);
       const chosen = job.outputs.find(o => o.selected) ?? job.outputs[0];
       const current = nextOutputs[job.scene_id];
       if (!current || (chosen.selected && !current.selected)) {
@@ -408,6 +420,7 @@
       }
     }
     videoOutputs = nextOutputs;
+    videoOutputsByScene = nextOutputsByScene;
     scenes = mergeScenes(freshScenes);
     if (batchShotsOk) {
       const grouped: Record<string, Shot[]> = {};
@@ -446,9 +459,26 @@
         e.returnValue = '';
       }
     };
+    const onMutate = () => void refresh().catch(() => {});
+    const stopJobs = subscribeJobs(onMutate, onMutate);
+    window.addEventListener('videoflow-workspace-mutated', onMutate);
     window.addEventListener('beforeunload', onUnload);
-    return () => window.removeEventListener('beforeunload', onUnload);
+    return () => {
+      stopJobs();
+      window.removeEventListener('videoflow-workspace-mutated', onMutate);
+      window.removeEventListener('beforeunload', onUnload);
+    };
   });
+
+  async function selectTake(outputId: string) {
+    try {
+      await selectRenderOutput(outputId);
+      await refresh();
+      toast.success('Selected active take.');
+    } catch (e) {
+      toast.error(errorMessage(e));
+    }
+  }
 
   beforeNavigate(nav => {
     if (dirtyCount > 0 && !confirm('You have unsaved scene/shot edits. Leave anyway?')) nav.cancel();
@@ -469,7 +499,7 @@
   }
 
   const expandScene = (s: Scene) =>
-    run(`expand-${s.id}`, () => post(`/scenes/${s.id}/generate`, { character_ids: castSelection[s.id] ?? [] }));
+    run(`expand-${s.id}`, () => post(`/scenes/${s.id}/shots/generate`, { character_ids: castSelection[s.id] ?? [] }));
 
   // Re-expand overwrites the expanded scene + drops its shots → confirm first.
   function expandSceneGuarded(s: Scene) {
@@ -1164,7 +1194,9 @@
               storyboard={storyboards[selectedScene.id] ?? null}
               preview={previews[selectedScene.id] ?? null}
               videoOutput={videoOutputs[selectedScene.id] ?? null}
+              videoOutputs={videoOutputsByScene[selectedScene.id] ?? []}
               shots={shotsByScene[selectedScene.id] ?? []}
+              onSelectTake={selectTake}
               bind:castSelection
               bind:sceneRefine
               bind:shotRefine

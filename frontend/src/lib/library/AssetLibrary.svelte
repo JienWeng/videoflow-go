@@ -3,7 +3,6 @@
   import StyleReference from '$lib/brief/StyleReference.svelte';
   let { embedded = false, oncounts }: { embedded?: boolean; oncounts?: (counts: { characters?: number; media?: number; locations?: number }) => void } =
     $props();
-  import { nodeTools } from '$lib/canvas/tools';
   import LibraryPreview from './LibraryPreview.svelte';
   import AssetDetailDialog from './AssetDetailDialog.svelte';
   import AssetUploadDialog from './AssetUploadDialog.svelte';
@@ -243,7 +242,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { replaceState } from '$app/navigation';
   import { page } from '$app/state';
-  import { get, post, put, patch, del, upload, mediaUrl, isImage, isVideo, isAudio } from '$lib/api';
+  import { get, post, patch, del, upload, isImage } from '$lib/api';
   import { runBackgroundOp } from '$lib/ops';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';

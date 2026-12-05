@@ -113,3 +113,53 @@ func TestFitScriptRefusesUnknownSpeakersAndShots(t *testing.T) {
 		}
 	}
 }
+
+func TestShortenOverlongScenesReservesEndBufferAndGuidesShotsAndFit(t *testing.T) {
+	// 39 Chinese chars ≈ 9.29s -> under 10s raw, but violates TailBuffer(10) = 1.2s (avail = 8.8s).
+	tight := strings.Repeat("大王兄弟都齐了", 5) + "大王冲" // 38 chars -> 9.05s > 8.8s
+	script := `{"title":"Battle","summary":"s","scenes":[{"title":"Tight","summary":"a","duration":10,"spoken_lines":[{"id":"l1","character_id":"","language":"Chinese","text":"` + tight + `"}]}]}`
+	calls := 0
+	engine := NewAgentEngine()
+	engine.SetStructuredRunner(func(_ context.Context, name, system, prompt string, target any) error {
+		calls++
+		if name == "script_fit_agent" {
+			if !strings.Contains(prompt, "1.2 s before scene end") {
+				t.Errorf("expected tail buffer note in shortening target, got %s", prompt)
+			}
+			return json.Unmarshal([]byte(`{"scenes":[{"scene":1,"spoken_lines":[{"id":"l1","character_id":"","language":"Chinese","text":"大王，兄弟都到齐了，随我杀出去！"}]}]}`), target)
+		}
+		return json.Unmarshal([]byte(script), target)
+	})
+	draft, err := engine.GenerateScript(WithDialogueLanguage(context.Background(), "Chinese"), "battle", 1, 10, "9:16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || draft.Scenes[0].SpokenLines[0].Text == tight {
+		t.Fatalf("expected 10s scene with 9.05s speech to trigger shortening, calls=%d text=%q", calls, draft.Scenes[0].SpokenLines[0].Text)
+	}
+
+	var shotSys, fitSys, fitFacts string
+	engine.SetStructuredRunner(func(_ context.Context, name, system, prompt string, target any) error {
+		switch name {
+		case "shot_agent":
+			shotSys = system
+			return json.Unmarshal([]byte(`{"shots":[{"duration":5,"prompt":"A"},{"duration":5,"prompt":"B"}]}`), target)
+		case "script_fit_agent":
+			fitSys, fitFacts = system, prompt
+			return json.Unmarshal([]byte(`{"lines":[{"id":"l1","character_id":"c1","text":"你好","shot":1}]}`), target)
+		}
+		return nil
+	})
+	if _, err := engine.GenerateShots(context.Background(), "t", "s", 10, ShotLine{ID: "l1", Speaker: "Wukong", Text: "好！", Seconds: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(shotSys, "Never place a spoken line in a 1-second final shot") {
+		t.Errorf("shot planner missing end-buffer rule: %s", shotSys)
+	}
+	if _, err := engine.FitScript(context.Background(), "t", "s", "Chinese", []FitShot{{Number: 1, Seconds: 5}, {Number: 2, Seconds: 5}}, []FitLine{{ID: "l1", CharacterID: "c1", Text: "好！", Shot: 1}}, map[string]string{"c1": "Wukong"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fitSys, "end_buffer_seconds") || !strings.Contains(fitFacts, `"end_buffer_seconds":1.2`) {
+		t.Errorf("fit script missing end buffer: sys=%s facts=%s", fitSys, fitFacts)
+	}
+}

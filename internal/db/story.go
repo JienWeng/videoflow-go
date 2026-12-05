@@ -76,9 +76,9 @@ func (d *DB) UpdateScene(s *models.Scene) error {
 	s.UpdatedAt = now
 	result, err := d.conn.Exec(`
 		UPDATE scenes
-		SET title = ?, summary = ?, duration = ?, aspect_ratio = ?, scene_order = ?, character_ids_json = ?, asset_ids_json = ?, scene_json = ?, updated_at = ?
+		SET script_id = ?, title = ?, summary = ?, duration = ?, aspect_ratio = ?, scene_order = ?, character_ids_json = ?, asset_ids_json = ?, scene_json = ?, updated_at = ?
 		WHERE id = ? AND updated_at = ?
-	`, s.Title, s.Summary, s.Duration, s.AspectRatio, s.SceneOrder, jsonOr(s.CharacterIDsJSON, "[]"), jsonOr(s.AssetIDsJSON, "[]"), jsonOr(s.SceneJSON, "{}"), now, s.ID, expected)
+	`, s.ScriptID, s.Title, s.Summary, s.Duration, s.AspectRatio, s.SceneOrder, jsonOr(s.CharacterIDsJSON, "[]"), jsonOr(s.AssetIDsJSON, "[]"), jsonOr(s.SceneJSON, "{}"), now, s.ID, expected)
 	if err != nil {
 		return err
 	}
@@ -90,8 +90,83 @@ func (d *DB) UpdateScene(s *models.Scene) error {
 
 func (d *DB) DeleteScene(id string) error {
 	d.syncCostsFor("scenes", id)
-	_, err := d.conn.Exec("DELETE FROM scenes WHERE id = ?", id)
-	return err
+	return d.withTx(func(tx *sql.Tx) error {
+		var projectID sql.NullString
+		_ = tx.QueryRow("SELECT project_id FROM scenes WHERE id = ?", id).Scan(&projectID)
+		res, err := tx.Exec("DELETE FROM scenes WHERE id = ?", id)
+		if err != nil {
+			return err
+		}
+		if projectID.Valid && projectID.String != "" {
+			if n, _ := res.RowsAffected(); n > 0 {
+				_, _ = tx.Exec(
+					`DELETE FROM project_decisions WHERE project_id = ? AND key IN (?, ?)`,
+					projectID.String, "visual_retry:"+id, "real_people_retry:"+id,
+				)
+			}
+		}
+		return nil
+	})
+}
+
+// ReorderScenes updates scene_order values in projectID according to orderedIDs, keeping
+// any omitted scenes (such as other episodes) in their existing relative positions.
+func (d *DB) ReorderScenes(projectID string, orderedIDs []string) error {
+	if len(orderedIDs) < 2 {
+		return fmt.Errorf("at least 2 scene IDs are required to reorder")
+	}
+	want := make(map[string]bool, len(orderedIDs))
+	for _, id := range orderedIDs {
+		if id == "" || want[id] {
+			return fmt.Errorf("invalid or duplicate scene ID %q", id)
+		}
+		want[id] = true
+	}
+	return d.withTx(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id FROM scenes WHERE project_id = ? ORDER BY scene_order ASC, created_at ASC, id ASC`, projectID)
+		if err != nil {
+			return err
+		}
+		var existing []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			existing = append(existing, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+
+		known := make(map[string]bool, len(existing))
+		var slots []int
+		for i, id := range existing {
+			known[id] = true
+			if want[id] {
+				slots = append(slots, i)
+			}
+		}
+		for _, id := range orderedIDs {
+			if !known[id] {
+				return fmt.Errorf("scene %q not found in project", id)
+			}
+		}
+		reordered := append([]string(nil), existing...)
+		for k, id := range orderedIDs {
+			reordered[slots[k]] = id
+		}
+		now := time.Now().UTC()
+		for order, id := range reordered {
+			if _, err := tx.Exec(`UPDATE scenes SET scene_order = ?, updated_at = ? WHERE id = ? AND project_id = ?`, order, now, id, projectID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // --- Shots ---
@@ -190,14 +265,14 @@ func insertShot(conn sqlExecutor, s *models.Shot) error {
 func (d *DB) UpdateShot(s *models.Shot) error {
 	now := time.Now().UTC()
 	if err := d.withTx(func(tx *sql.Tx) error {
-		result, err := tx.Exec(`UPDATE shots SET prompt=?,duration=?,camera=?,movement=?,shot_order=?,asset_ids_json=?,shot_json=?,updated_at=? WHERE id=? AND updated_at=?`, s.Prompt, s.Duration, s.Camera, s.Movement, s.ShotOrder, jsonOr(s.AssetIDsJSON, "[]"), jsonOr(s.ShotJSON, "{}"), now, s.ID, s.UpdatedAt)
+		result, err := tx.Exec(`UPDATE shots SET scene_id=?,prompt=?,duration=?,camera=?,movement=?,shot_order=?,asset_ids_json=?,shot_json=?,updated_at=? WHERE id=? AND updated_at=?`, s.SceneID, s.Prompt, s.Duration, s.Camera, s.Movement, s.ShotOrder, jsonOr(s.AssetIDsJSON, "[]"), jsonOr(s.ShotJSON, "{}"), now, s.ID, s.UpdatedAt)
 		if err != nil {
 			return err
 		}
 		if n, _ := result.RowsAffected(); n != 1 {
 			return fmt.Errorf("shot changed; reload before saving")
 		}
-		_, err = tx.Exec(`UPDATE scenes SET updated_at=? WHERE id=(SELECT scene_id FROM shots WHERE id=?)`, now, s.ID)
+		_, err = tx.Exec(`UPDATE scenes SET updated_at=? WHERE id=?`, now, s.SceneID)
 		return err
 	}); err != nil {
 		return err
@@ -217,13 +292,53 @@ func (d *DB) DeleteShot(id string) error {
 }
 
 func (d *DB) ReorderShots(sceneID string, orderedIDs []string) error {
+	seen := make(map[string]bool, len(orderedIDs))
+	for _, id := range orderedIDs {
+		if id == "" || seen[id] {
+			return fmt.Errorf("invalid or duplicate shot ID %q", id)
+		}
+		seen[id] = true
+	}
 	return d.withTx(func(tx *sql.Tx) error {
-		for i, id := range orderedIDs {
-			if _, err := tx.Exec("UPDATE shots SET shot_order = ? WHERE id = ? AND scene_id = ?", i, id, sceneID); err != nil {
+		rows, err := tx.Query(`SELECT id FROM shots WHERE scene_id = ? ORDER BY shot_order ASC, created_at ASC, id ASC`, sceneID)
+		if err != nil {
+			return err
+		}
+		var existing []string
+		existingSet := make(map[string]bool)
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			existing = append(existing, id)
+			existingSet[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, id := range orderedIDs {
+			if !existingSet[id] {
+				return fmt.Errorf("shot %q does not belong to scene %q", id, sceneID)
+			}
+		}
+		fullOrder := make([]string, 0, len(existing))
+		fullOrder = append(fullOrder, orderedIDs...)
+		for _, id := range existing {
+			if !seen[id] {
+				fullOrder = append(fullOrder, id)
+			}
+		}
+		now := time.Now().UTC()
+		for i, id := range fullOrder {
+			if _, err := tx.Exec("UPDATE shots SET shot_order = ?, updated_at = ? WHERE id = ? AND scene_id = ?", i, now, id, sceneID); err != nil {
 				return err
 			}
 		}
-		_, err := tx.Exec(`UPDATE scenes SET updated_at=? WHERE id=?`, time.Now().UTC(), sceneID)
+		_, err = tx.Exec(`UPDATE scenes SET updated_at=? WHERE id=?`, now, sceneID)
 		return err
 	})
 }
@@ -298,11 +413,30 @@ func (d *DB) GetScript(id string) (*models.Script, error) {
 	return &s, nil
 }
 
-func (d *DB) UpdateScriptTitle(projectID, id, title string) (*models.Script, error) {
+func (d *DB) UpdateScript(projectID, id string, title, idea, summary *string, draftJSON []byte) (*models.Script, error) {
+	cur, err := d.GetScript(id)
+	if err != nil {
+		return nil, err
+	}
+	if cur.ProjectID == nil || *cur.ProjectID != projectID {
+		return nil, sql.ErrNoRows
+	}
+	if title != nil {
+		cur.Title = *title
+	}
+	if idea != nil {
+		cur.Idea = *idea
+	}
+	if summary != nil {
+		cur.Summary = *summary
+	}
+	if len(draftJSON) > 0 {
+		cur.DraftJSON = draftJSON
+	}
 	now := time.Now().UTC()
 	res, err := d.conn.Exec(
-		`UPDATE scripts SET title = ?, updated_at = ? WHERE id = ? AND project_id = ?`,
-		title, now, id, projectID,
+		`UPDATE scripts SET title = ?, idea = ?, summary = ?, draft_json = ?, updated_at = ? WHERE id = ? AND project_id = ?`,
+		cur.Title, cur.Idea, cur.Summary, jsonOr(cur.DraftJSON, "{}"), now, id, projectID,
 	)
 	if err != nil {
 		return nil, err
@@ -490,4 +624,29 @@ func (d *DB) GetRevision(id string) (*models.Revision, error) {
 		return nil, err
 	}
 	return &r, nil
+}
+
+func (d *DB) ListRecentRevisions(limit int) ([]models.Revision, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	rows, err := d.conn.Query(`
+		SELECT id, entity_type, entity_id, snapshot_json, created_at
+		FROM revisions
+		ORDER BY created_at DESC
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []models.Revision
+	for rows.Next() {
+		r, err := scanRevision(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, r)
+	}
+	return list, rows.Err()
 }

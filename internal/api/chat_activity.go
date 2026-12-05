@@ -47,12 +47,36 @@ func (s *Server) chatActivity(project string, jobs []models.RenderJob) map[strin
 			continue
 		}
 		item := map[string]any{"id": op.ID, "kind": op.Kind, "status": op.Status, "scene_id": op.SceneID, "updated_at": op.UpdatedAt, "diagnostic_hint": recoveryHint(op.Error)}
-		if op.Kind == "storyboard_audit" {
-			var result struct{ Status string }
-			if json.Unmarshal(op.ResultJSON, &result) == nil {
-				switch result.Status {
+		var opMeta struct {
+			Status     string `json:"status"`
+			Phase      string `json:"phase"`
+			Stage      string `json:"stage"`
+			Step       int    `json:"step"`
+			TotalSteps int    `json:"total_steps"`
+			Checkpoint string `json:"checkpoint"`
+			ScriptID   string `json:"script_id"`
+		}
+		if len(op.ResultJSON) > 0 && json.Unmarshal(op.ResultJSON, &opMeta) == nil {
+			if opMeta.Phase != "" {
+				item["phase"] = opMeta.Phase
+			}
+			if opMeta.Stage != "" {
+				item["stage"] = opMeta.Stage
+			}
+			if opMeta.Step > 0 {
+				item["step"] = opMeta.Step
+				item["total_steps"] = opMeta.TotalSteps
+			}
+			if opMeta.Checkpoint != "" {
+				item["checkpoint"] = opMeta.Checkpoint
+			}
+			if opMeta.ScriptID != "" {
+				item["script_id"] = opMeta.ScriptID
+			}
+			if op.Kind == "storyboard_audit" {
+				switch opMeta.Status {
 				case "matched", "repaired", "needs_repair", "needs_attention":
-					item["visual_verdict"] = result.Status
+					item["visual_verdict"] = opMeta.Status
 				}
 			}
 		}

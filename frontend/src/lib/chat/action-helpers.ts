@@ -46,8 +46,54 @@ export const EDITOR_PANELS: Record<string, { label: string; help: string; panel:
 };
 
 export const ACTION_LABELS: Record<string, string> = {
+  create_character: 'Add character',
   update_character: 'Save changes',
+  delete_character: 'Delete character',
+  generate_character_bible: 'Generate character bible',
+  assign_voice: 'Assign voice',
+  auto_assign_voices: 'Auto-assign voices',
+  update_voice_preferences: 'Update voice preferences',
+  manage_scene_cast: 'Update scene cast',
+  manage_asset_link: 'Update asset link',
   generate_script: 'Create story & references',
+  insert_scenes: 'Add scenes',
+  create_scene: 'Add scene',
+  update_scene: 'Update scene',
+  update_scene_production: 'Update video & transitions',
+  split_scene: 'Split scene',
+  merge_scenes: 'Merge scenes',
+  duplicate_scene: 'Duplicate scene',
+  rename_episode: 'Rename episode',
+  conversationalize_scenes: 'Conversationalize dialogue',
+  create_shot: 'Add shot',
+  update_shot: 'Update shot',
+  split_shot: 'Split shot',
+  merge_shots: 'Merge shots',
+  duplicate_shot: 'Duplicate shot',
+  delete_shot: 'Delete shot',
+  reorder_shots: 'Reorder shots',
+  reorder_scenes: 'Reorder scenes',
+  update_spoken_lines: 'Update spoken lines',
+  fit_script_duration: 'Fit dialogue to duration',
+  tweak_asset: 'Tweak image',
+  update_asset: 'Save asset details',
+  review_asset: 'Update asset review',
+  regenerate_asset: 'Regenerate asset',
+  recognise_asset: 'Inspect asset with AI',
+  delete_asset: 'Delete asset',
+  select_storyboard: 'Select scene photo',
+  delete_episode: 'Delete episode',
+  delete_output: 'Delete take',
+  select_take: 'Select alternate take',
+  run_selfcheck: 'Run visual/audio check',
+  accept_selfcheck: 'Accept check item',
+  undo_edit: 'Undo recent edit',
+  cancel_op: 'Stop running operation',
+  cancel_render_job: 'Cancel render job',
+  steer_op: 'Steer running operation',
+  update_settings: 'Update project settings',
+  update_style: 'Update project style',
+  update_brand: 'Update studio brand',
   generate_image: 'Generate image',
   generate_character_reference: 'Generate character reference',
   generate_character_references: 'Make pictures for all characters',
@@ -57,9 +103,13 @@ export const ACTION_LABELS: Record<string, string> = {
   generate_scenes: 'Expand scene',
   generate_shots: 'Generate shots',
   storyboard: 'Make scene image',
+  generate_storyboards: 'Make all scene photos',
   set_scene_background: 'Apply background',
   audit_storyboard: 'Run visual audit',
   render_scene: 'Render scene',
+  render_scenes: 'Render episode scenes',
+  finish_video: 'Finish episode video',
+  resync_export: 'Resync & re-export video',
   render_shot: 'Render shot',
   retry_render: 'Fix & re-render',
   generate_assets: 'Generate assets',
@@ -70,38 +120,36 @@ export const ACTION_LABELS: Record<string, string> = {
   plan_assets: 'Suggest assets',
   fit_script: 'Fit script to clips',
   repair_clip_speech: 'Write shorter lines',
-  ai_edit: 'AI edit'
+  ai_edit: 'AI edit',
+  edit_timeline: 'Update timeline edit',
+  generate_captions: 'Generate captions from script',
+  localize_captions: 'Translate captions',
+  generate_voiceover: 'Generate voiceover tracks',
+  accept_ai_edit: 'Accept AI edit proposal',
+  discard_ai_edit: 'Discard AI edit proposal',
+  listen_composition: 'Listen to composition',
+  export_composition: 'Export composition',
+  set_music: 'Update episode music',
+  clear_failed_videos: 'Clear failed renders',
+  set_sound_mode: 'Set sound mode',
+  open_editor: 'Open video editor',
+  open_voices: 'Open voices',
+  watch_videos: 'Open videos',
+  open_settings: 'Open settings',
+  check_video: 'Check video status',
+  stop_waiting: 'Stop waiting for render',
+  switch_video_service: 'Switch video service'
 };
 
-// Free steps the assistant carries out itself in Auto (Review images) mode.
-export const AUTO_FREE = new Set(['refine_scene', 'refine_shot', 'generate_shots', 'plan_assets', 'set_scene_background']);
-// Opening picture prep steps run automatically in Auto (Review images) mode, pausing before video.
-export const AUTO_PREP = new Set(['generate_character_references', 'generate_character_reference', 'storyboard']);
 // Free steps the user asked for in words: they start by themselves in every mode.
 export const AUTO_ASKED = new Set(['approve_clips']);
-// Paid steps that start by themselves only in Full auto.
-export const AUTO_FULL = new Set([
-  'replace_real_people',
-  'approve_clips',
-  'make_voice_tracks',
-  'generate_character_references',
-  'generate_character_reference',
-  'generate_scenes',
-  'storyboard',
-  'audit_storyboard',
-  'generate_assets',
-  'render_scene',
-  'render_shot',
-  'retry_render',
-  'generate_image',
-  'style_ingest',
-  'fit_script',
-  'repair_clip_speech'
-]);
 
 export const SCENE_SELECT_ACTIONS = [
   'generate_scenes',
   'generate_shots',
+  'create_shot',
+  'delete_shot',
+  'reorder_shots',
   'audit_storyboard',
   'storyboard',
   'render_scene',
@@ -115,7 +163,7 @@ export const SCENE_SELECT_ACTIONS = [
   'make_voice_tracks'
 ] as const;
 
-export const needsShot = (action: string) => action === 'render_shot' || action === 'refine_shot';
+export const needsShot = (action: string) => action === 'render_shot' || action === 'refine_shot' || action === 'delete_shot';
 
 export function videoOptionLabel(o: ChatOptions['outputs'][number]): string {
   const file = o.video?.split('/').pop();

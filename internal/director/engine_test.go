@@ -198,6 +198,33 @@ printf '%s\n' \
 	}
 }
 
+func TestPhase3AgyMaxEffortIndependentValidationAndErrorEvents(t *testing.T) {
+	if !ValidEffort("agy", "max") {
+		t.Fatal("expected agy to accept max effort")
+	}
+
+	// Independent model/effort validation: invalid effort does not strip a valid model, and vice versa.
+	argsModel, _, err := turnArgs(Request{Engine: "claude", Model: "claude-sonnet-4-5", Effort: "bogus", Prompt: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argsModel, " ")
+	if !strings.Contains(joined, "--model claude-sonnet-4-5") || strings.Contains(joined, "--effort") {
+		t.Fatalf("unexpected independent model args: %v", argsModel)
+	}
+
+	// Non-result agy error events fail cleanly with their message.
+	dir := t.TempDir()
+	executable := filepath.Join(dir, "agy")
+	script := "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"event\":\"init\",\"conversation_id\":\"c1\"}' '{\"event\":\"error\",\"error\":\"quota exceeded\"}'\n"
+	if err := os.WriteFile(executable, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&Runner{Agy: executable}).Run(context.Background(), Request{Engine: "agy", Workspace: dir, Prompt: "hi"}, func(string) error { return nil }); err == nil || !strings.Contains(err.Error(), "quota exceeded") {
+		t.Fatalf("expected error from agy error event, got %v", err)
+	}
+}
+
 func TestParseAgyModelsStripsEffortSuffixAndDeduplicates(t *testing.T) {
 	raw := "\nFetching available models...\n" +
 		"gemini-4-neon-high\tGemini 4 Neon (High)\n" +

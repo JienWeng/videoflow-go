@@ -75,6 +75,8 @@ export function rejectionKey(
         action?: string;
         scene_id?: string | null;
         character_id?: string | null;
+        shot_id?: string | null;
+        asset_id?: string | null;
         output_id?: string | null;
         script_id?: string | null;
         scene_ids?: string[];
@@ -87,6 +89,8 @@ export function rejectionKey(
   const target =
     intent?.scene_id ||
     intent?.character_id ||
+    intent?.shot_id ||
+    intent?.asset_id ||
     intent?.output_id ||
     intent?.script_id ||
     (intent?.scene_ids?.length === 1 ? intent.scene_ids[0] : '') ||

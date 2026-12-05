@@ -87,6 +87,39 @@ func (d *DB) UpdateRenderJob(j *models.RenderJob) error {
 	return err
 }
 
+// UpdateRenderJobIfNotCanceled persists worker progress/results without overwriting a
+// render job that has already been marked canceled.
+func (d *DB) UpdateRenderJobIfNotCanceled(j *models.RenderJob) (bool, error) {
+	now := time.Now().UTC()
+	j.UpdatedAt = now
+	result, err := d.conn.Exec(`
+		UPDATE render_jobs
+		SET status = ?, stage = ?, progress = ?, provider_job_id = ?, response_json = ?, error = ?, model = ?, provider = ?, provider_endpoint = ?, request_json = ?, updated_at = ?
+		WHERE id = ? AND status != ?
+	`, j.Status, j.Stage, j.Progress, j.ProviderJobID, string(j.ResponseJSON), j.Error, j.Model, j.Provider, j.ProviderEndpoint, string(j.RequestJSON), now, j.ID, models.StatusCanceled)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+// CancelRenderJob transitions an unsubmitted pending or active polling job to canceled
+// without clearing provider_job_id or overwriting an in-flight submission/reconciliation job.
+func (d *DB) CancelRenderJob(id, reason string) (bool, error) {
+	now := time.Now().UTC()
+	result, err := d.conn.Exec(`
+		UPDATE render_jobs
+		SET status = ?, stage = ?, error = ?, updated_at = ?
+		WHERE id = ? AND status IN (?, ?) AND coalesce(stage, '') != 'submitting'
+	`, models.StatusCanceled, models.StatusCanceled, reason, now, id, models.StatusPending, models.StatusRunning)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
 func (d *DB) ListPendingRenderJobs() ([]models.RenderJob, error) {
 	return d.listRenderJobsQuery(`SELECT ` + renderJobColumns + ` FROM render_jobs WHERE status IN ('pending', 'running') ORDER BY created_at ASC`)
 }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { editOutputHref } from '$lib/editor/links';
+  import { editHref, editOutputHref } from '$lib/editor/links';
   /**
    * Cmd/Ctrl+K command palette — the keyboard-first way around the Studio.
    *
@@ -151,7 +151,7 @@
 
     out.push({id:'nav-sessions',label:'AI setup',hint:'connect your AI and choose models',group:'Go to',icon:SlidersHorizontal,href:'/settings#ai'});
     out.push({id:'nav-voices',label:'Voices',hint:'a voice for each character',group:'Go to',icon:Users,href:'/voices'});
-    out.push({id:'nav-composition',label:'Edit video',hint:'timeline, captions, music and export',group:'Go to',icon:Film,href:'/?view=edit'});
+    out.push({id:'nav-composition',label:'Edit video',hint:'timeline, captions, music and export',group:'Go to',icon:Film,href:editHref});
 
     // --- Entities from the graph ----------------------------------------
     const nodes = graph?.nodes ?? [];

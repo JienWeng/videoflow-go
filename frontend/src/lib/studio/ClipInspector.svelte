@@ -152,6 +152,10 @@
           step="0.1"
           bind:value={draft.clips[selIndex].duration}
           oninput={() => {
+            const c = draft.clips[selIndex];
+            if (c.transition_duration && c.transition_duration > c.duration) {
+              c.transition_duration = Math.max(0.1, Math.min(2, Math.floor(c.duration * 100) / 100));
+            }
             fitLength();
             invalidate();
           }}
@@ -170,6 +174,79 @@
         />
       </label>
     </div>
+    <div class="grid grid-cols-2 gap-2">
+      <label class={labelCls}>
+        Speed · {(draft.clips[selIndex].speed || 1).toFixed(2)}×
+        <input
+          class={fieldCls}
+          type="number"
+          min="0.5"
+          max="2"
+          step="0.05"
+          value={draft.clips[selIndex].speed || 1}
+          oninput={e => {
+            const raw = Number(e.currentTarget.value);
+            const clamped = Number.isFinite(raw) ? Math.max(0.5, Math.min(2, raw)) : 1;
+            const c = draft.clips[selIndex];
+            c.speed = clamped;
+            if ((c.original_duration ?? 0) > 0) {
+              const maxDur = Math.max(0.1, ((c.original_duration ?? 0) - (c.trim || 0)) / clamped);
+              if (c.duration > maxDur) {
+                c.duration = Math.floor(maxDur * 100) / 100;
+                if (c.transition_duration && c.transition_duration > c.duration) {
+                  c.transition_duration = Math.max(0.1, Math.min(2, Math.floor(c.duration * 100) / 100));
+                }
+              }
+            }
+            fitLength();
+            invalidate();
+          }}
+        />
+      </label>
+      <label class={labelCls}>
+        Transition in
+        <select
+          class={fieldCls}
+          value={draft.clips[selIndex].transition || 'none'}
+          onchange={e => {
+            const v = e.currentTarget.value as '' | 'none' | 'crossfade' | 'fade_black';
+            const c = draft.clips[selIndex];
+            c.transition = v === 'none' ? '' : v;
+            if (v === 'none') {
+              c.transition_duration = undefined;
+            } else if (!c.transition_duration || c.transition_duration > c.duration) {
+              c.transition_duration = Math.max(0.1, Math.min(0.5, Math.floor(c.duration * 100) / 100));
+            }
+            invalidate();
+          }}
+        >
+          <option value="none">Cut (none)</option>
+          <option value="crossfade">Crossfade</option>
+          <option value="fade_black">Fade through black</option>
+        </select>
+      </label>
+    </div>
+    {#if draft.clips[selIndex].transition === 'crossfade' || draft.clips[selIndex].transition === 'fade_black'}
+      <label class={labelCls}>
+        Transition duration (s)
+        <input
+          class={fieldCls}
+          type="number"
+          min="0.1"
+          max={Math.min(2, draft.clips[selIndex].duration || 2)}
+          step="0.1"
+          value={draft.clips[selIndex].transition_duration ?? 0.5}
+          oninput={e => {
+            const raw = Number(e.currentTarget.value);
+            const maxTd = Math.max(0.1, Math.min(2, draft.clips[selIndex].duration || 2));
+            draft.clips[selIndex].transition_duration = Number.isFinite(raw)
+              ? Math.max(0.1, Math.min(maxTd, raw))
+              : Math.min(0.5, maxTd);
+            invalidate();
+          }}
+        />
+      </label>
+    {/if}
     <div class="flex flex-wrap gap-1">
       <Button size="sm" variant="outline" onclick={splitSelected}><Scissors class="size-3.5" />Split</Button>
       <Button size="sm" variant="outline" onclick={duplicateSelected}><Copy class="size-3.5" />Duplicate</Button>
@@ -356,6 +433,29 @@
         />
       </label>
     </div>
+    <label class={labelCls}>
+      Speed · {(draft.audio[selIndex].speed || 1).toFixed(2)}×
+      <input
+        class={fieldCls}
+        type="number"
+        min="0.5"
+        max="2"
+        step="0.05"
+        value={draft.audio[selIndex].speed || 1}
+        oninput={e => {
+          const raw = Number(e.currentTarget.value);
+          const clamped = Number.isFinite(raw) ? Math.max(0.5, Math.min(2, raw)) : 1;
+          const a = draft.audio[selIndex];
+          a.speed = clamped;
+          if ((a.original_duration ?? 0) > 0) {
+            const maxDur = Math.max(0.1, ((a.original_duration ?? 0) - (a.trim || 0)) / clamped);
+            if (a.duration > maxDur) a.duration = Math.floor(maxDur * 100) / 100;
+          }
+          fitLength();
+          invalidate();
+        }}
+      />
+    </label>
     <div class="flex gap-1">
       <Button size="sm" variant="outline" onclick={splitSelected}><Scissors class="size-3.5" />Split</Button>
       <Button size="sm" variant="ghost" class="text-destructive" onclick={deleteSelected}>
@@ -390,7 +490,9 @@
           ? 'Timed to when it is heard in the clip.'
           : draft.captions[selIndex].timing === 'voice'
             ? 'Timed to its voice line.'
-            : 'Estimated from the shot.'}
+            : draft.captions[selIndex].timing === 'imported'
+              ? 'Imported from SRT/VTT subtitles.'
+              : 'Estimated from the shot.'}
       </p>
     {/if}
     <div class="grid grid-cols-2 gap-2">

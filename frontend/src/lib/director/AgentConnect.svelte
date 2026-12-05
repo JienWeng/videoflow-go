@@ -18,7 +18,8 @@
   type AuthState = { signed_in?: boolean; login?: Login | null };
   let { engines = [], highlight = '', onchange = () => {} }: { engines?: Engine[]; highlight?: string; onchange?: () => void } = $props();
 
-  const NAMES: Record<string, string> = { codex: 'Codex', claude: 'Claude Code', agy: 'Gemini (AGY)' };
+  import { DIRECTOR_ENGINE_NAMES } from './session-state';
+  const NAMES = DIRECTOR_ENGINE_NAMES;
   const ACCOUNTS: Record<string, string> = {
     codex: 'ChatGPT account',
     claude: 'Claude account (Pro or Max)',

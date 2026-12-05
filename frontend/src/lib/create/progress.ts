@@ -52,39 +52,31 @@ export function creationProgress(
   const rendering = status === 'rendering' || stages.includes('render');
   if (status === 'completed' && rendering) completed.add('render');
   const stopped = ['failed', 'reconciliation_required'].includes(status);
-  const characterReview = status === 'awaiting_character_review';
-  const review = ['awaiting_reference_review', 'ready_to_render'].includes(status) || characterReview;
-  const next = characterReview
-    ? 'visuals'
-    : review
+  const review = ['awaiting_reference_review', 'ready_to_render'].includes(status);
+  const next = review
+    ? 'render'
+    : rendering
       ? 'render'
-      : rendering
-        ? 'render'
-        : steps.find(step => !completed.has(step.key))?.key ?? 'review';
+      : steps.find(step => !completed.has(step.key))?.key ?? 'review';
   return {
     noStoryboards,
     completed,
     stopped,
     review,
-    characterReview,
     current: next,
     rendering,
     title: stopped
       ? 'Your story needs attention'
-      : characterReview
-        ? automaticAssets
-          ? 'Your story references are ready'
-          : 'Your character references are ready'
-        : review
-          ? noStoryboards
-            ? 'Your story is ready for video'
-            : 'Your storyboard is ready'
-          : status === 'completed'
-            ? rendering
-              ? 'Your video is ready'
-              : 'Your story is ready'
-            : rendering
-              ? 'Rendering your scene clips'
-              : 'Bringing your story to life'
+      : review
+        ? noStoryboards
+          ? 'Your story is ready for video'
+          : 'Your storyboard is ready'
+        : status === 'completed'
+          ? rendering
+            ? 'Your video is ready'
+            : 'Your story is ready'
+          : rendering
+            ? 'Rendering your scene clips'
+            : 'Bringing your story to life'
   };
 }

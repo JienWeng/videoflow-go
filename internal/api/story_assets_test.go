@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -57,40 +56,6 @@ func TestStoryAssetReuseWithoutProviderAndRejectsForeignID(t *testing.T) {
 	unchanged, _ := s.database.GetAsset(asset.ID)
 	if string(unchanged.MetadataJSON) != string(asset.MetadataJSON) {
 		t.Fatal("reuse changed locked identity")
-	}
-}
-
-func TestExcludeStoryAssetRetainsLibraryAndFencesContinuation(t *testing.T) {
-	s := routerServer(t, func(w http.ResponseWriter, r *http.Request) { t.Fatal("no paid calls") })
-	s.router.Post("/videos/generate/{id}/assets/exclude", s.handleExcludeStoryAsset)
-	project, _ := s.database.GetActiveProjectID()
-	asset := &models.Asset{ProjectID: &project, Type: "prop", Name: "Collar"}
-	s.database.CreateAsset(asset)
-	scene := &models.Scene{ProjectID: &project, Title: "Home", SceneJSON: []byte(`{"story_asset_ids":["` + asset.ID + `"],"keep":true}`), AssetIDsJSON: []byte(`["` + asset.ID + `"]`)}
-	s.database.CreateScene(scene)
-	state := storyContinuation{ProjectID: project, SceneIDs: []string{scene.ID}, AssetReferences: []string{asset.ID}, Status: "awaiting_character_review"}
-	raw, _ := json.Marshal(state)
-	op := &models.Op{ProjectID: &project, Kind: "video_generation", Status: "succeeded", ResultJSON: raw}
-	s.database.CreateOp(op)
-	response := call(t, s, "POST", "/videos/generate/"+op.ID+"/assets/exclude", `{"asset_id":"`+asset.ID+`"}`)
-	if response.Code != 200 {
-		t.Fatal(response.Code, response.Body.String())
-	}
-	saved, _ := s.database.GetScene(scene.ID)
-	if len(sceneStoryAssetIDs(saved)) != 0 || !strings.Contains(string(saved.SceneJSON), `"keep":true`) {
-		t.Fatal("scene bindings not safely removed", string(saved.SceneJSON))
-	}
-	if _, err := s.database.GetAsset(asset.ID); err != nil {
-		t.Fatal("library image deleted", err)
-	}
-	claimed, err := s.database.ClaimStoryContinuation(op.ID, project, raw)
-	if err != nil || claimed {
-		t.Fatal("stale continuation passed", err)
-	}
-	other, _ := s.database.CreateProject("Other", "")
-	s.database.ActivateProject(other.ID)
-	if response = call(t, s, "POST", "/videos/generate/"+op.ID+"/assets/exclude", `{"asset_id":"`+asset.ID+`"}`); response.Code != 404 {
-		t.Fatal("cross-project exclusion", response.Code)
 	}
 }
 

@@ -185,9 +185,10 @@ func (s *Server) handleSelectRenderOutput(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleGetRenderJob(w http.ResponseWriter, r *http.Request) {
+	projectID, pErr := s.activeProjectID(r.Context())
 	id := chi.URLParam(r, "id")
 	job, err := s.database.GetRenderJob(id)
-	if err != nil {
+	if pErr != nil || err != nil || job.ProjectID == nil || *job.ProjectID != projectID {
 		http.Error(w, "job not found", http.StatusNotFound)
 		return
 	}
@@ -206,12 +207,13 @@ func (s *Server) handleResubmitJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) resubmitRenderJob(w http.ResponseWriter, r *http.Request, jobID string) {
+	projectID, pErr := s.activeProjectID(r.Context())
 	job, err := s.database.GetRenderJob(jobID)
-	if err != nil {
+	if pErr != nil || err != nil || job.ProjectID == nil || *job.ProjectID != projectID {
 		http.Error(w, "job not found", 404)
 		return
 	}
-	if job.Status != models.StatusFailed && job.Status != models.StatusSucceeded {
+	if job.Status != models.StatusFailed && job.Status != models.StatusSucceeded && job.Status != models.StatusCanceled {
 		http.Error(w, "Wait for the active job, or reconcile an uncertain provider submission before retrying", 409)
 		return
 	}
@@ -261,9 +263,14 @@ func (s *Server) handleRetryOutput(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDownloadOutput(w http.ResponseWriter, r *http.Request) {
+	projectID, pErr := s.activeProjectID(r.Context())
 	outputID := chi.URLParam(r, "id")
 	output, err := s.database.GetRenderOutput(outputID)
 	if err != nil {
+		http.Error(w, "output not found", 404)
+		return
+	}
+	if job, jErr := s.database.GetRenderJob(output.RenderJobID); pErr != nil || jErr != nil || job.ProjectID == nil || *job.ProjectID != projectID {
 		http.Error(w, "output not found", 404)
 		return
 	}

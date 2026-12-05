@@ -73,7 +73,7 @@ func TestRemoteGuidedReviewNeverQueuesVideo(t *testing.T) {
 			w.WriteHeader(500)
 		}
 	})
-	r := call(t, s, "POST", "/videos/generate", `{"idea":"Ocean wave","scene_count":1,"target_duration":1,"aspect_ratio":"16:9","review_before_render":true}`)
+	r := call(t, s, "POST", "/videos/generate", `{"idea":"Ocean wave","scene_count":1,"target_duration":1,"aspect_ratio":"16:9"}`)
 	if r.Code != 202 {
 		t.Fatal(r.Code, r.Body.String())
 	}

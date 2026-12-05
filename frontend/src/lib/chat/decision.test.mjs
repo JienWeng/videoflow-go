@@ -37,6 +37,8 @@ import { rejectionKey, decisionLabel } from './decision.ts';
 test('a dismissed proposal is kept under its action and target', () => {
   assert.equal(rejectionKey({ action: 'render_scene', scene_id: 'scene_1a2b' }), 'rejected:render_scene:scene_1a2b');
   assert.equal(rejectionKey({ action: 'update_character', character_id: 'char 9' }), 'rejected:update_character:char_9');
+  assert.equal(rejectionKey({ action: 'delete_shot', shot_id: 'shot_42' }), 'rejected:delete_shot:shot_42');
+  assert.equal(rejectionKey({ action: 'tweak_asset', asset_id: 'asset_7' }), 'rejected:tweak_asset:asset_7');
   assert.equal(rejectionKey({ action: 'render_scenes', scene_ids: ['a', 'b'] }), 'rejected:render_scenes:project');
   assert.equal(rejectionKey({ action: 'generate_script' }), 'rejected:generate_script:project');
   for (const intent of [undefined, null, { action: 'unknown' }, { action: 'Bad Action' }]) assert.equal(rejectionKey(intent), '');
