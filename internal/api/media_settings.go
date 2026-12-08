@@ -18,6 +18,12 @@ func (s *Server) mediaCatalogClient(provider, model string) (providers.MediaClie
 		return providers.NewFalClientAt("", providers.FalURL, model), nil
 	case "byteplus":
 		return providers.NewBytePlusClientAt("", providers.BytePlusURL), nil
+	case "custom":
+		key, endpoint, _, err := s.routes().Credentials("custom")
+		if err != nil && endpoint == "" {
+			return providers.NewCustomMediaClient("", "", model), nil
+		}
+		return providers.NewCustomMediaClient(key, endpoint, model), nil
 	default:
 		if providers.VideoHost(provider) {
 			return providers.NewHostClient(provider, "", costs.HostByName(provider).URL), nil
@@ -33,7 +39,7 @@ func (s *Server) prepareMediaSettings(ctx context.Context, body map[string]any) 
 		if raw, ok := body[providerKey]; ok {
 			var valid bool
 			provider, valid = raw.(string)
-			if !valid || (provider != "openrouter" && provider != "fal" && provider != "byteplus" && provider != "gemini" && provider != "openai" && !providers.VideoHost(provider)) || (kind == "image" && (provider == "byteplus" || providers.VideoHost(provider))) || (kind == "video" && provider == "openai") {
+			if !valid || (provider != "openrouter" && provider != "fal" && provider != "byteplus" && provider != "gemini" && provider != "openai" && provider != "custom" && !providers.VideoHost(provider)) || (kind == "image" && (provider == "byteplus" || providers.VideoHost(provider))) || (kind == "video" && provider == "openai") {
 				return fmt.Errorf("unsupported %s provider", kind)
 			}
 			// OpenAI is picked automatically whenever its key is saved; choosing it by hand only

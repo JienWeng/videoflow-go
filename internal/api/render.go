@@ -5,14 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 
+	"videoflow-go/internal/composition"
 	"videoflow-go/internal/db"
 	"videoflow-go/internal/models"
 	"videoflow-go/internal/providers"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 func (s *Server) handleRenderFromShot(w http.ResponseWriter, r *http.Request) {
@@ -20,6 +25,10 @@ func (s *Server) handleRenderFromShot(w http.ResponseWriter, r *http.Request) {
 		SceneID    string `json:"scene_id"`
 		ShotID     string `json:"shot_id"`
 		NewVersion bool   `json:"new_version"`
+		Provider   string `json:"provider,omitempty"`
+		Model      string `json:"model,omitempty"`
+		Resolution string `json:"resolution,omitempty"`
+		Seed       *int64 `json:"seed,omitempty"`
 	}
 	if err := decodeJSON(w, r, &body, 0); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
@@ -59,14 +68,21 @@ func (s *Server) handleRenderFromShot(w http.ResponseWriter, r *http.Request) {
 
 	stage := "submitted"
 	progress := "Queued from shot"
-	reqBytes, _ := json.Marshal(map[string]any{"prompt": shot.Prompt})
+	reqMap := map[string]any{"prompt": shot.Prompt}
+	if res := strings.ToLower(strings.TrimSpace(body.Resolution)); res != "" && res != "auto" {
+		reqMap["resolution"] = res
+	}
+	if body.Seed != nil {
+		reqMap["seed"] = *body.Seed
+	}
+	reqBytes, _ := json.Marshal(reqMap)
 
 	job := &models.RenderJob{
 		ProjectID:   &projectID,
 		SceneID:     &body.SceneID,
 		ShotID:      &body.ShotID,
-		Provider:    "",
-		Model:       "",
+		Provider:    strings.TrimSpace(body.Provider),
+		Model:       strings.TrimSpace(body.Model),
 		Status:      models.StatusPending,
 		Stage:       &stage,
 		Progress:    &progress,
@@ -222,11 +238,42 @@ func (s *Server) resubmitRenderJob(w http.ResponseWriter, r *http.Request, jobID
 		http.Error(w, "This kind of clip (made directly from reference pictures, videos and audio) is no longer available, so it cannot be made again. Make a scene and render it instead.", 410)
 		return
 	}
+	var overrides struct {
+		Provider   string `json:"provider,omitempty"`
+		Model      string `json:"model,omitempty"`
+		Resolution string `json:"resolution,omitempty"`
+		Seed       *int64 `json:"seed,omitempty"`
+	}
+	if err := decodeOptionalJSON(w, r, &overrides, 0); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
 	// Explicit retry starts a new generation; only restart reconciliation reuses the upstream ID.
 	stage, progress := "submitted", "Retry queued"
 	fresh := &models.RenderJob{ProjectID: job.ProjectID, SceneID: job.SceneID, ShotID: job.ShotID, Provider: job.Provider, ProviderEndpoint: job.ProviderEndpoint, Model: job.Model, Status: models.StatusPending, Stage: &stage, Progress: &progress, RequestJSON: job.RequestJSON}
 	if fresh.Provider == "" {
 		fresh.Provider = "openrouter"
+	}
+	if ov := strings.TrimSpace(overrides.Provider); ov != "" && ov != fresh.Provider {
+		fresh.Provider = ov
+		fresh.ProviderEndpoint = ""
+	}
+	if ov := strings.TrimSpace(overrides.Model); ov != "" {
+		fresh.Model = ov
+	}
+	if res := strings.ToLower(strings.TrimSpace(overrides.Resolution)); res != "" || overrides.Seed != nil {
+		var reqDoc map[string]any
+		if json.Unmarshal(fresh.RequestJSON, &reqDoc) == nil && reqDoc != nil {
+			if res == "auto" {
+				delete(reqDoc, "resolution")
+			} else if res != "" {
+				reqDoc["resolution"] = res
+			}
+			if overrides.Seed != nil {
+				reqDoc["seed"] = *overrides.Seed
+			}
+			fresh.RequestJSON = voiceJSON(reqDoc)
+		}
 	}
 	var frozen map[string]json.RawMessage
 	_ = json.Unmarshal(fresh.RequestJSON, &frozen) // an unreadable request has no frozen director context
@@ -348,4 +395,110 @@ func (s *Server) handleDeleteRenderJob(w http.ResponseWriter, r *http.Request) {
 	s.removeStoragePaths(paths)
 	s.broker.Publish(map[string]any{"type": "job_updated", "project_id": projectID})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleBindVideoAsset(w http.ResponseWriter, r *http.Request) {
+	projectID, err := s.activeProjectID(r.Context())
+	if err != nil {
+		http.Error(w, "no active project", http.StatusBadRequest)
+		return
+	}
+	sceneID := chi.URLParam(r, "id")
+	scene, err := s.database.GetScene(sceneID)
+	if err != nil || scene.ProjectID == nil || *scene.ProjectID != projectID {
+		http.Error(w, "scene not found", http.StatusNotFound)
+		return
+	}
+	var body struct {
+		AssetID   string `json:"asset_id"`
+		UnitIndex int    `json:"unit_index"`
+	}
+	if err := decodeJSON(w, r, &body, 0); err != nil || strings.TrimSpace(body.AssetID) == "" || body.UnitIndex < 0 {
+		http.Error(w, "asset_id is required", http.StatusBadRequest)
+		return
+	}
+	asset, err := s.database.GetAsset(strings.TrimSpace(body.AssetID))
+	if err != nil || asset.ProjectID == nil || *asset.ProjectID != projectID {
+		http.Error(w, "asset not found", http.StatusNotFound)
+		return
+	}
+	if mediaKindForPath(asset.FilePath) != "video" {
+		http.Error(w, "selected asset must be a video (MP4, MOV, or WebM)", http.StatusBadRequest)
+		return
+	}
+	fullPath, err := s.storagePath(asset.FilePath)
+	if err != nil {
+		http.Error(w, "video file is unavailable", http.StatusBadRequest)
+		return
+	}
+	dur := float64(scene.Duration)
+	if probed, _, _, _, probeErr := composition.Probe(r.Context(), fullPath); probeErr == nil && probed > 0 {
+		dur = probed
+	} else if s.mediaEngine().ProbeAvailable() {
+		if probed, probeErr := s.mediaEngine().ProbeDuration(r.Context(), fullPath); probeErr == nil && probed > 0 {
+			dur = probed
+		}
+	}
+	durInt := max(1, int(math.Round(dur)))
+
+	unitPayload := renderUnit{Index: body.UnitIndex, Count: 1, Length: scene.Duration, Duration: durInt}
+	planID := ""
+	if plan, pErr := s.sceneProductionPlan(r.Context(), scene); pErr == nil && len(plan.Units) > 0 {
+		planID = plan.ID
+		if body.UnitIndex < len(plan.Units) {
+			unitPayload = plan.Units[body.UnitIndex]
+		} else {
+			unitPayload.Count = len(plan.Units)
+			unitPayload.Key = fmt.Sprintf("%s:%d", plan.ID, body.UnitIndex)
+		}
+	}
+	reqMap := map[string]any{
+		"source":      "upload",
+		"asset_id":    asset.ID,
+		"duration":    durInt,
+		"render_unit": unitPayload,
+	}
+	if planID != "" {
+		reqMap["render_plan_id"] = planID
+	}
+	stage, progress := "done", "Uploaded video bound as scene take"
+	job := &models.RenderJob{
+		ProjectID:   &projectID,
+		SceneID:     &scene.ID,
+		Provider:    "upload",
+		Model:       "uploaded-video",
+		Status:      models.StatusSucceeded,
+		Stage:       &stage,
+		Progress:    &progress,
+		RequestJSON: voiceJSON(reqMap),
+	}
+	if err := s.database.CreateRenderJob(job); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	var thumbRel *string
+	if s.mediaEngine().Available() {
+		thumbName := "thumb-" + job.ID + "-" + uuid.New().String()[:6] + ".jpg"
+		thumbDir := filepath.Join(s.cfg.StorageRoot, "thumbnails")
+		if os.MkdirAll(thumbDir, 0755) == nil {
+			thumbFull := filepath.Join(thumbDir, thumbName)
+			if s.mediaEngine().ExtractVideoThumbnail(r.Context(), fullPath, thumbFull, 640) == nil {
+				rel := filepath.ToSlash(filepath.Join("storage", "thumbnails", thumbName))
+				thumbRel = &rel
+			}
+		}
+	}
+	out := &models.RenderOutput{
+		RenderJobID:   job.ID,
+		VideoPath:     asset.FilePath,
+		ThumbnailPath: thumbRel,
+		QAJSON:        json.RawMessage(`{"approved":true,"source":"upload"}`),
+		Selected:      true,
+	}
+	if err := s.database.CreateRenderOutputAndSelect(out); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.broker.Publish(map[string]any{"type": "job_updated", "job_id": job.ID, "output_id": out.ID, "scene_id": scene.ID, "project_id": projectID})
+	writeJSON(w, http.StatusCreated, map[string]any{"job": job, "output": out})
 }

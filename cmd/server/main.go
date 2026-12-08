@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -66,6 +68,7 @@ func main() {
 	server := api.NewServer(cfg, database, broker, workers, agentsEngine, mediaEngine)
 	workers.ReconcilePending()
 	defer server.Close()
+	go sweepStaleWorkspaces(cfg.DatabasePath)
 	addr := net.JoinHostPort(*bindHost, fmt.Sprint(cfg.Port))
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -116,4 +119,30 @@ func main() {
 		_ = httpServer.Close()
 	}
 	log.Println("VideoFlow Go backend stopped.")
+}
+
+func sweepStaleWorkspaces(dbPath string) {
+	root := filepath.Join(filepath.Dir(dbPath), ".videoflow-agent-workspaces")
+	cutoff := time.Now().Add(-2 * time.Hour)
+	projects, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, proj := range projects {
+		if !proj.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(root, proj.Name()))
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "ai-edit-") {
+				continue
+			}
+			if info, statErr := entry.Info(); statErr == nil && info.ModTime().Before(cutoff) {
+				_ = os.RemoveAll(filepath.Join(root, proj.Name(), entry.Name()))
+			}
+		}
+	}
 }

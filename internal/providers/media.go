@@ -9,10 +9,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-
+	"strconv"
 	"strings"
 	"time"
 )
+
+// VideoCanceler is optionally implemented by video providers that support upstream cancellation.
+type VideoCanceler interface {
+	CancelVideo(ctx context.Context, id string) error
+}
 
 // MediaClient is the server's canonical media boundary; text stays on OpenRouter.
 type MediaClient interface {
@@ -109,6 +114,27 @@ func (c *mediaHTTP) request(ctx context.Context, method, path string, payload an
 	return c.requestBody(ctx, method, path, "application/json", body)
 }
 
+func parseRetryAfter(raw string) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(raw); err == nil {
+		if secs < 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if at, err := http.ParseTime(raw); err == nil {
+		d := time.Until(at)
+		if d < 0 {
+			return 0
+		}
+		return d
+	}
+	return 0
+}
+
 func (c *mediaHTTP) requestBody(ctx context.Context, method, path, contentType string, body io.Reader) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
@@ -148,7 +174,7 @@ func (c *mediaHTTP) requestBody(ctx context.Context, method, path, contentType s
 		if len(message) > keep {
 			message = message[:keep]
 		}
-		return nil, &HTTPError{Provider: c.provider, Status: res.StatusCode, Message: message}
+		return nil, &HTTPError{Provider: c.provider, Status: res.StatusCode, Message: message, RetryAfter: parseRetryAfter(res.Header.Get("Retry-After"))}
 	}
 	return data, nil
 }
@@ -164,6 +190,9 @@ func mediaCatalog(provider, modality string) []Model {
 				m.Durations = append(m.Durations, n)
 			}
 			m.Resolutions = []string{"480p", "720p"}
+			if id == BytePlusVideoModel || strings.Contains(id, "seedance-2.5") || id == "bytedance/seedance-2.0/image-to-video" {
+				m.Resolutions = append(m.Resolutions, "1080p")
+			}
 			m.GenerateAudio = true
 			if frames {
 				m.FrameImages = []string{"first_frame", "last_frame"}
@@ -194,9 +223,86 @@ func mediaCatalog(provider, modality string) []Model {
 	}
 	return models
 }
+
+// ValidCustomModelSlug reports whether a user-supplied model ID is syntactically safe for
+// building provider request paths without path traversal or retired-model bypasses.
+func ValidCustomModelSlug(id string) bool {
+	if id == "" || len(id) > 200 || id == RetiredFalReferenceVideoModel {
+		return false
+	}
+	if strings.HasPrefix(id, "/") || strings.HasSuffix(id, "/") || strings.Contains(id, "..") {
+		return false
+	}
+	if strings.ContainsAny(id, " \t\r\n?#\\%") {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < 0x20 || id[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func isOpenRouterOnlyNamespace(id string) bool {
+	for _, prefix := range []string{"google/", "openai/", "anthropic/", "meta-llama/", "x-ai/", "mistralai/", "qwen/", "deepseek/"} {
+		if strings.HasPrefix(strings.ToLower(id), prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func catalogModel(provider, id, kind string) (*Model, error) {
+	if provider == "fal" && kind == "video" && id == RetiredFalReferenceVideoModel {
+		return nil, ErrRetiredClip
+	}
 	for _, m := range mediaCatalog(provider, kind) {
 		if m.ID == id {
+			return &m, nil
+		}
+	}
+	if !ValidCustomModelSlug(id) {
+		return nil, fmt.Errorf("%s model %q is not a supported %s endpoint", provider, id, kind)
+	}
+	switch provider {
+	case "fal":
+		if !strings.Contains(id, "/") || isOpenRouterOnlyNamespace(id) {
+			return nil, fmt.Errorf("%s model %q is not a supported %s endpoint", provider, id, kind)
+		}
+		m := Model{ID: id, Name: id}
+		m.Architecture.Output = []string{kind}
+		m.Architecture.Input = []string{"text"}
+		if kind == "video" {
+			for n := 4; n <= 15; n++ {
+				m.Durations = append(m.Durations, n)
+			}
+			m.AspectRatios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", "4:5", "21:9"}
+			m.Resolutions = []string{"480p", "720p", "1080p"}
+			m.GenerateAudio = true
+			if !strings.HasSuffix(id, "/text-to-video") {
+				m.FrameImages = []string{"first_frame", "last_frame"}
+				m.Architecture.Input = append(m.Architecture.Input, "image")
+			}
+			return &m, nil
+		}
+		if kind == "image" {
+			m.AspectRatios = []string{"auto", "21:9", "16:9", "3:2", "4:3", "5:4", "1:1", "4:5", "3:4", "2:3", "9:16"}
+			m.Architecture.Input = append(m.Architecture.Input, "image")
+			m.SupportedParameters, _ = json.Marshal(map[string]any{"aspect_ratio": map[string]any{"type": "enum", "values": m.AspectRatios}, "input_references": map[string]any{"type": "range", "min": 1, "max": 14}})
+			return &m, nil
+		}
+	case "byteplus":
+		if kind == "video" && !strings.Contains(id, "/") {
+			m := Model{ID: id, Name: id, GenerateAudio: true}
+			m.Architecture.Output = []string{"video"}
+			m.Architecture.Input = []string{"text", "image"}
+			m.AspectRatios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", "4:5", "21:9"}
+			for n := 4; n <= 15; n++ {
+				m.Durations = append(m.Durations, n)
+			}
+			m.Resolutions = []string{"480p", "720p", "1080p"}
+			m.FrameImages = []string{"first_frame", "last_frame"}
 			return &m, nil
 		}
 	}
@@ -291,5 +397,5 @@ func videoBytes(ctx context.Context, c MediaClient, id string, index int, base s
 	if index < 0 || index >= len(urls) {
 		return nil, fmt.Errorf("provider returned no downloadable video")
 	}
-	return publicMedia(ctx, urls[index], 64<<20, base)
+	return publicMedia(ctx, urls[index], 200<<20, base)
 }

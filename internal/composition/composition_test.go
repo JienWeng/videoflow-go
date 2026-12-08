@@ -321,3 +321,40 @@ func TestValidateManifestAndTransitionCSS(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveDeduplicatesSharedMediaAcrossClipsAndVerifies(t *testing.T) {
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared.mp4")
+	if err := os.WriteFile(shared, []byte("shared-video-bytes-0123456789"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sources := map[string]string{
+		"out-a": shared,
+		"out-b": shared,
+	}
+	m := Manifest{
+		Version:  1,
+		Width:    720,
+		Height:   1280,
+		FPS:      24,
+		Duration: 6,
+		Clips: []Clip{
+			{ID: "c1", AssetID: "out-a", Start: 0, Duration: 3, OriginalDuration: 3, Speed: 1},
+			{ID: "c2", AssetID: "out-b", Start: 3, Duration: 3, OriginalDuration: 3, Speed: 1},
+		},
+	}
+	rev, err := Save(root, "project", m, sources)
+	if err != nil {
+		t.Fatalf("Save with shared source failed: %v", err)
+	}
+	loaded, err := Load(root, "project", rev)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if loaded.Clips[0].Path != loaded.Clips[1].Path {
+		t.Fatalf("expected shared assets to resolve to identical content-addressed path: %s vs %s", loaded.Clips[0].Path, loaded.Clips[1].Path)
+	}
+	if err := Verify(filepath.Join(root, "project", rev), loaded); err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
+}

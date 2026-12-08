@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setScopedProjectId } from './api.ts';
 import { subscribeJobs } from './sse.ts';
 
 class FakeEventSource {
@@ -111,5 +112,21 @@ test('subscribeJobs triggers fallback polling after repeated failures and recove
     globalThis.setTimeout = prevSetTimeout;
     globalThis.setInterval = prevSetInterval;
     globalThis.clearInterval = prevClearInterval;
+  }
+});
+
+test('subscribeJobs appends project_id query parameter when scoped project is set', () => {
+  const prevES = globalThis.EventSource;
+  FakeEventSource.instances = [];
+  globalThis.EventSource = FakeEventSource;
+  try {
+    setScopedProjectId('proj_sse_9');
+    const unsub = subscribeJobs(() => {});
+    assert.equal(FakeEventSource.instances.length, 1);
+    assert.match(FakeEventSource.instances[0].url, /\/events\?project_id=proj_sse_9$/);
+    unsub();
+  } finally {
+    setScopedProjectId(null);
+    globalThis.EventSource = prevES;
   }
 });

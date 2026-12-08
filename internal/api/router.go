@@ -57,6 +57,7 @@ type Server struct {
 	paidRequests        chan struct{}
 	operationSlots      chan struct{}
 	compositionSlots    chan struct{}
+	listenSlots         chan struct{}
 	aiEditSlots         chan struct{}
 }
 
@@ -74,7 +75,8 @@ func NewServer(
 		ctx:            ctx, cancel: cancel,
 		paidRequests:     make(chan struct{}, 3),
 		operationSlots:   make(chan struct{}, 3),
-		compositionSlots: make(chan struct{}, 1),
+		compositionSlots: make(chan struct{}, 2),
+		listenSlots:      make(chan struct{}, 1),
 		aiEditSlots:      make(chan struct{}, 1),
 		autopilotOps:     map[string]string{},
 		selfCheckUsed:    map[string][]time.Time{},
@@ -167,7 +169,7 @@ func (s *Server) useMiddleware() {
 	s.router.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   []string{"http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173", "http://127.0.0.1:4173"},
 		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token", "Idempotency-Key"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token", "Idempotency-Key", "X-Project-Id"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
@@ -190,8 +192,19 @@ func (s *Server) registerServiceRoutes() {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	dbOK := s.database != nil && s.database.Ping() == nil
+	_, storageErr := os.Stat(s.cfg.StorageRoot)
+	storageOK := storageErr == nil
+	statusText := "ok"
+	code := http.StatusOK
+	if !dbOK || !storageOK {
+		statusText = "degraded"
+		code = http.StatusServiceUnavailable
+	}
 	resp := map[string]interface{}{
-		"status":         "ok",
+		"status":         statusText,
+		"db_ready":       dbOK,
+		"storage_ready":  storageOK,
 		"media_ready":    s.media.Available(),
 		"missing_keys":   s.missingKeys(),
 		"image_provider": func() string { p, _ := s.routes().MediaSelection("image"); return p }(),
@@ -201,7 +214,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"video_model":    s.routes().MediaModel("video"),
 		"server":         "videoflow-go-v1",
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, code, resp)
 }
 
 var mediaProviderEnvKey = map[string]string{
@@ -210,6 +223,7 @@ var mediaProviderEnvKey = map[string]string{
 	"gemini":   "GEMINI_API_KEY",
 	"openai":   "OPENAI_API_KEY",
 	"argolink": "ARGOLINK_API_KEY",
+	"custom":   "CUSTOM_API_KEY",
 }
 
 // missingKeys names the API keys the selected image, reference and video services still need.
@@ -287,8 +301,11 @@ func (s *Server) registerSceneRoutes() {
 	s.router.Post("/scenes/{id}/render", s.handleRenderScene)
 	s.router.Get("/scenes/{id}/production", s.handleProductionPlan)
 	s.router.Put("/scenes/{id}/production", s.handleProductionPlan)
+	s.router.Get("/scenes/{id}/prompt-preview", s.handleScenePromptPreview)
+	s.router.Post("/scenes/{id}/bind-video-asset", s.handleBindVideoAsset)
 	s.router.Get("/scenes/{id}/voice-tracks", s.handleSceneVoiceTracks)
 	s.router.Post("/scenes/{id}/voice-tracks", s.handleSceneVoiceTracks)
+	s.router.Post("/scenes/{id}/voice-track/upload", s.handleUploadSceneVoiceTrack)
 	s.router.Get("/sound-mode", s.handleSoundMode)
 	s.router.Put("/sound-mode", s.handleSoundMode)
 	s.router.Post("/scenes/{id}/storyboard/audit", s.handleStoryboardAudit)
@@ -473,7 +490,13 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush() // the page learns the stream is open without waiting for the first message
-	ch := s.broker.Subscribe()
+	projectFilter := strings.TrimSpace(r.URL.Query().Get("project_id"))
+	if projectFilter != "" {
+		if _, err := s.database.GetProject(projectFilter); err != nil {
+			projectFilter = ""
+		}
+	}
+	ch := s.broker.SubscribeProject(projectFilter)
 	defer s.broker.Unsubscribe(ch)
 
 	ticker := time.NewTicker(15 * time.Second)

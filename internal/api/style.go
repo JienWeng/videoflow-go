@@ -122,6 +122,9 @@ func (s *Server) propagateStyleToScenes(projectID, stylePrompt string) {
 	}
 	for i := range scenes {
 		sc := &scenes[i]
+		if sceneProduction(sc).StyleLocked {
+			continue
+		}
 		b := sceneBrief(sc)
 		b.Style = stylePrompt
 		b.CreativePreset = nil

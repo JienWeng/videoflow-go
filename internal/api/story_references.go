@@ -260,7 +260,8 @@ func (s *Server) storyboardStory(ctx context.Context, scenes []models.Scene, ski
 		if skipChained && samePlace {
 			continue
 		}
-		if i > 0 {
+		sameStyle := i == 0 || strings.TrimSpace(s.sceneVisualStyle(&scenes[i-1])) == strings.TrimSpace(s.sceneVisualStyle(scene))
+		if i > 0 && (sameStyle || sceneProduction(scene).Transition == "last_frame") {
 			if frame, fromClip := s.previousScenePicture(sceneCtx, &scenes[i-1]); frame != "" {
 				note := styleContinuityNote(scenes[i-1].Title, fromClip)
 				if samePlace {

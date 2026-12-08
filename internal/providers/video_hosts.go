@@ -73,6 +73,19 @@ func (c *HostClient) Model(ctx context.Context, id, kind string) (*Model, error)
 			return &models[i], nil
 		}
 	}
+	if kind == "video" && ValidCustomModelSlug(id) && !strings.Contains(id, "/") {
+		m := Model{ID: id, Name: c.host.Label + " · " + id, GenerateAudio: true}
+		m.Architecture.Output, m.Architecture.Input = []string{"video"}, []string{"text", "image"}
+		m.AspectRatios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", "4:5", "21:9"}
+		for n := 4; n <= 15; n++ {
+			m.Durations = append(m.Durations, n)
+		}
+		m.Resolutions = []string{"480p", "720p", "1080p"}
+		m.FrameImages = []string{"first_frame", "last_frame"}
+		m.ReferenceImages = c.host.References
+		m.ReferenceAudios = c.host.Voices
+		return &m, nil
+	}
 	return nil, fmt.Errorf("%s does not offer %s model %q", c.host.Label, kind, id)
 }
 
@@ -213,6 +226,9 @@ func (c *HostClient) CreateVideo(ctx context.Context, p map[string]any) (string,
 	}
 	if audio := p["generate_audio"]; audio != nil {
 		body["generate_audio"] = audio
+	}
+	if seed := p["seed"]; seed != nil {
+		body["seed"] = seed
 	}
 	if first != "" {
 		body["start_image"] = map[string]string{"url": first}

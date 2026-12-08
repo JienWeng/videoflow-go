@@ -30,7 +30,8 @@
     personality: '',
     visual_rules: '',
     voice_rules: '',
-    sample_dialogue: ''
+    sample_dialogue: '',
+    authorized_talent: false
   });
   const dirty = $derived(!!character && JSON.stringify(form) !== baseline);
   protectDraft(() => dirty);
@@ -43,7 +44,8 @@
       personality: c.personality ?? '',
       visual_rules: (c.visual_rules_json ?? []).join('\n'),
       voice_rules: (c.voice_rules_json ?? []).join('\n'),
-      sample_dialogue: c.sample_dialogue ?? ''
+      sample_dialogue: c.sample_dialogue ?? '',
+      authorized_talent: !!c.authorized_talent
     };
     baseline = JSON.stringify(form);
   }
@@ -89,7 +91,8 @@
           personality: form.personality,
           visual_rules_json: rules(form.visual_rules),
           voice_rules_json: rules(form.voice_rules),
-          sample_dialogue: form.sample_dialogue.trim()
+          sample_dialogue: form.sample_dialogue.trim(),
+          authorized_talent: form.authorized_talent
         })
       );
       toast.success('Character saved.');
@@ -218,6 +221,13 @@
               id="character-dialogue"
               rows={3}
               bind:value={form.sample_dialogue}/></div>
+            <label class="flex items-start gap-2 rounded-md border border-border p-3 text-sm">
+              <input type="checkbox" class="mt-1 accent-primary" bind:checked={form.authorized_talent}/>
+              <span>
+                <span class="font-medium">Authorized real talent</span>
+                <span class="block text-xs text-muted-foreground">Keep real person name and likeness; skip automated fictional stand-in substitution.</span>
+              </span>
+            </label>
           </fieldset>
           <div class="flex flex-wrap items-center gap-3 border-t border-border pt-5"><Button
             type="submit"

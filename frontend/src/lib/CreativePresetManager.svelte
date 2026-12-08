@@ -1,7 +1,7 @@
 <script lang="ts">
   import { errorMessage } from './errors';
   import { onMount } from 'svelte';
-  import { API_BASE, get } from '$lib/api';
+  import { API_BASE, get, projectHeaders } from '$lib/api';
   type Preset = { id: string; name: string; description: string; style_prompt: string; guidance: Record<string, string> };
   type Pack = { id: string; name: string; version: string; author?: string; license?: string; presets: Preset[] };
   let catalog: { presets: Preset[]; packs: { pack: Pack; hash: string }[]; built_in_count: number } | null = $state(null);
@@ -23,7 +23,7 @@
   async function request(path: string, method: string, body?: unknown, hash = '') {
     const r = await fetch(API_BASE + path, {
       method,
-      headers: { 'Content-Type': 'application/json', ...(hash ? { 'If-Match': hash } : {}) },
+      headers: projectHeaders({ 'Content-Type': 'application/json', ...(hash ? { 'If-Match': hash } : {}) }),
       ...(body ? { body: JSON.stringify(body) } : {})
     });
     if (!r.ok) throw new Error(await r.text());

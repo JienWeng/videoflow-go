@@ -33,6 +33,7 @@ var presetCatalog = map[string]providerPresetInfo{
 	"gemini":     {Label: "Google Gemini", Protocol: "media", URL: providers.GeminiURL, DefaultModel: providers.GeminiImageModel, SuggestedModels: geminiModelIDs(), EnvKey: "GEMINI_API_KEY"},
 	"byteplus":   {Label: "BytePlus ModelArk (Seedance)", Protocol: "video", URL: providers.BytePlusURL, DefaultModel: providers.BytePlusVideoModel, SuggestedModels: []string{providers.BytePlusVideoModel}, EnvKey: "BYTEPLUS_API_KEY"},
 	"openrouter": {Label: "OpenRouter", Protocol: "chat", URL: providers.OpenRouterURL, DefaultModel: "openai/gpt-4o-mini", SuggestedModels: []string{"openai/gpt-4o-mini", "meta-llama/llama-3.3-70b-instruct"}, EnvKey: "OPENROUTER_API_KEY"},
+	"custom":     {Label: "Custom (OpenAI-compatible)", Protocol: "media", URL: "", DefaultModel: "custom-video", SuggestedModels: []string{"custom-video", "custom-image"}, EnvKey: "CUSTOM_API_KEY"},
 }
 
 func geminiModelIDs() []string {
@@ -67,7 +68,7 @@ func init() {
 	}
 }
 
-var presetOrder = []string{"fal", "openai", "gemini", "openrouter", "byteplus", "fish", "elevenlabs"}
+var presetOrder = []string{"fal", "openai", "gemini", "openrouter", "byteplus", "custom", "fish", "elevenlabs"}
 
 func maskKey(raw string) string {
 	if raw == "" {
@@ -87,16 +88,18 @@ func (s *Server) effectiveProviderKey(name string) (key string, baseURL *string,
 
 func (s *Server) handleGetAppSettings(w http.ResponseWriter, r *http.Request) {
 	appSettings := map[string]interface{}{
-		"default_aspect_ratio":   "9:16",
-		"default_video_provider": "fal",
-		"default_image_provider": "fal",
-		"default_scene_duration": 5.0,
-		"dialogue_language":      "English",
-		"self_check_mode":        "balanced",
-		"image_model":            s.cfg.OpenRouterImageModel,
-		"ref_image_model":        s.cfg.OpenRouterImageModel,
-		"video_model":            s.cfg.OpenRouterVideoModel,
-		"render_negatives":       []string{"blurry", "low quality", "distorted", "watermark"},
+		"default_aspect_ratio":     "9:16",
+		"default_resolution":       "auto",
+		"default_video_provider":   "fal",
+		"default_image_provider":   "fal",
+		"default_scene_duration":   5.0,
+		"dialogue_language":        "English",
+		"self_check_mode":          "balanced",
+		"image_model":              s.cfg.OpenRouterImageModel,
+		"ref_image_model":          s.cfg.OpenRouterImageModel,
+		"video_model":              s.cfg.OpenRouterVideoModel,
+		"render_negatives":         []string{"blurry", "low quality", "distorted", "watermark"},
+		"video_fallback_providers": []string{},
 	}
 
 	// Overlay any keys stored in app_settings table
@@ -117,7 +120,7 @@ func (s *Server) handleGetAppSettings(w http.ResponseWriter, r *http.Request) {
 	appSettings["ref_image_model"] = s.routes().MediaModel("reference")
 	appSettings["video_model"] = videoModel
 	prefs := map[string]map[string]string{}
-	for _, provider := range []string{"fal", "gemini", "openrouter", "byteplus"} {
+	for _, provider := range []string{"fal", "gemini", "openrouter", "byteplus", "custom"} {
 		prefs[provider] = map[string]string{}
 		for _, kind := range []string{"image", "reference", "video"} {
 			prefs[provider][kind] = s.routes().Setting(routing.MediaPreferenceKey(provider, kind), s.routes().DefaultMediaModel(provider, kind))
@@ -125,6 +128,7 @@ func (s *Server) handleGetAppSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	appSettings["media_model_preferences"] = prefs
 	appSettings["all_text_local"] = true
+	appSettings["allow_custom_endpoints"] = s.cfg.AllowCustomEndpoints || providers.CustomEndpointsEnabled()
 	writeJSON(w, http.StatusOK, appSettings)
 }
 
@@ -159,6 +163,47 @@ func (s *Server) handlePutAppSettings(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Scene duration must be an integer between 1 and 120 seconds", 400)
 			return
 		}
+	}
+	if raw, ok := body["default_resolution"]; ok {
+		value, valid := raw.(string)
+		if !valid {
+			http.Error(w, "default_resolution must be a string", 400)
+			return
+		}
+		trimmed := strings.ToLower(strings.TrimSpace(value))
+		if trimmed == "" {
+			trimmed = "auto"
+		}
+		switch trimmed {
+		case "auto", "480p", "720p", "1080p", "4k":
+		default:
+			http.Error(w, "default_resolution must be auto, 480p, 720p, 1080p, or 4k", 400)
+			return
+		}
+		body["default_resolution"] = trimmed
+	}
+	if raw, ok := body["video_fallback_providers"]; ok {
+		values, valid := raw.([]any)
+		if !valid {
+			http.Error(w, "video_fallback_providers must be a list of provider names", 400)
+			return
+		}
+		clean := make([]string, 0, len(values))
+		for _, v := range values {
+			name, okStr := v.(string)
+			name = strings.TrimSpace(name)
+			switch {
+			case !okStr || name == "":
+				http.Error(w, "video_fallback_providers must contain non-empty provider names", 400)
+				return
+			case name == "fal" || name == "byteplus" || name == "gemini" || name == "openrouter" || name == "argolink" || name == "custom":
+				clean = append(clean, name)
+			default:
+				http.Error(w, "unsupported video fallback provider "+name, 400)
+				return
+			}
+		}
+		body["video_fallback_providers"] = clean
 	}
 	if raw, ok := body["render_negatives"]; ok {
 		values, valid := raw.([]any)
@@ -289,7 +334,11 @@ func (s *Server) handlePutProviderConfig(w http.ResponseWriter, r *http.Request)
 		}
 		return "openrouter"
 	}(), *body.BaseURL) {
-		http.Error(w, "Use the official endpoint for this provider", 400)
+		msg := "Use the official endpoint for this provider"
+		if name == "custom" || s.cfg.AllowCustomEndpoints || providers.CustomEndpointsEnabled() {
+			msg = "Enter a valid HTTPS endpoint URL (or enable VIDEOFLOW_ALLOW_CUSTOM_ENDPOINTS for private/HTTP endpoints)"
+		}
+		http.Error(w, msg, 400)
 		return
 	}
 	keyStr, _, _, err := s.database.GetProviderSecret(name)
@@ -363,7 +412,7 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "error": nil, "latency_ms": 0, "checked": "key", "credentials_verified": false, "generation_tested": false, "message": fmt.Sprintf("%s has no free way to re-check %s, so VideoFlow cleared the lock. The next real request will test it.", label, reason)})
 		return
 	}
-	if name == "openai" || name == "gemini" || name == "fal" || name == "byteplus" || name == "fish" || name == "elevenlabs" {
+	if name == "openai" || name == "gemini" || name == "fal" || name == "byteplus" || name == "fish" || name == "elevenlabs" || name == "custom" {
 		_, _, _, err := s.routes().Credentials(name)
 		var message any
 		if err != nil {
@@ -393,7 +442,7 @@ func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("modality") == "" {
 		if name == "fal" || name == "gemini" {
 			modality = "image"
-		} else if name == "byteplus" || providers.VideoHost(name) {
+		} else if name == "byteplus" || name == "custom" || providers.VideoHost(name) {
 			modality = "video"
 		}
 	}
@@ -424,7 +473,7 @@ func (s *Server) handleVerifyModel(w http.ResponseWriter, r *http.Request) {
 	if body.Modality == "" {
 		body.Modality = "text"
 		name := chi.URLParam(r, "name")
-		if name == "byteplus" || providers.VideoHost(name) {
+		if name == "byteplus" || name == "custom" || providers.VideoHost(name) {
 			body.Modality = "video"
 		} else if name == "gemini" {
 			body.Modality = "image"

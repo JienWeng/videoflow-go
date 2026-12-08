@@ -86,11 +86,60 @@ function formatDetail(detail: unknown): string {
 
 export type RequestOptions = { signal?: AbortSignal };
 
+const TAB_PROJECT_KEY = 'videoflow.tab.project_id';
+let scopedProjectId: string | null = null;
+const projectSubscribers = new Set<(id: string | null) => void>();
+
+export function getScopedProjectId(): string | null {
+  if (scopedProjectId) return scopedProjectId;
+  try {
+    const stored = globalThis.sessionStorage?.getItem(TAB_PROJECT_KEY);
+    if (stored) {
+      scopedProjectId = stored;
+      return stored;
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+export function setScopedProjectId(id: string | null): void {
+  const next = id?.trim() || null;
+  if (next === scopedProjectId) return;
+  scopedProjectId = next;
+  try {
+    if (next) globalThis.sessionStorage?.setItem(TAB_PROJECT_KEY, next);
+    else globalThis.sessionStorage?.removeItem(TAB_PROJECT_KEY);
+  } catch {
+    /* ignore */
+  }
+  for (const fn of [...projectSubscribers]) {
+    try {
+      fn(next);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export function onScopedProjectChange(fn: (id: string | null) => void): () => void {
+  projectSubscribers.add(fn);
+  return () => projectSubscribers.delete(fn);
+}
+
+export function projectHeaders(extra?: Record<string, string>): Record<string, string> {
+  const pid = getScopedProjectId();
+  return { ...(pid ? { 'X-Project-Id': pid } : {}), ...(extra ?? {}) };
+}
+
 function request<T>(method: string, path: string, body?: unknown, options?: RequestOptions): Promise<T> {
+  const headers = projectHeaders(body === undefined ? undefined : { 'Content-Type': 'application/json' });
   return fetch(`${API_BASE}${path}`, {
     method,
     ...(options?.signal ? { signal: options.signal } : {}),
-    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    ...(Object.keys(headers).length ? { headers } : {}),
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
   }).then(r => handle<T>(r));
 }
 
@@ -117,14 +166,15 @@ export function get<T = unknown>(path: string, options?: RequestOptions): Promis
   if (options?.signal) {
     return request<T>('GET', path, undefined, options).then(val => cloneValue(val));
   }
-  const existing = inFlightGet.get(path);
+  const scopeKey = `${getScopedProjectId() ?? ''}:${path}`;
+  const existing = inFlightGet.get(scopeKey);
   if (existing) {
     return existing.then(val => cloneValue(val as T));
   }
   const req = request<T>('GET', path).finally(() => {
-    inFlightGet.delete(path);
+    inFlightGet.delete(scopeKey);
   });
-  inFlightGet.set(path, req);
+  inFlightGet.set(scopeKey, req);
   return req.then(val => cloneValue(val));
 }
 
@@ -156,7 +206,10 @@ async function localPost<T>(path: string, body?: unknown, options?: RequestOptio
   const response = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
     ...(options?.signal ? { signal: options.signal } : {}),
-    headers: { ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }), 'Idempotency-Key': key },
+    headers: projectHeaders({
+      ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }),
+      'Idempotency-Key': key
+    }),
     body: payload
   });
   try {
@@ -178,12 +231,15 @@ export const patch = <T = unknown>(path: string, body: unknown, options?: Reques
 export const del = <T = unknown>(path: string, body?: unknown, options?: RequestOptions): Promise<T> =>
   request<T>('DELETE', path, body, options);
 
-export const upload = <T = unknown>(path: string, form: FormData, options?: RequestOptions): Promise<T> =>
-  fetch(`${API_BASE}${path}`, {
+export const upload = <T = unknown>(path: string, form: FormData, options?: RequestOptions): Promise<T> => {
+  const headers = projectHeaders();
+  return fetch(`${API_BASE}${path}`, {
     method: 'POST',
+    ...(Object.keys(headers).length ? { headers } : {}),
     body: form,
     ...(options?.signal ? { signal: options.signal } : {})
   }).then(r => handle<T>(r));
+};
 
 export type ApplyChatPlanResponse = {
   applied_count: number;

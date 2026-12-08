@@ -122,6 +122,10 @@ func (s *Server) makeStandIns(ctx context.Context, project string, cast []models
 	}
 	facts := []castFact{}
 	for _, c := range cast {
+		if c.AuthorizedTalent {
+			done[c.ID] = true
+			continue
+		}
 		if !done[c.ID] {
 			facts = append(facts, castFact{c.ID, c.Name, clip(c.Description, 600), clip(c.Appearance, 600)})
 		}
@@ -441,8 +445,8 @@ func (s *Server) handleStandIns(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		same := func() error {
-			if active, e := s.database.GetActiveProjectID(); e != nil || active != project {
-				return fmt.Errorf("the open project changed; reopen it and ask again")
+			if _, e := s.database.GetProject(project); e != nil {
+				return fmt.Errorf("this project is no longer available")
 			}
 			return nil
 		}

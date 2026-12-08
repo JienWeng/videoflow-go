@@ -30,9 +30,9 @@ var falPlatformURL = "https://api.fal.ai/v1"
 func (s *Server) registerCostRoutes() {
 	s.router.Get("/costs", s.handleCosts)
 	s.router.Get("/costs/estimate", s.handleCostEstimate)
-	providers.OnTextCost = func(model string, tokens, dollars float64) {
-		project, err := s.database.GetActiveProjectID()
-		if err != nil {
+	providers.OnTextCostCtx = func(ctx context.Context, model string, tokens, dollars float64) {
+		project, err := s.activeProjectID(ctx)
+		if err != nil || project == "" {
 			return
 		}
 		_ = s.database.RecordCost(db.CostEntry{Ref: "text:" + uuid.New().String()[:12], ProjectID: project, Category: "text", Provider: "openrouter", Model: model, Label: "Picture and reference analysis", Quantity: tokens, Unit: "tokens", Amount: dollars, Basis: costs.Metered})
@@ -116,7 +116,7 @@ type costGroup struct {
 }
 
 var costLabels = map[string]string{"video": "Video clips", "image": "Pictures", "voice": "Voice", "text": "Text analysis"}
-var serviceLabels = map[string]string{"fal": "fal.ai", "openai": "OpenAI", "gemini": "Google Gemini", "fish": "Fish Audio", "elevenlabs": "ElevenLabs", "openrouter": "OpenRouter", "codex": "Codex", "claude": "Claude Code", "agy": "Gemini (AGY)", "byteplus": "BytePlus"}
+var serviceLabels = map[string]string{"fal": "fal.ai", "openai": "OpenAI", "gemini": "Google Gemini", "fish": "Fish Audio", "elevenlabs": "ElevenLabs", "openrouter": "OpenRouter", "codex": "Codex", "claude": "Claude Code", "agy": "Gemini (AGY)", "byteplus": "BytePlus", "custom": "Custom provider"}
 
 func serviceLabel(provider string) string {
 	if l := serviceLabels[provider]; l != "" {

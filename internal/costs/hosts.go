@@ -49,18 +49,18 @@ type Host struct {
 // Prices were read from each service's public pricing page on 19 Nov 2026, or from the
 // comparison supplied by the user where a page gave no per-second figure.
 var Hosts = []Host{
-	{Name: "argolink", Label: "ArgoLink", URL: "https://argolink.io/v1", EnvKey: "ARGOLINK_API_KEY", References: 9, Voices: 3, Checked: "argolink.io model page",
+	{Name: "argolink", Label: "ArgoLink", URL: "https://argolink.io/v1", EnvKey: "ARGOLINK_API_KEY", References: 9, Voices: 3, Checked: "argolink.io model page", DefaultResolution: "720p",
 		Models: map[string]string{"seedance-2.0": "seedance-2.0", "seedance-2.0-fast": "seedance-2.0-fast", "seedance-2.0-mini": "seedance-2.0-mini", "seedance-2.5": "seedance-2.5", "seedance-2.5-flash": "seedance-2.5-flash"},
 		PerSecond: map[string]map[string]float64{"seedance-2.0": {"480p": 0.0598, "720p": 0.129, "1080p": 0.318}, "seedance-2.0-fast": {"480p": 0.0478, "720p": 0.103},
 			"seedance-2.0-mini": {"480p": 0.0299, "720p": 0.0643}, "seedance-2.5": {"480p": 0.0874, "720p": 0.196, "1080p": 0.483}, "seedance-2.5-flash": {"480p": 0.0572, "720p": 0.129}}},
-	{Name: "byteplus", Label: "BytePlus (official)", URL: "https://ark.ap-southeast.bytepluses.com/api/v3", EnvKey: "BYTEPLUS_API_KEY", Checked: "official token rate, as passed through by OpenRouter",
+	{Name: "byteplus", Label: "BytePlus (official)", URL: "https://ark.ap-southeast.bytepluses.com/api/v3", EnvKey: "BYTEPLUS_API_KEY", Checked: "official token rate, as passed through by OpenRouter", DefaultResolution: "720p",
 		Models:    map[string]string{"seedance-2.0": "dreamina-seedance-2-0-260128", "seedance-2.0-fast": "dreamina-seedance-2-0-fast-260128"},
 		TokenRate: map[string]float64{"seedance-2.0": 0.007, "seedance-2.0-fast": 0.0056}},
-	{Name: "openrouter", Label: "OpenRouter", URL: "https://openrouter.ai/api/v1", EnvKey: "OPENROUTER_API_KEY", Checked: "openrouter.ai live price feed",
+	{Name: "openrouter", Label: "OpenRouter", URL: "https://openrouter.ai/api/v1", EnvKey: "OPENROUTER_API_KEY", Checked: "openrouter.ai live price feed", DefaultResolution: "720p",
 		Models: map[string]string{"seedance-2.0": "bytedance/seedance-2.0", "seedance-2.0-fast": "bytedance/seedance-2.0-fast", "seedance-2.0-mini": "bytedance/seedance-2.0-mini",
 			"seedance-2.5": "bytedance/seedance-2.5", "seedance-2.5-flash": "bytedance/seedance-2.5-flash"},
 		TokenRate: map[string]float64{"seedance-2.0": 0.007, "seedance-2.0-fast": 0.0056, "seedance-2.0-mini": 0.0035, "seedance-2.5": 0.0107, "seedance-2.5-flash": 0.007}},
-	{Name: "fal", Label: "fal.ai", URL: "https://queue.fal.run", EnvKey: "FAL_KEY", Checked: "fal.ai price list",
+	{Name: "fal", Label: "fal.ai", URL: "https://queue.fal.run", EnvKey: "FAL_KEY", Checked: "fal.ai price list", DefaultResolution: "720p",
 		Models: map[string]string{"seedance-2.0": "bytedance/seedance-2.0/image-to-video", "seedance-2.0-fast": "bytedance/seedance-2.0/fast/image-to-video",
 			"seedance-2.0-mini": "bytedance/seedance-2.0/mini/image-to-video", "seedance-2.5": "bytedance/seedance-2.5/image-to-video"},
 		TokenRate: map[string]float64{"seedance-2.0": 0.014, "seedance-2.0-fast": 0.0112, "seedance-2.0-mini": 0.007, "seedance-2.5": 0.0214}},

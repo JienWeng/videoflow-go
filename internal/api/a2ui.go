@@ -360,7 +360,7 @@ func (run *a2uiRun) cardResult(ctx context.Context, outcome map[string]any) (any
 // one marks the state for a recompute; the op is also read every few seconds in case
 // the bus dropped its op_done.
 func (run *a2uiRun) followOp(ctx context.Context, opID string) (*models.Op, *chatTurnError) {
-	events := run.s.broker.Subscribe()
+	events := run.s.broker.SubscribeProject(run.projectID)
 	defer run.s.broker.Unsubscribe(events)
 	read := func() (*models.Op, *chatTurnError) {
 		op, err := run.s.database.GetOp(opID)

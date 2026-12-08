@@ -1,4 +1,4 @@
-import { API_BASE } from './api.ts';
+import { API_BASE, getScopedProjectId, onScopedProjectChange } from './api.ts';
 
 /** Any event from /events: render-job events carry job_id, background-op events carry op_id. */
 export type StreamEvent = {
@@ -62,7 +62,13 @@ function connect() {
     startFallbackPolling();
     return;
   }
-  es = new ES(`${API_BASE}/events`);
+  const pid = getScopedProjectId();
+  const qs = pid ? `?project_id=${encodeURIComponent(pid)}` : '';
+  es = new ES(`${API_BASE}/events${qs}`);
+  es.onopen = () => {
+    retries = 0;
+    stopFallbackPolling();
+  };
   es.onmessage = (ev) => {
     retries = 0;
     stopFallbackPolling();
@@ -84,16 +90,31 @@ function connect() {
     es?.close();
     es = null;
     if (listeners.size === 0) return;
-    if (++retries > 3) {
+    retries++;
+    if (retries >= 3) {
       startFallbackPolling();
-    } else if (!reconnectTimer) {
+    }
+    if (!reconnectTimer) {
+      const delay = Math.min(30000, 1000 * 2 ** Math.min(retries - 1, 5));
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
         connect();
-      }, 1000 * retries);
+      }, delay);
     }
   };
 }
+
+onScopedProjectChange(() => {
+  if (listeners.size === 0) return;
+  es?.close();
+  es = null;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  retries = 0;
+  connect();
+});
 
 function teardownIfUnused() {
   if (listeners.size > 0) return;

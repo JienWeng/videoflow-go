@@ -21,7 +21,7 @@ import (
 	"videoflow-go/internal/providers"
 )
 
-const referenceLimit = 50 << 20
+const referenceLimit = 500 << 20
 
 var metaTag = regexp.MustCompile(`(?is)<meta\s+[^>]+>`)
 var metaAttribute = regexp.MustCompile(`(?is)([a-z_:]+)\s*=\s*(?:"([^"]*)"|'([^']*)')`)

@@ -13,6 +13,7 @@ import (
 	"time"
 	"videoflow-go/internal/models"
 	"videoflow-go/internal/providers"
+	"videoflow-go/internal/routing"
 	"videoflow-go/internal/speech"
 )
 
@@ -30,6 +31,16 @@ type productionSettings struct {
 	// "next_storyboard" (next scene's opening image), or "asset" (custom EndFrameAssetID).
 	EndTransition   string `json:"end_transition,omitempty"`
 	EndFrameAssetID string `json:"end_frame_asset_id,omitempty"`
+	// Per-scene overrides (optional): blank inherits project/app defaults.
+	Provider       string `json:"provider,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Resolution     string `json:"resolution,omitempty"`
+	Seed           *int64 `json:"seed,omitempty"`
+	LockPrompt     bool   `json:"lock_prompt,omitempty"`
+	CustomPrompt   string `json:"custom_prompt,omitempty"`
+	PromptLanguage string `json:"prompt_language,omitempty"`
+	AllowBrandText *bool  `json:"allow_brand_text,omitempty"`
+	StyleLocked    bool   `json:"style_locked,omitempty"`
 }
 type renderUnit struct {
 	Count    int      `json:"count"`
@@ -161,6 +172,22 @@ func validateProduction(p productionSettings) error {
 	if p.AudioMode != "native" && strings.TrimSpace(p.MusicPrompt) != "" {
 		return fmt.Errorf("native music direction requires native audio; add a separate soundtrack in the editor for a silent scene")
 	}
+	switch strings.ToLower(strings.TrimSpace(p.Resolution)) {
+	case "", "auto", "480p", "720p", "1080p", "4k":
+	default:
+		return fmt.Errorf("choose auto, 480p, 720p, 1080p, or 4k resolution")
+	}
+	switch strings.ToLower(strings.TrimSpace(p.PromptLanguage)) {
+	case "", "auto", "en", "zh", "verbatim":
+	default:
+		return fmt.Errorf("choose auto, en, zh, or verbatim for prompt language")
+	}
+	if len(p.CustomPrompt) > 4000 {
+		return fmt.Errorf("custom prompt must be at most 4000 characters")
+	}
+	if p.LockPrompt && strings.TrimSpace(p.CustomPrompt) == "" {
+		return fmt.Errorf("custom_prompt is required when lock_prompt is enabled")
+	}
 	return nil
 }
 func hasFrameType(frames []string, want string) bool {
@@ -172,17 +199,34 @@ func hasFrameType(frames []string, want string) bool {
 	return false
 }
 func (s *Server) productionVideoModel(ctx context.Context) (string, *providers.Model, error) {
-	if s.routes().Setting("video_routing", "manual") == "cheapest" {
+	return s.productionVideoModelFor(ctx, productionSettings{})
+}
+
+func (s *Server) productionVideoModelFor(ctx context.Context, settings productionSettings) (string, *providers.Model, error) {
+	if s.routes().Setting("video_routing", "manual") == "cheapest" && strings.TrimSpace(settings.Provider) == "" && strings.TrimSpace(settings.Model) == "" {
 		s.refreshVideoPrices(ctx, false)
 	}
 	provider, model := s.routes().MediaSelection("video")
-	// A story being created keeps the video service it started with.
+	// A story being created keeps the video service it started with unless overridden per scene.
 	if routes, ok := ctx.Value(mediaRoutesKey{}).(map[string]mediaRoute); ok && routes["video"].Provider != "" {
 		provider, model = routes["video"].Provider, routes["video"].Model
 	}
+	if ov := strings.TrimSpace(settings.Provider); ov != "" {
+		provider = ov
+		if strings.TrimSpace(settings.Model) == "" {
+			model = s.routes().Setting(routing.MediaPreferenceKey(provider, "video"), s.routes().DefaultMediaModel(provider, "video"))
+		}
+	}
+	if ov := strings.TrimSpace(settings.Model); ov != "" {
+		model = ov
+	}
 	// These are the same documented capabilities used by the existing adapter.
 	if (provider == "fal" && (model == providers.FalVideoModel || model == "bytedance/seedance-2.0/fast/text-to-video")) || (provider == "byteplus" && model == providers.BytePlusVideoModel) {
-		m := &providers.Model{ID: model, GenerateAudio: true, Resolutions: []string{"480p", "720p"}}
+		res := []string{"480p", "720p"}
+		if model == providers.BytePlusVideoModel || !strings.Contains(model, "/fast/") {
+			res = append(res, "1080p")
+		}
+		m := &providers.Model{ID: model, GenerateAudio: true, Resolutions: res}
 		if model != "bytedance/seedance-2.0/fast/text-to-video" {
 			m.FrameImages = []string{"first_frame", "last_frame"}
 		}
@@ -282,17 +326,23 @@ func groupRenderUnits(shots []models.Shot, total int, strategy string, durations
 }
 func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (productionPlan, error) {
 	p := productionPlan{SceneID: scene.ID, UpdatedAt: scene.UpdatedAt, Settings: sceneProduction(scene), EditedSeconds: scene.Duration}
-	provider, model, err := s.productionVideoModel(ctx)
+	provider, model, err := s.productionVideoModelFor(ctx, p.Settings)
 	if err != nil {
 		return p, err
 	}
 	p.Provider, p.Model, p.AudioSupported = provider, model.ID, model.GenerateAudio
 	p.EndFrameSupported = hasFrameType(model.FrameImages, "last_frame")
-	p.Resolution = sceneBrief(scene).Resolution
+	p.Resolution = strings.ToLower(strings.TrimSpace(p.Settings.Resolution))
+	if p.Resolution == "" {
+		p.Resolution = strings.ToLower(strings.TrimSpace(sceneBrief(scene).Resolution))
+	}
+	if p.Resolution == "" {
+		p.Resolution = strings.ToLower(strings.TrimSpace(s.routes().Setting("default_resolution", "")))
+	}
 	if p.Resolution == "" {
 		p.Resolution = "auto"
 	}
-	if p.Resolution != "auto" {
+	if p.Resolution != "auto" && len(model.Resolutions) > 0 {
 		supported := false
 		for _, r := range model.Resolutions {
 			supported = supported || r == p.Resolution
@@ -362,6 +412,7 @@ func (s *Server) sceneProductionPlan(ctx context.Context, scene *models.Scene) (
 	idSettings.Transition = ""
 	idSettings.EndTransition = ""
 	idSettings.EndFrameAssetID = ""
+	idSettings.StyleLocked = false
 	baseIdentity := map[string]any{"scene_id": scene.ID, "project": scene.ProjectID, "scene_revision": refs["scene_input_revision"], "identity_revision": refs["context_revision"], "settings": idSettings, "resolution": p.Resolution, "provider": provider, "model": model.ID, "units": p.Units}
 	if p.Resolution == "auto" {
 		delete(baseIdentity, "resolution")
@@ -609,7 +660,7 @@ func (s *Server) handleProductionPlan(w http.ResponseWriter, r *http.Request) {
 			UpdatedAt time.Time          `json:"updated_at"`
 			Settings  productionSettings `json:"settings"`
 		}
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) != nil || !body.UpdatedAt.Equal(scene.UpdatedAt) {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&body) != nil || !body.UpdatedAt.Equal(scene.UpdatedAt) {
 			http.Error(w, "scene changed; reload the production plan before saving", 409)
 			return
 		}

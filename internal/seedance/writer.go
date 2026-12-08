@@ -41,9 +41,13 @@ func Sections(c Clip) []string {
 		series = "2.5"
 	}
 	names := []string{"index"}
-	if c.omni() && len(c.References) > 0 {
-		// Omni describes reference images naturally (omni-visual) and rejects Seedance @Image tags.
-		names = append(names, "shots-"+series, "action", "camera")
+	if c.dialect() != dialectSeedance {
+		if len(c.References) > 0 {
+			// Non-Seedance models describe reference images naturally and reject Seedance @Image tags.
+			names = append(names, "shots-"+series, "action", "camera")
+		} else {
+			names = append(names, "first-frame", "shots-"+series, "action", "camera")
+		}
 	} else {
 		frame := "first-frame"
 		if len(c.References) > 0 {
@@ -80,11 +84,18 @@ func (c Clip) taskInstruction() string {
 		tail = 1.2
 	}
 	if c.chineseModel() {
+		tagLine := "- `@Image 1`/`@Audio 1` 标签一字不差；台词保持原语言原文且仅出现一次。\n"
 		shotSpec := `按顺序标注“镜头1：”“镜头2：”（遵循指南不写秒数/时间戳），台词原样放进 {...}。`
 		if c.timed() {
 			shotSpec = `按顺序标注连续时间轴“镜头1 (0-Ns)：”“镜头2 (N-Ms)：”（与秒数一致、无断档），台词原样放进 "..." 并标明说话人。`
+		} else if c.generic() {
+			tagLine = "- 用自然语言指代人物与参考图（切勿使用 `@Image` 或 `@Audio` 标签）；台词保持原语言原文并放入双引号，仅出现一次。\n"
+			shotSpec = `按顺序标注“镜头1：”“镜头2：”，台词原样放进 "..." 并标明说话人。`
 		}
 		constraint := "结尾写中文约束：无字幕，无文字，无Logo，无水印；面部稳定流畅无闪烁。"
+		if c.AllowBrandText {
+			constraint = "结尾写中文约束：无字幕，无水印；面部稳定流畅无闪烁。"
+		}
 		if c.Audio != Native {
 			constraint += "写明：无音频，纯画面。"
 		} else if c.Music == "" {
@@ -94,9 +105,13 @@ func (c Clip) taskInstruction() string {
 		if c.Audio == Native && c.speaks() {
 			tailRule = fmt.Sprintf("台词必须在片尾前至少%s秒自然说完，片尾留出简短无台词的动作收尾与画面平稳过渡缓冲，绝不在句中或动作中途生硬截断。", seconds(tail))
 		}
+		directorTitle := "Seedance 电影导演"
+		if c.generic() {
+			directorTitle = "AI 电影导演"
+		}
 		return "\n\n# Your task\n" +
-			"你是 Seedance 电影导演，请严格依据 facts 用极具电影实拍质感的**简体中文**撰写电影级中文分镜提示词，忠实保留全部剧情、角色、动作、运镜与音效：\n" +
-			"- `@Image 1`/`@Audio 1` 标签一字不差；台词保持原语言原文且仅出现一次。\n" +
+			"你是" + directorTitle + "，请严格依据 facts 用极具电影实拍质感的**简体中文**撰写电影级中文分镜提示词，忠实保留全部剧情、角色、动作、运镜与音效：\n" +
+			tagLine +
 			"- 按题材匹配动能：神话/武侠/空战史诗用地道中文大片视听词（电影级实拍质感、腾云驾雾、神光威压、凌空高速跟拍、气浪冲击波、体积光），每镜一条清晰运动轨迹；" + tailRule + "\n" +
 			"- " + shotSpec + "\n" +
 			"- 画风与角色外貌各只写一次，总长控制在 3000 字符内。" + constraint + "\n" +
@@ -119,8 +134,9 @@ func Brief(c Clip) (system, facts string) {
 	system = strings.Join(parts, "\n\n") + c.taskInstruction()
 
 	type line struct {
-		Speaker string `json:"speaker"`
-		Text    string `json:"text"`
+		Speaker  string `json:"speaker"`
+		Text     string `json:"text"`
+		Language string `json:"language,omitempty"`
 		// At is when the line is said in the clip (Gemini Omni only), from the speech budget.
 		At string `json:"at,omitempty"`
 	}
@@ -156,7 +172,7 @@ func Brief(c Clip) (system, facts string) {
 	if len(c.References) > 0 {
 		pictures := []map[string]any{}
 		for i, ref := range c.References {
-			if c.omni() {
+			if c.dialect() != dialectSeedance {
 				pictures = append(pictures, map[string]any{
 					"image_index":     i + 1,
 					"order":           ordinal(i),
@@ -181,14 +197,26 @@ func Brief(c Clip) (system, facts string) {
 		doc["visual_fix_from_review"] = strings.TrimSpace(c.VisualCorrection)
 	}
 	if len(c.Voices) > 0 {
-		voices := []map[string]any{}
-		for i, name := range c.Voices {
-			voices = append(voices, map[string]any{"tag": VoiceTag(i), "is_the_voice_of": name})
+		if c.generic() {
+			voices := []map[string]any{}
+			for _, name := range c.Voices {
+				voices = append(voices, map[string]any{"character": name, "instruction": "keep character voice natural and consistent without @Audio tags"})
+			}
+			doc["character_voices"] = voices
+		} else {
+			voices := []map[string]any{}
+			for i, name := range c.Voices {
+				voices = append(voices, map[string]any{"tag": VoiceTag(i), "is_the_voice_of": name})
+			}
+			doc["voice_recordings_sent_name_each_by_its_tag"] = voices
 		}
-		doc["voice_recordings_sent_name_each_by_its_tag"] = voices
 	}
 	if c.VoiceTrack {
-		doc["dialogue_track"] = VoiceTrackRule + " Say this in the prompt, naming @Audio 1."
+		if c.generic() {
+			doc["dialogue_track"] = "A finished dialogue track is provided; describe natural lip-sync timing without @Audio tags."
+		} else {
+			doc["dialogue_track"] = VoiceTrackRule + " Say this in the prompt, naming @Audio 1."
+		}
 	}
 	if c.Audio == Native && c.Music == "" {
 		doc["music"] = "none"
@@ -211,7 +239,7 @@ func Brief(c Clip) (system, facts string) {
 		if who == "" {
 			who = "Narrator"
 		}
-		said := line{Speaker: who, Text: SpokenText(l.Text)}
+		said := line{Speaker: who, Text: SpokenText(l.Text), Language: l.Language}
 		if c.omni() && l.Until > l.At {
 			said.At = fmt.Sprintf("%s-%ss", seconds(l.At), seconds(l.Until))
 		}
@@ -292,9 +320,12 @@ func Check(c Clip, prompt string) error {
 	if hasTag(shotLabelsRe, prompt, len(c.Shots)+1) {
 		return fmt.Errorf("prompt has more shots than the scene")
 	}
-	if c.omni() {
+	if c.dialect() != dialectSeedance {
 		if atImageTagRe.MatchString(prompt) {
-			return fmt.Errorf("Gemini Omni prompts should describe reference images naturally instead of using @Image tags")
+			if c.omni() {
+				return fmt.Errorf("Gemini Omni prompts should describe reference images naturally instead of using @Image tags")
+			}
+			return fmt.Errorf("generic video prompts should describe reference images naturally instead of using @Image tags")
 		}
 		for _, ref := range c.References {
 			if name := strings.TrimSpace(ref.Name); name != "" && !strings.Contains(lower, strings.ToLower(name)) {
@@ -311,20 +342,26 @@ func Check(c Clip, prompt string) error {
 			return fmt.Errorf("prompt names a picture past the %d that are sent", len(c.References))
 		}
 	}
-	for i := range c.Voices {
-		if !hasTag(audioTagsRe, prompt, i+1) {
-			return fmt.Errorf("voice recording %s is never named", VoiceTag(i))
+	if c.generic() {
+		if audioTagsRe.MatchString(prompt) {
+			return fmt.Errorf("generic video prompts should not use @Audio tags")
 		}
-	}
-	sent := len(c.Voices)
-	if c.VoiceTrack {
-		sent = 1
-		if !hasTag(audioTagsRe, prompt, 1) {
-			return fmt.Errorf("the dialogue track @Audio 1 is never named")
+	} else {
+		for i := range c.Voices {
+			if !hasTag(audioTagsRe, prompt, i+1) {
+				return fmt.Errorf("voice recording %s is never named", VoiceTag(i))
+			}
 		}
-	}
-	if hasTag(audioTagsRe, prompt, sent+1) {
-		return fmt.Errorf("prompt names a voice recording past the %d that are sent", sent)
+		sent := len(c.Voices)
+		if c.VoiceTrack {
+			sent = 1
+			if !hasTag(audioTagsRe, prompt, 1) {
+				return fmt.Errorf("the dialogue track @Audio 1 is never named")
+			}
+		}
+		if hasTag(audioTagsRe, prompt, sent+1) {
+			return fmt.Errorf("prompt names a voice recording past the %d that are sent", sent)
+		}
 	}
 	for _, l := range c.Lines {
 		text := SpokenText(strings.TrimSpace(l.Text))

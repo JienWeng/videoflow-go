@@ -29,6 +29,7 @@ const storyTables = `
 		voice_rules_json TEXT DEFAULT '[]',
 		sample_dialogue TEXT DEFAULT '',
 		reference_asset_ids_json TEXT DEFAULT '[]',
+		authorized_talent INTEGER NOT NULL DEFAULT 0,
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -289,4 +290,13 @@ const workflowTables = `
 		reason TEXT NOT NULL,
 		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 	);
+
+	CREATE INDEX IF NOT EXISTS idx_scenes_project ON scenes(project_id, scene_order);
+	CREATE INDEX IF NOT EXISTS idx_shots_scene ON shots(scene_id, shot_order);
+	CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id, created_at);
+	CREATE INDEX IF NOT EXISTS idx_render_jobs_project ON render_jobs(project_id, created_at);
+	CREATE INDEX IF NOT EXISTS idx_render_outputs_job ON render_outputs(render_job_id, created_at);
+	CREATE INDEX IF NOT EXISTS idx_ops_project ON ops(project_id, status, created_at);
+	CREATE INDEX IF NOT EXISTS idx_revisions_entity ON revisions(entity_type, entity_id, created_at);
+	CREATE INDEX IF NOT EXISTS idx_director_turns_session ON director_turns(session_id, created_at);
 	`

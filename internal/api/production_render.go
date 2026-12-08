@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
 	"videoflow-go/internal/models"
+
+	"github.com/google/uuid"
 )
 
 // Called only by a confirmed render action while holding the scene render lock.
@@ -42,6 +45,7 @@ func (s *Server) renderProductionPlan(ctx context.Context, scene *models.Scene, 
 	ctx = guidedStoryContext(ctx, *scene.ProjectID, nil)
 	// Validate route and voice choice before executing paid video generation.
 	preflight := sceneRenderJob(*scene.ProjectID, scene)
+	preflight.Provider, preflight.Model = plan.Provider, plan.Model
 	preflight.RequestJSON = voiceJSON(map[string]any{"audio_mode": plan.Settings.AudioMode, "music_prompt": plan.Settings.MusicPrompt})
 	if err := s.prepareVideoJob(preflight); err != nil {
 		return nil, err
@@ -72,6 +76,7 @@ func (s *Server) renderProductionPlan(ctx context.Context, scene *models.Scene, 
 	pending := []*models.RenderJob{}
 	ids := []string{}
 	reused := 0
+	prevUnitJobID := ""
 	for ui, unit := range plan.Units {
 		if unit.JobID != "" {
 			old, e := s.database.GetRenderJob(unit.JobID)
@@ -83,11 +88,14 @@ func (s *Server) renderProductionPlan(ctx context.Context, scene *models.Scene, 
 			}
 			if old.Status != models.StatusSucceeded || !newVersion {
 				ids = append(ids, old.ID)
+				prevUnitJobID = old.ID
 				reused++
 				continue
 			}
 		}
 		job := sceneRenderJob(*scene.ProjectID, current)
+		job.ID = "job_" + uuid.New().String()[:8]
+		job.Provider, job.Model = plan.Provider, plan.Model
 		// Padding is generated to satisfy model minimums and trimmed during assembly.
 		reqData := map[string]any{
 			"duration":       unit.Duration,
@@ -99,11 +107,17 @@ func (s *Server) renderProductionPlan(ctx context.Context, scene *models.Scene, 
 			"video_input":    plan.VideoInput,
 			"prompt":         current.Title + ". " + current.Summary + "\nRender only this consecutive part of the scene. Follow this local shot schedule:" + unit.Prompt,
 		}
+		if plan.Settings.Seed != nil {
+			reqData["seed"] = *plan.Settings.Seed
+		}
 		if ui == 0 && plan.ChainFromOutput != "" {
 			reqData["chain_from_output"] = plan.ChainFromOutput
 			if plan.ChainFromScene != "" {
 				reqData["chain_from_scene"] = plan.ChainFromScene
 			}
+		}
+		if ui > 0 && plan.VideoInput == inputFirstFrame && prevUnitJobID != "" {
+			reqData["depends_on_job_id"] = prevUnitJobID
 		}
 		if ui == len(plan.Units)-1 && plan.VideoInput == inputFirstFrame && plan.EndFrameAssetID != "" {
 			reqData["end_frame_asset_id"] = plan.EndFrameAssetID
@@ -131,6 +145,7 @@ func (s *Server) renderProductionPlan(ctx context.Context, scene *models.Scene, 
 			return nil, err
 		}
 		pending = append(pending, job)
+		prevUnitJobID = job.ID
 	}
 	// Recheck after every unit has frozen its sources. Otherwise an edit during
 	// freezing could produce a request from inputs the displayed plan never included.

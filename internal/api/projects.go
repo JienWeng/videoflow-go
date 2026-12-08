@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
+	"videoflow-go/internal/composition"
 	"videoflow-go/internal/db"
 
 	"videoflow-go/internal/models"
@@ -27,6 +29,12 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetActiveProject(w http.ResponseWriter, r *http.Request) {
+	if projectID, err := s.activeProjectID(r.Context()); err == nil && projectID != "" {
+		if proj, pErr := s.database.GetProject(projectID); pErr == nil {
+			writeJSON(w, http.StatusOK, proj)
+			return
+		}
+	}
 	proj, err := s.database.GetActiveProject()
 	if err != nil {
 		http.Error(w, "no active project", http.StatusNotFound)
@@ -99,6 +107,8 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	assets, _ := s.database.ListAssets(id)
+	outputPaths, _ := s.database.ListProjectOutputPaths(id)
 	if err := s.database.DeleteProject(id); err != nil {
 		status := 500
 		if errors.Is(err, sql.ErrNoRows) {
@@ -116,6 +126,16 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		}
 		http.Error(w, err.Error(), status)
 		return
+	}
+	candidates := make([]string, 0, len(assets)+len(outputPaths))
+	for _, a := range assets {
+		candidates = append(candidates, a.FilePath)
+	}
+	candidates = append(candidates, outputPaths...)
+	s.removeStoragePaths(s.database.FilterUnreferencedMediaPaths(candidates))
+	if composition.ValidID(id) {
+		_ = os.RemoveAll(filepath.Join(s.compositionRoot(), id))
+		_ = os.RemoveAll(filepath.Join(filepath.Dir(s.cfg.DatabasePath), ".videoflow-agent-workspaces", id))
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }

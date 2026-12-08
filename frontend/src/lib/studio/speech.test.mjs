@@ -28,7 +28,9 @@ test('replacing mutes the speaking clips, keeping restores them, music is lowere
   ];
   const audio = [
     { id: 'm', asset_id: 'music-1', volume: 0.8 },
-    { id: 'v', asset_id: 'voiceover_abc', volume: 1 }
+    { id: 'v', asset_id: 'voiceover_abc', volume: 1 },
+    { id: 'vt', asset_id: 'voicetrack_xyz', volume: 1 },
+    { id: 'dlg', asset_id: 'asset_studio_vo', role: 'dialogue', volume: 1 }
   ];
   const replaced = applyVoiceSound(clips, audio, { mode: 'replace', native: ['c1'], mute: ['c1'], lowerMusic: true });
   assert.equal(replaced.clips[0].muted, true);
@@ -36,6 +38,8 @@ test('replacing mutes the speaking clips, keeping restores them, music is lowere
   assert.equal(replaced.clips[2], clips[2]);
   assert.equal(replaced.audio[0].volume, 0.25);
   assert.equal(replaced.audio[1].volume, 1, 'voice lines keep their volume');
+  assert.equal(replaced.audio[2].volume, 1, 'voice-first voicetrack_ clips keep their volume');
+  assert.equal(replaced.audio[3].volume, 1, 'dialogue-role audio clips keep their volume');
   const kept = applyVoiceSound(clips, audio, { mode: 'keep', native: ['c2'], mute: [] });
   assert.equal(kept.clips[1].muted, false);
   assert.equal(kept.audio, audio);

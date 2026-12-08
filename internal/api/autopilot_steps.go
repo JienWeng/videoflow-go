@@ -225,14 +225,17 @@ func (a *autopilotRunner) makeKeyframes(ctx context.Context, adopted map[string]
 		scene := &a.scenes[i]
 		previous, frame, fromClip, note := "", "", false, ""
 		if i > 0 {
-			previous = a.scenes[i-1].Title
-			frame, fromClip = a.s.previousScenePicture(ctx, &a.scenes[i-1])
-			if frame == "" {
-				previous = ""
-			} else if a.s.shouldChainFromPrevious(&a.scenes[i-1], scene) {
-				note = continuityNote(previous, fromClip)
-			} else {
-				note = styleContinuityNote(previous, fromClip)
+			sameStyle := strings.TrimSpace(a.s.sceneVisualStyle(&a.scenes[i-1])) == strings.TrimSpace(a.s.sceneVisualStyle(scene))
+			if sameStyle || sceneProduction(scene).Transition == "last_frame" {
+				previous = a.scenes[i-1].Title
+				frame, fromClip = a.s.previousScenePicture(ctx, &a.scenes[i-1])
+				if frame == "" {
+					previous = ""
+				} else if a.s.shouldChainFromPrevious(&a.scenes[i-1], scene) {
+					note = continuityNote(previous, fromClip)
+				} else if sameStyle {
+					note = styleContinuityNote(previous, fromClip)
+				}
 			}
 		}
 		if noteSteer := strings.TrimSpace(a.currentSteer().Note); noteSteer != "" {

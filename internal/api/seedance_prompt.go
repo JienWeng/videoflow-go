@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -96,9 +97,14 @@ func (s *Server) writeScenePrompt(ctx context.Context, job *models.RenderJob, wr
 	if style == defaultStyleGuide(*scene.ProjectID).StylePrompt {
 		style = "" // no look was chosen; the placeholder is advice for a writer, not a look
 	}
+	allowBrand := brief.AllowBrandText
+	if settings.AllowBrandText != nil {
+		allowBrand = *settings.AllowBrandText
+	}
 	clip := seedance.Clip{
 		Family: family, Style: style, Summary: scene.Summary, Tone: brief.Tone,
 		Narration: brief.ConversationMode == "narration", Language: brief.Language, Audio: seedance.Silent,
+		AllowBrandText: allowBrand, PromptLanguage: settings.PromptLanguage,
 	}
 	if policy, _ := payload["voice_policy"].(map[string]any); policy["mode"] == "native" {
 		clip.Audio = seedance.Native
@@ -228,19 +234,103 @@ func (s *Server) writeScenePrompt(ctx context.Context, job *models.RenderJob, wr
 		if target != "" && place[target] == 0 {
 			continue
 		}
-		// Script writers sometimes save a code ("en"); the video model is told the language's name.
-		language := line.Language
-		if len(language) <= 3 && brief.Language != "" {
+		// Script writers sometimes save a code ("en"); expand codes cleanly while preserving bilingual choices.
+		language := strings.TrimSpace(line.Language)
+		if language == "" {
 			language = brief.Language
+		} else {
+			language = languageLabel(language)
 		}
 		clip.Lines = append(clip.Lines, seedance.Line{Speaker: names[line.CharacterID], Text: line.Text, Language: language, Shot: place[target]})
 	}
-	payload[finalPromptKey], payload["prompt_writer"] = seedance.Compose(clip), "template"
-	payload["prompt_playbook"] = seedance.Sections(clip)
-	if written, ok := s.writtenPrompt(ctx, clip, write); ok {
-		payload[finalPromptKey], payload["prompt_writer"] = written, "ai"
+	var finalPrompt, writer string
+	if (settings.LockPrompt || strings.EqualFold(strings.TrimSpace(settings.PromptLanguage), "verbatim")) && strings.TrimSpace(settings.CustomPrompt) != "" {
+		finalPrompt = strings.TrimSpace(settings.CustomPrompt)
+		writer = "locked"
+	} else {
+		finalPrompt, writer = seedance.Compose(clip), "template"
+		payload["prompt_playbook"] = seedance.Sections(clip)
+		if written, ok := s.writtenPrompt(ctx, clip, write); ok {
+			finalPrompt, writer = written, "ai"
+		}
+		if negatives := s.routes().StringListSetting("render_negatives", nil); len(negatives) > 0 {
+			avoidLine := "Avoid: " + strings.Join(negatives, ", ")
+			if !strings.Contains(finalPrompt, avoidLine) {
+				finalPrompt += "\n" + avoidLine
+			}
+		}
 	}
+	payload[finalPromptKey], payload["prompt_writer"] = finalPrompt, writer
 	job.RequestJSON = voiceJSON(payload)
+}
+
+func (s *Server) handleScenePromptPreview(w http.ResponseWriter, r *http.Request) {
+	scene, ok := s.productionScene(w, r)
+	if !ok {
+		return
+	}
+	plan, err := s.sceneProductionPlan(r.Context(), scene)
+	if err != nil {
+		writeJSON(w, 422, map[string]any{"error": err.Error(), "scene_id": scene.ID})
+		return
+	}
+	type previewClip struct {
+		UnitIndex  int                `json:"unit_index"`
+		ShotIDs    []string           `json:"shot_ids"`
+		Duration   int                `json:"duration"`
+		Prompt     string             `json:"prompt"`
+		Writer     string             `json:"writer"`
+		References []referencePicture `json:"references,omitempty"`
+	}
+	clips := make([]previewClip, 0, len(plan.Units))
+	var modelRefCap int
+	if plan.VideoInput == inputReferences {
+		if _, model, e := s.productionVideoModelFor(r.Context(), plan.Settings); e == nil && model != nil {
+			modelRefCap = model.ReferenceImages
+		}
+	}
+	for _, unit := range plan.Units {
+		job := sceneRenderJob(*scene.ProjectID, scene)
+		job.Provider, job.Model = plan.Provider, plan.Model
+		request := map[string]any{
+			"render_unit":  unit,
+			"music_prompt": plan.Settings.MusicPrompt,
+			"voice_policy": map[string]any{"mode": plan.Settings.AudioMode},
+			"video_input":  plan.VideoInput,
+		}
+		if track := planVoiceTrack(plan, unit.Index); track != "" {
+			request["voice_track"] = track
+			request["audio_urls"] = []string{track}
+		}
+		job.RequestJSON = voiceJSON(request)
+		if plan.VideoInput == inputReferences && modelRefCap > 0 {
+			_ = s.attachReferencePictures(job, request, modelRefCap)
+			job.RequestJSON = voiceJSON(request)
+		}
+		s.writeScenePrompt(r.Context(), job, false)
+		var written struct {
+			Prompt   string             `json:"final_prompt"`
+			By       string             `json:"prompt_writer"`
+			Pictures []referencePicture `json:"reference_pictures"`
+		}
+		_ = json.Unmarshal(job.RequestJSON, &written)
+		clips = append(clips, previewClip{
+			UnitIndex:  unit.Index,
+			ShotIDs:    unit.ShotIDs,
+			Duration:   unit.Duration,
+			Prompt:     written.Prompt,
+			Writer:     written.By,
+			References: written.Pictures,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"scene_id":    scene.ID,
+		"provider":    plan.Provider,
+		"model":       plan.Model,
+		"resolution":  plan.Resolution,
+		"video_input": plan.VideoInput,
+		"clips":       clips,
+	})
 }
 
 // textValues reads a list of strings from a saved request.

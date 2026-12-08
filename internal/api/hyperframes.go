@@ -390,11 +390,7 @@ func (s *Server) runComposition(ctx context.Context, project, revision, operatio
 		if e = os.MkdirAll(filepath.Dir(derivedPath), 0755); e != nil {
 			return nil, &compositionRunError{status: 500, err: e}
 		}
-		data, readErr := os.ReadFile(p)
-		if readErr != nil {
-			return nil, &compositionRunError{status: 500, err: readErr}
-		}
-		if e = os.WriteFile(derivedPath, data, 0600); e != nil {
+		if e = copyFileStreaming(derivedPath, p); e != nil {
 			return nil, &compositionRunError{status: 500, err: e}
 		}
 		meta, _ := json.Marshal(map[string]any{"composition_revision": revision, "source_manifest": filepath.Join(dir, "manifest.json"), "hyperframes_version": composition.RuntimeVersion, "source_assets": append(m.Clips, m.Audio...)})
@@ -409,6 +405,7 @@ func (s *Server) runComposition(ctx context.Context, project, revision, operatio
 }
 
 func (s *Server) handleCompositionRun(w http.ResponseWriter, r *http.Request) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	project, e := s.activeProjectID(r.Context())
 	if e != nil {
 		http.Error(w, "no active project", 400)
@@ -609,4 +606,31 @@ func (s *Server) handleCompositionSource(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+}
+
+func copyFileStreaming(dst, src string) error {
+	_ = os.Remove(dst)
+	if err := os.Link(src, dst); err == nil {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".copy-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = io.Copy(tmp, in); err == nil {
+		err = tmp.Chmod(0600)
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), dst)
 }

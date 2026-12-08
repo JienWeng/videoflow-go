@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"github.com/go-chi/chi/v5"
 	"net/http"
+	"strings"
 	"time"
+	"videoflow-go/internal/costs"
 	"videoflow-go/internal/db"
 	"videoflow-go/internal/models"
 )
@@ -57,7 +59,14 @@ func (s *Server) sceneReferenceState(ctx context.Context, scene *models.Scene) (
 	if _, snapshot, e := s.directorGenerationContext(guidedStoryContext(ctx, *scene.ProjectID, nil), scene.ProjectID, scene.ID, nil); e == nil {
 		current = snapshot.Revision
 	}
-	const referenceLimit = 8
+	referenceLimit := 8
+	provider := strings.TrimSpace(sceneProduction(scene).Provider)
+	if provider == "" {
+		provider, _ = s.routes().MediaSelection("video")
+	}
+	if host := costs.HostByName(provider); host != nil && host.References > referenceLimit {
+		referenceLimit = host.References
+	}
 	hasMissing := len(missing) > 0 || len(missingCharacters) > 0
 	hasExcludedOrUnavailable := false
 	overLimit := len(references) > referenceLimit
@@ -191,8 +200,8 @@ func (s *Server) handleSetSceneReference(w http.ResponseWriter, r *http.Request)
 			http.Error(w, "asset not found", 404)
 			return
 		}
-		if asset.Type != "prop" && !isLocationType(asset.Type) {
-			http.Error(w, "choose a prop or location; character references follow the scene cast", 400)
+		if !isPropLikeType(asset.Type) && !isLocationType(asset.Type) && asset.Type != "style_reference" {
+			http.Error(w, "choose a prop, product, logo, style reference, or location; character references follow the scene cast", 400)
 			return
 		}
 	} else {
@@ -297,7 +306,7 @@ func (s *Server) sceneBoundAssets(scene *models.Scene) []string {
 			continue
 		}
 		asset, err := s.database.GetAsset(id)
-		if err == nil && asset.ProjectID != nil && scene.ProjectID != nil && *asset.ProjectID == *scene.ProjectID && (asset.Type == "prop" || isLocationType(asset.Type)) {
+		if err == nil && asset.ProjectID != nil && scene.ProjectID != nil && *asset.ProjectID == *scene.ProjectID && (isPropLikeType(asset.Type) || isLocationType(asset.Type) || asset.Type == "style_reference") {
 			ids = append(ids, id)
 			seen[id] = true
 		}

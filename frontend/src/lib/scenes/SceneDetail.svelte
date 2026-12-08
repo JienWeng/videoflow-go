@@ -463,7 +463,7 @@
           <label class="block text-xs text-muted-foreground mb-1" for="ar-{s.id}">Aspect</label>
           <select id="ar-{s.id}" bind:value={s.aspect_ratio}
             class="w-full rounded-md border border-input bg-background px-2 py-1.5 text-sm">
-            <option>9:16</option><option>16:9</option><option>1:1</option>
+            <option>9:16</option><option>16:9</option><option>1:1</option><option>4:5</option><option>3:4</option><option>4:3</option><option>21:9</option>
           </select>
         </div>
         <div>

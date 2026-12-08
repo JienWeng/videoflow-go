@@ -8,19 +8,34 @@ services:
         EARSHOT_LISTEN: ${EARSHOT_LISTEN:-0}
     environment:
       VIDEOFLOW_DISABLE_CODEX_IMAGES: ${VIDEOFLOW_DISABLE_CODEX_IMAGES:-}
+      VIDEOFLOW_ALLOW_CUSTOM_ENDPOINTS: ${VIDEOFLOW_ALLOW_CUSTOM_ENDPOINTS:-}
+      VIDEOFLOW_ALLOWED_PRIVATE_HOSTS: ${VIDEOFLOW_ALLOWED_PRIVATE_HOSTS:-}
+      VIDEOFLOW_WORKER_CONCURRENCY: ${VIDEOFLOW_WORKER_CONCURRENCY:-}
+      VIDEOFLOW_MAX_CONCURRENT_POLLS: ${VIDEOFLOW_MAX_CONCURRENT_POLLS:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-}
       FAL_KEY: ${FAL_KEY:-}
+      FAL_BASE_URL: ${FAL_BASE_URL:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       BYTEPLUS_API_KEY: ${BYTEPLUS_API_KEY:-}
+      BYTEPLUS_BASE_URL: ${BYTEPLUS_BASE_URL:-}
       ARGOLINK_API_KEY: ${ARGOLINK_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_IMAGE_MODEL: ${OPENAI_IMAGE_MODEL:-}
+      CUSTOM_API_KEY: ${CUSTOM_API_KEY:-}
+      CUSTOM_BASE_URL: ${CUSTOM_BASE_URL:-}
       FISH_API_KEY: ${FISH_API_KEY:-}
       ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
     volumes:
       - videoflow-data:/data
       - videoflow-agent-auth:/home/videoflow
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
     restart: unless-stopped
   frontend:
     build:
@@ -29,7 +44,8 @@ services:
     ports:
       - "127.0.0.1:8080:80"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 volumes:
   videoflow-data:

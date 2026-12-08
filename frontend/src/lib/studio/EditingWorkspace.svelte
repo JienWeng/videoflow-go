@@ -415,9 +415,15 @@
             ? Math.max(0, ...draft.clips.map(c => c.start + c.duration))
             : 0;
       const duration = info.duration > 0 ? info.duration : 3;
-      if (start + duration > 600)
-        throw Error('This source would exceed the 600-second composition limit. Trim it in a separate edit first.');
+      if (start + duration > 3600)
+        throw Error('This source would exceed the 3600-second composition limit. Trim it in a separate edit first.');
       draft.duration = !draft.clips.length && !draft.audio.length ? duration : Math.max(draft.duration, start + duration);
+      const isSpokenVoice =
+        track === 'audio' &&
+        (id.startsWith('voiceover_') ||
+          id.startsWith('voicetrack_') ||
+          info.source.type === 'voice' ||
+          info.source.type === 'voice_track');
       const clip = {
         id: uid(track === 'audio' ? 'audio' : 'clip'),
         asset_id: id,
@@ -427,7 +433,12 @@
         speed: 1,
         has_audio: info.has_audio,
         ...(track === 'audio'
-          ? { volume: 0.15, fade_in: Math.min(0.4, duration / 4), fade_out: Math.min(1, duration / 4) }
+          ? {
+              role: isSpokenVoice ? ('voiceover' as const) : undefined,
+              volume: isSpokenVoice ? 1 : 0.15,
+              fade_in: Math.min(0.4, duration / 4),
+              fade_out: Math.min(1, duration / 4)
+            }
           : {})
       };
       draft[track] = [...draft[track], clip];
@@ -546,7 +557,8 @@
           .map(c => ({ start: Math.max(0, c.start - 0.1), end: c.start + c.duration + 0.1 }))
       : [];
     const dropExistingVoice = (a: Clip) => {
-      if (!replace || !String(a.asset_id).startsWith('voiceover_')) return false;
+      const id = String(a.asset_id);
+      if (!replace || (!id.startsWith('voiceover_') && !id.startsWith('voicetrack_'))) return false;
       if (!targetIds) return true;
       return windows.some(w => a.start >= w.start && a.start < w.end);
     };
@@ -561,6 +573,7 @@
         original_duration: i.original_duration ?? i.duration,
         speed: 1,
         has_audio: true,
+        role: 'voiceover' as const,
         volume: 1,
         fade_in: Math.min(0.05, i.duration / 4),
         fade_out: Math.min(0.1, i.duration / 4)
@@ -1169,7 +1182,7 @@
        clips={draft.clips}
        selectedClipId={selTrack === 'clips' ? activeClip : ''}
        disabled={busy}
-       hasVoice={draft.audio.some(a=>String(a.asset_id).startsWith('voiceover_'))}
+       hasVoice={draft.audio.some(a=>String(a.asset_id).startsWith('voiceover_')||String(a.asset_id).startsWith('voicetrack_')||a.role==='dialogue'||a.role==='voiceover')}
        {playhead}
        onbusy={value=>busy=value}
        onvoices={addVoices}/>

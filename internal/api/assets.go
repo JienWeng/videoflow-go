@@ -50,12 +50,20 @@ func isLocationType(t string) bool {
 	return t == "location" || t == "background"
 }
 
+func isPropLikeType(t string) bool {
+	t = strings.ToLower(strings.TrimSpace(t))
+	return t == "prop" || t == "product" || t == "logo"
+}
+
 func (s *Server) handleAssetTypes(w http.ResponseWriter, r *http.Request) {
 	types := []string{
 		"character_reference",
 		"storyboard",
 		"location",
 		"prop",
+		"product",
+		"logo",
+		"style_reference",
 		"video_reference",
 		"audio_reference",
 		"voice",
@@ -92,6 +100,7 @@ func (s *Server) handleDeleteAsset(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "an asset version is still generating; wait before deleting", 409)
 		return
 	}
+	filePath := asset.FilePath
 	force := r.URL.Query().Get("force") == "1" || r.URL.Query().Get("force") == "true"
 	if force {
 		detached, err := s.database.ForceDeleteAsset(project, id)
@@ -103,6 +112,7 @@ func (s *Server) handleDeleteAsset(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), 500)
 			return
 		}
+		s.removeAssetFileIfUnreferenced(filePath)
 		writeJSON(w, http.StatusOK, map[string]any{"status": "deleted", "detached_from": detached})
 		return
 	}
@@ -119,8 +129,17 @@ func (s *Server) handleDeleteAsset(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, map[string]any{"error": "This shared asset is still in use. Remove its active bindings before deleting it.", "uses": uses})
 		return
 	}
-
+	s.removeAssetFileIfUnreferenced(filePath)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "deleted", "detached_from": 0})
+}
+
+func (s *Server) removeAssetFileIfUnreferenced(relPath string) {
+	if relPath == "" {
+		return
+	}
+	if unreferenced := s.database.FilterUnreferencedMediaPaths([]string{relPath}); len(unreferenced) > 0 {
+		s.removeStoragePaths(unreferenced)
+	}
 }
 
 func validateUploadedImage(file io.ReadSeeker) (string, error) {
@@ -167,8 +186,9 @@ func (s *Server) handleReplaceAssetFile(w http.ResponseWriter, r *http.Request) 
 	if snap, serr := json.Marshal(asset); serr == nil {
 		_, _ = s.database.CreateRevision("asset", asset.ID, snap)
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 50<<20)
-	if err := r.ParseMultipartForm(50 << 20); err != nil {
+	oldPath := asset.FilePath
+	r.Body = http.MaxBytesReader(w, r.Body, 500<<20)
+	if err := r.ParseMultipartForm(500 << 20); err != nil {
 		http.Error(w, "file too large", http.StatusBadRequest)
 		return
 	}
@@ -230,6 +250,9 @@ func (s *Server) handleReplaceAssetFile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	saved = true
+	if oldPath != "" && oldPath != relPath {
+		s.removeAssetFileIfUnreferenced(oldPath)
+	}
 	updated, err := s.database.GetAsset(asset.ID)
 	if err != nil {
 		http.Error(w, "failed to reload asset", http.StatusInternalServerError)
@@ -239,8 +262,8 @@ func (s *Server) handleReplaceAssetFile(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleUploadAsset(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 50<<20)
-	if err := r.ParseMultipartForm(50 << 20); err != nil { // 50 MB
+	r.Body = http.MaxBytesReader(w, r.Body, 500<<20)
+	if err := r.ParseMultipartForm(500 << 20); err != nil { // 50 MB
 		http.Error(w, "file too large", http.StatusBadRequest)
 		return
 	}

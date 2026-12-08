@@ -42,7 +42,7 @@ type referencePicture struct {
 // characters named in that clip's shots or speaking in it are included, so nobody absent
 // from the clip is put into it. limit is the model's own maximum.
 func (s *Server) referencePictures(scene *models.Scene, unit *renderUnit, limit int) []referencePicture {
-	if limit > maxReferencePictures {
+	if limit <= 0 {
 		limit = maxReferencePictures
 	}
 	usable := func(id string) *models.Asset {
@@ -79,38 +79,75 @@ func (s *Server) referencePictures(scene *models.Scene, unit *renderUnit, limit 
 	cast := models.IDList(scene.CharacterIDsJSON)
 	cast = append(cast, sceneBrief(scene).CharacterIDs...)
 	seen := map[string]bool{}
-	characters := 0
+	seenChars := map[string]bool{}
+	var extraAngles [][]referencePicture
+
+	// Pass 1: primary approved picture for each active character in the clip.
 	for _, id := range cast {
-		character, err := s.database.GetCharacter(id)
-		if err != nil || character == nil || seen[id] || characters == maxReferenceCharacters || !inClip(id+"\x00"+character.Name) {
+		if len(out) >= limit || seenChars[id] {
 			continue
 		}
-		seen[id] = true
+		character, err := s.database.GetCharacter(id)
+		if err != nil || character == nil || !inClip(id+"\x00"+character.Name) {
+			continue
+		}
+		seenChars[id] = true
 		refs := models.IDList(character.ReferenceAssetIDsJSON)
+		var charPics []referencePicture
 		for _, ref := range refs {
-			if asset := usable(ref); asset != nil {
-				out = append(out, referencePicture{AssetID: asset.ID, Name: character.Name, Kind: "character", Sheet: asset.Type == "character_reference", CharacterID: id})
-				characters++
-				break
+			if asset := usable(ref); asset != nil && !seen[asset.ID] {
+				seen[asset.ID] = true
+				charPics = append(charPics, referencePicture{AssetID: asset.ID, Name: character.Name, Kind: "character", Sheet: asset.Type == "character_reference", CharacterID: id})
+			}
+		}
+		if len(charPics) > 0 {
+			out = append(out, charPics[0])
+			if len(charPics) > 1 {
+				extraAngles = append(extraAngles, charPics[1:])
 			}
 		}
 	}
-	places, props := 0, 0
-	for _, id := range s.sceneBoundAssets(scene) {
+
+	// Pass 2: scene-bound locations, props/products/logos, and shot-specific asset bindings.
+	boundIDs := append([]string{}, s.sceneBoundAssets(scene)...)
+	if unit != nil {
+		for _, shotID := range unit.ShotIDs {
+			if shot, err := s.database.GetShot(shotID); err == nil {
+				boundIDs = append(boundIDs, models.IDList(shot.AssetIDsJSON)...)
+			}
+		}
+	}
+	for _, id := range boundIDs {
+		if len(out) >= limit {
+			break
+		}
 		asset := usable(id)
 		if asset == nil || seen[id] {
 			continue
 		}
 		seen[id] = true
 		switch {
-		case isLocationType(asset.Type) && places < maxReferencePlaces:
+		case isLocationType(asset.Type):
 			out = append(out, referencePicture{AssetID: asset.ID, Name: asset.Name, Kind: "place"})
-			places++
-		case asset.Type == "prop" && props < maxReferenceProps:
+		case isPropLikeType(asset.Type):
 			out = append(out, referencePicture{AssetID: asset.ID, Name: asset.Name, Kind: "prop"})
-			props++
 		}
 	}
+
+	// Pass 3: pack remaining multi-angle character sheets round-robin up to model capacity.
+	for round := 0; len(out) < limit; round++ {
+		added := false
+		for _, queue := range extraAngles {
+			if round < len(queue) && len(out) < limit {
+				out = append(out, queue[round])
+				added = true
+			}
+		}
+		if !added {
+			break
+		}
+	}
+
 	if len(out) == 0 && scene.ProjectID != nil && s.soundMode(*scene.ProjectID) == soundVoiceFirst {
 		for _, id := range s.sceneBoundAssets(scene) {
 			if asset := usable(id); asset != nil && asset.Type == "storyboard" {

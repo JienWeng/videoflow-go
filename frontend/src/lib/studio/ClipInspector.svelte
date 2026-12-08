@@ -456,6 +456,17 @@
         }}
       />
     </label>
+    <label class={labelCls}>
+      Audio role
+      <select class={fieldCls} bind:value={draft.audio[selIndex].role} onchange={invalidate}>
+        <option value={undefined}>Auto / music bed</option>
+        <option value="dialogue">Dialogue (keep loud; duck music)</option>
+        <option value="voiceover">Voice-over (keep loud; duck music)</option>
+        <option value="sfx">Sound effect (SFX)</option>
+        <option value="ambience">Ambience</option>
+        <option value="music">Music</option>
+      </select>
+    </label>
     <div class="flex gap-1">
       <Button size="sm" variant="outline" onclick={splitSelected}><Scissors class="size-3.5" />Split</Button>
       <Button size="sm" variant="ghost" class="text-destructive" onclick={deleteSelected}>
@@ -538,9 +549,12 @@
       <select class={fieldCls} value={`${draft.width}x${draft.height}`} onchange={e => dimensions(e.currentTarget.value)}>
         <option value="1080x1920">Vertical 9:16 · 1080 × 1920</option>
         <option value="1920x1080">Landscape 16:9 · 1920 × 1080</option>
+        <option value="1080x1350">Social portrait 4:5 · 1080 × 1350</option>
         <option value="1080x1080">Square 1:1 · 1080 × 1080</option>
+        <option value="2160x3840">4K Vertical 9:16 · 2160 × 3840</option>
+        <option value="3840x2160">4K Landscape 16:9 · 3840 × 2160</option>
         <option value="640x360">Small landscape · 640 × 360</option>
-        {#if !['640x360', '1920x1080', '1080x1920', '1080x1080'].includes(`${draft.width}x${draft.height}`)}
+        {#if !['640x360', '1920x1080', '1080x1920', '1080x1350', '1080x1080', '2160x3840', '3840x2160'].includes(`${draft.width}x${draft.height}`)}
           <option value={`${draft.width}x${draft.height}`}>Custom · {draft.width} × {draft.height}</option>
         {/if}
       </select>
@@ -560,7 +574,7 @@
           class={fieldCls}
           type="number"
           min="0.1"
-          max="600"
+          max="3600"
           step="0.1"
           bind:value={draft.duration}
           oninput={invalidate}

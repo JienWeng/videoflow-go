@@ -39,7 +39,9 @@
   };
   type AppSettings = {
     all_text_local?: boolean;
+    allow_custom_endpoints?: boolean;
     default_aspect_ratio: string;
+    default_resolution?: string;
     default_video_provider: string;
     default_image_provider: string;
     default_scene_duration: number;
@@ -50,6 +52,7 @@
     video_model: string;
     media_model_preferences: Record<string, Record<string, string>>;
     render_negatives: string[];
+    video_fallback_providers?: string[];
   };
   type TestResult = {
     checked?: string;
@@ -218,7 +221,8 @@
     fish: 'Fish Audio',
     fal: 'fal.ai',
     byteplus: 'BytePlus ModelArk',
-    openrouter: 'OpenRouter'
+    openrouter: 'OpenRouter',
+    custom: 'Custom (OpenAI-compatible)'
   };
   const FALLBACK_PRESETS: Record<string, ProviderPreset> = {
     openrouter: {
@@ -233,7 +237,7 @@
   };
 
   // -------------------------------------------------------------- options
-  const ASPECT_RATIOS = ['9:16', '16:9', '1:1', '21:9', '4:3', '3:4'];
+  const ASPECT_RATIOS = ['9:16', '16:9', '1:1', '4:5', '21:9', '4:3', '3:4'];
   // The backend writes the language name into prompts, so save names; `code` reads older saves.
   const DIALOGUE_LANGUAGES = [
     { value: 'Chinese', code: 'zh', label: 'Chinese' },
@@ -668,6 +672,18 @@
                       />
                     </div>
                   </div>
+                  {#if p.name === 'custom' || (app?.allow_custom_endpoints && p.name !== 'openai')}
+                    <div>
+                      <label class="mb-1 block text-xs text-muted-foreground" for="conn-url-{p.name}">
+                        Base URL
+                      </label>
+                      <Input
+                        id="conn-url-{p.name}"
+                        placeholder="https://api.example.com/v1"
+                        bind:value={provUrlInput[p.name]}
+                      />
+                    </div>
+                  {/if}
                 </div>
                 <p class="settings-help mt-2" role="status">{providerDirty(p.name) ? 'Unsaved credential changes' : 'No unsaved credential changes'}</p>
                 <div class="mt-2 flex flex-wrap items-center gap-2">
@@ -836,6 +852,24 @@
                 </select>
               </div>
 
+              <div class="flex flex-wrap items-center gap-3">
+                <div class="min-w-[180px] flex-1 text-sm font-medium">Default resolution</div>
+                <select
+                  aria-label="Default resolution"
+                  class="w-48 rounded-md border border-input bg-background px-2 py-1.5 text-sm"
+                  disabled={busy === 'app'}
+                  value={app.default_resolution ?? 'auto'}
+                  onchange={(e) =>
+                    saveApp({ default_resolution: (e.currentTarget as HTMLSelectElement).value })}
+                >
+                  <option value="auto">Model default</option>
+                  <option value="480p">480p</option>
+                  <option value="720p">720p</option>
+                  <option value="1080p">1080p HD</option>
+                  <option value="4k">4K UHD</option>
+                </select>
+              </div>
+
               <div class="flex flex-wrap items-start gap-3">
                 <div class="min-w-[180px] flex-1"><label class="settings-label"
                   for="scene-duration">Default scene duration (s)</label><p id="duration-hint" class="settings-help">1–120 whole seconds.</p></div>
@@ -950,6 +984,8 @@
           {orderedProviders}
           {providerLabels}
           {provCfg}
+          bind:provUrlInput
+          allowCustomEndpoints={!!app?.allow_custom_endpoints}
           {selectablePresets}
           {busy}
           bind:newLabel
@@ -961,6 +997,7 @@
           bind:newVision
           onchoosePreset={choosePreset}
           onaddConnection={addConnection}
+          onsaveProvider={saveProvider}
         />
       {/if}
 

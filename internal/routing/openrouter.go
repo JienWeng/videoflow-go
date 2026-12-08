@@ -19,6 +19,9 @@ type Resolver struct {
 }
 
 func ValidBaseURL(raw string) bool {
+	if providers.CustomEndpointsEnabled() {
+		return providers.ValidEndpointURL(raw)
+	}
 	u, err := url.Parse(raw)
 	return err == nil && u.Scheme == "https" && u.Host == "openrouter.ai" && strings.TrimRight(u.Path, "/") == "/api/v1" && u.RawQuery == "" && u.Fragment == "" && u.User == nil
 }
@@ -28,7 +31,7 @@ func (r Resolver) Credentials(name string) (key, endpoint string, fromDB bool, e
 	if label := costs.Retired[name]; label != "" {
 		return "", "", false, fmt.Errorf("%s is no longer available in VideoFlow; choose another video service", label)
 	}
-	if name == "openai" || name == "gemini" || name == "fal" || name == "byteplus" || name == "fish" || name == "elevenlabs" || providers.VideoHost(name) {
+	if name == "openai" || name == "gemini" || name == "fal" || name == "byteplus" || name == "fish" || name == "elevenlabs" || name == "custom" || providers.VideoHost(name) {
 		return r.mediaCredentials(name)
 	}
 	endpoint = r.Config.OpenRouterBaseURL
@@ -83,7 +86,7 @@ func (r Resolver) Credentials(name string) (key, endpoint string, fromDB bool, e
 }
 
 func (r Resolver) Client(name string) (*providers.OpenRouterClient, error) {
-	if name == "openai" || name == "gemini" || name == "argolink" || name == "fal" || name == "byteplus" || name == "fish" || name == "elevenlabs" {
+	if name == "openai" || name == "gemini" || name == "argolink" || name == "fal" || name == "byteplus" || name == "fish" || name == "elevenlabs" || name == "custom" {
 		return nil, fmt.Errorf("%s is a media provider; text and vision use OpenRouter", name)
 	}
 	key, endpoint, _, err := r.Credentials(name)
