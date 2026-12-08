@@ -1,5 +1,6 @@
 <script lang="ts">
   import { errorMessage } from '../errors';
+  import { usd } from '$lib/format';
   import { editSceneHref } from '$lib/editor/links';
   import { untrack } from 'svelte';
   import { get, isImage, post, put, thumbUrl, upload } from '$lib/api';
@@ -54,7 +55,8 @@
     dirty = $state(false),
     error = $state(''),
     checkNotice = $state(''),
-    recheckedStillBlocked = $state(false);
+    recheckedStillBlocked = $state(false),
+    quoteEstimate = $state<{ total: number; known: boolean } | null>(null);
   let seq = 0;
   let checkSeq = 0;
   const providerBlocked = $derived(
@@ -90,6 +92,12 @@
       plan = result;
       settings = structuredClone(result.settings);
       dirty = false;
+      quoteEstimate = null;
+      void get<{ total: number; known: boolean }>(`/costs/estimate?scene_ids=${encodeURIComponent(scene)}`)
+        .then(q => {
+          if (token === seq && q) quoteEstimate = q;
+        })
+        .catch(() => {});
     } catch (e) {
       if (token === seq) {
         error = errorMessage(e);
@@ -248,6 +256,12 @@
       plan = result;
       settings = structuredClone(result.settings);
       dirty = false;
+      quoteEstimate = null;
+      void get<{ total: number; known: boolean }>(`/costs/estimate?scene_ids=${encodeURIComponent(scene)}`)
+        .then(q => {
+          if (token === seq && q) quoteEstimate = q;
+        })
+        .catch(() => {});
     } catch (e) {
       if (token === seq) error = errorMessage(e);
     } finally {
@@ -509,7 +523,7 @@
              ? 'Requires a reviewed scene image first — video rendering is blocked until the scene image is ready.'
              : cost.calls
                ? 'Uses the current scene image (reused, no extra image call).'
-               : 'Existing videos reused without image generation.'}{plan.end_frame_asset_id ? ` Ends seamlessly on “${plan.end_frame_label || 'target image'}”.` : ''} Provider credits apply; no currency estimate is available.</p></div>
+               : 'Existing videos reused without image generation.'}{plan.end_frame_asset_id ? ` Ends seamlessly on “${plan.end_frame_label || 'target image'}”.` : ''} {quoteEstimate?.known && quoteEstimate.total > 0 ? `Estimated video cost: ~${usd(quoteEstimate.total)}.` : 'Provider credits apply.'}</p></div>
  {#if plan.speech?.clips?.some(c => c.summary)}<div aria-label="Speech check" class="space-y-1">{#each plan.speech.clips.filter(c => c.summary) as clip (clip.index)}<p
    class="text-xs {clip.verdict === 'too_long' ? 'text-destructive' : clip.verdict === 'tight' ? 'text-amber-700 dark:text-amber-300' : 'text-muted-foreground'}">{clip.summary}</p>{/each}{#if speechWontFit}<p
    role="alert"

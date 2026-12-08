@@ -8,6 +8,7 @@ import {
   get,
   mediaUrl,
   selectRenderOutput,
+  setScopedProjectId,
   steerOp,
   thumbUrl,
   undoBatchRevision
@@ -124,6 +125,26 @@ test('Phase 4 typed API helpers hit expected methods, paths, and payloads', asyn
       'http://localhost:8000/compositions/rev_abc/captions.srt?language=zh'
     );
   } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('setScopedProjectId attaches X-Project-Id header to requests', async () => {
+  const originalFetch = globalThis.fetch;
+  const seenHeaders = [];
+  globalThis.fetch = async (_url, init) => {
+    seenHeaders.push(init?.headers ?? {});
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  };
+  try {
+    setScopedProjectId('proj_tab_42');
+    await get('/scenes-scoped-test');
+    assert.equal(seenHeaders[0]['X-Project-Id'], 'proj_tab_42');
+  } finally {
+    setScopedProjectId(null);
     globalThis.fetch = originalFetch;
   }
 });

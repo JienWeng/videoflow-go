@@ -595,7 +595,7 @@ func (d *DB) CreateRevision(entityType, entityID string, snapshot []byte) (*mode
 }
 
 func (d *DB) ListRevisions(entityType, entityID string) ([]models.Revision, error) {
-	rows, err := d.conn.Query(`
+	rows, err := d.reader().Query(`
 		SELECT id, entity_type, entity_id, snapshot_json, created_at
 		FROM revisions
 		WHERE entity_type = ? AND entity_id = ?
@@ -619,7 +619,7 @@ func (d *DB) ListRevisions(entityType, entityID string) ([]models.Revision, erro
 }
 
 func (d *DB) GetRevision(id string) (*models.Revision, error) {
-	r, err := scanRevision(d.conn.QueryRow("SELECT id, entity_type, entity_id, snapshot_json, created_at FROM revisions WHERE id = ?", id))
+	r, err := scanRevision(d.reader().QueryRow("SELECT id, entity_type, entity_id, snapshot_json, created_at FROM revisions WHERE id = ?", id))
 	if err != nil {
 		return nil, err
 	}
@@ -630,7 +630,7 @@ func (d *DB) ListRecentRevisions(limit int) ([]models.Revision, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
-	rows, err := d.conn.Query(`
+	rows, err := d.reader().Query(`
 		SELECT id, entity_type, entity_id, snapshot_json, created_at
 		FROM revisions
 		ORDER BY created_at DESC

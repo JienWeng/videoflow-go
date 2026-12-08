@@ -8,21 +8,25 @@ import (
 
 type Broker struct {
 	mu          sync.RWMutex
-	subscribers map[chan string]struct{}
+	subscribers map[chan string]string
 }
 
 func NewBroker() *Broker {
 	return &Broker{
-		subscribers: make(map[chan string]struct{}),
+		subscribers: make(map[chan string]string),
 	}
 }
 
 func (b *Broker) Subscribe() chan string {
+	return b.SubscribeProject("")
+}
+
+func (b *Broker) SubscribeProject(projectID string) chan string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	ch := make(chan string, 100)
-	b.subscribers[ch] = struct{}{}
+	ch := make(chan string, 256)
+	b.subscribers[ch] = projectID
 	return ch
 }
 
@@ -42,9 +46,16 @@ func (b *Broker) Publish(event interface{}) {
 	if err != nil {
 		return
 	}
+	var meta struct {
+		ProjectID string `json:"project_id"`
+	}
+	_ = json.Unmarshal(payload, &meta)
 	msg := fmt.Sprintf("data: %s\n\n", string(payload))
 
-	for ch := range b.subscribers {
+	for ch, filter := range b.subscribers {
+		if filter != "" && meta.ProjectID != "" && filter != meta.ProjectID {
+			continue
+		}
 		select {
 		case ch <- msg:
 		default:

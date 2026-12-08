@@ -235,11 +235,18 @@ func (s *Server) writeScenePrompt(ctx context.Context, job *models.RenderJob, wr
 		}
 		clip.Lines = append(clip.Lines, seedance.Line{Speaker: names[line.CharacterID], Text: line.Text, Language: language, Shot: place[target]})
 	}
-	payload[finalPromptKey], payload["prompt_writer"] = seedance.Compose(clip), "template"
+	finalPrompt, writer := seedance.Compose(clip), "template"
 	payload["prompt_playbook"] = seedance.Sections(clip)
 	if written, ok := s.writtenPrompt(ctx, clip, write); ok {
-		payload[finalPromptKey], payload["prompt_writer"] = written, "ai"
+		finalPrompt, writer = written, "ai"
 	}
+	if negatives := s.routes().StringListSetting("render_negatives", nil); len(negatives) > 0 {
+		avoidLine := "Avoid: " + strings.Join(negatives, ", ")
+		if !strings.Contains(finalPrompt, avoidLine) {
+			finalPrompt += "\n" + avoidLine
+		}
+	}
+	payload[finalPromptKey], payload["prompt_writer"] = finalPrompt, writer
 	job.RequestJSON = voiceJSON(payload)
 }
 

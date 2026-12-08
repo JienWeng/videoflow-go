@@ -97,8 +97,11 @@ func TestGeminiOmniIsPricedPerSecondByResolution(t *testing.T) {
 			t.Errorf("%v priced", c)
 		}
 	}
-	// Seedance services still leave a model-default size unpriced.
-	if _, basis := Video("argolink", "seedance-2.0", "auto", "16:9", 10, nil); basis != Unpriced {
-		t.Error("argolink auto priced")
+	// Seedance services default "auto" to 720p pricing while leaving unknown sizes unpriced.
+	if amount, basis := Video("argolink", "seedance-2.0", "auto", "16:9", 10, nil); basis != Rate || amount != 1.29 {
+		t.Errorf("argolink auto = %v %s, want 1.29 rate", amount, basis)
+	}
+	if _, basis := Video("argolink", "seedance-2.0", "8k", "16:9", 10, nil); basis != Unpriced {
+		t.Error("argolink 8k priced")
 	}
 }

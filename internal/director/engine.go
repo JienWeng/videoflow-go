@@ -3,6 +3,7 @@ package director
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -93,8 +94,8 @@ func (r *Runner) Run(ctx context.Context, request Request, saveNative func(strin
 	if err != nil {
 		return nil, err
 	}
-	// Native stderr can contain private account details. Surface a bounded generic failure, not raw logs.
-	cmd.Stderr = io.Discard
+	var stderrTail boundedBuffer
+	cmd.Stderr = &stderrTail
 	if err = cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", request.Engine, err)
 	}
@@ -119,9 +120,44 @@ func (r *Runner) Run(ctx context.Context, request Request, saveNative func(strin
 		return nil, ctx.Err()
 	}
 	if scanErr != nil || waitErr != nil {
+		if detail := stderrTail.Summary(); detail != "" {
+			return nil, fmt.Errorf("%s process failed or protocol output exceeded limits; check CLI version/authentication (%s)", request.Engine, detail)
+		}
 		return nil, fmt.Errorf("%s process failed or protocol output exceeded limits; check CLI version/authentication", request.Engine)
 	}
 	return turn.answer()
+}
+
+type boundedBuffer struct {
+	buf bytes.Buffer
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	const limit = 4096
+	if b.buf.Len() < limit {
+		rem := limit - b.buf.Len()
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *boundedBuffer) Summary() string {
+	lines := strings.Split(strings.TrimSpace(b.buf.String()), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || strings.Contains(strings.ToLower(line), "token") || strings.Contains(strings.ToLower(line), "bearer ") {
+			continue
+		}
+		if len(line) > 200 {
+			return line[:200]
+		}
+		return line
+	}
+	return ""
 }
 
 const agyNoToolsSettings = `{"agentMode":"","toolPermission":"strict","allowNonWorkspaceAccess":false,"disableSlashCommands":true,"permissions":{"deny":["command(*)","write_file(*)","read_file(*)","read_url(*)","execute_url(*)","download_url(*)","mcp(*)"]}}`

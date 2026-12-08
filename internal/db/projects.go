@@ -97,7 +97,7 @@ func (d *DB) ListProjects() ([]models.Project, error) {
 func (d *DB) GetProject(id string) (*models.Project, error) {
 	var p models.Project
 	var isAct int
-	err := d.conn.QueryRow("SELECT id, name, description, is_active, created_at, updated_at FROM projects WHERE id = ?", id).
+	err := d.reader().QueryRow("SELECT id, name, description, is_active, created_at, updated_at FROM projects WHERE id = ?", id).
 		Scan(&p.ID, &p.Name, &p.Description, &isAct, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err

@@ -20,7 +20,7 @@
   import CommandPalette from '$lib/shell/CommandPalette.svelte';
   import { palette } from '$lib/shell/palette.svelte';
   import { initActivity } from '$lib/activity.svelte';
-  import { get } from '$lib/api';
+  import { get, setScopedProjectId } from '$lib/api';
   import type { Project } from '$lib/api-types';
   import { watchTheme } from '$lib/shell/theme';
 
@@ -82,7 +82,10 @@
       const request = ++latest;
       get<Project>('/projects/active')
         .then(p => {
-          if (request === latest) activeProject = p;
+          if (request === latest) {
+            activeProject = p;
+            if (p?.id) setScopedProjectId(p.id);
+          }
         })
         .catch(() => {});
     };

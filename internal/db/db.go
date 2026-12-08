@@ -102,6 +102,17 @@ func (d *DB) reader() *sql.DB {
 	return d.conn
 }
 
+func (d *DB) Ping() error {
+	if d == nil || d.conn == nil {
+		return fmt.Errorf("database not initialized")
+	}
+	if err := d.reader().Ping(); err != nil {
+		return err
+	}
+	var one int
+	return d.reader().QueryRow("SELECT 1").Scan(&one)
+}
+
 func (d *DB) Close() error {
 	if d.read != nil && d.read != d.conn {
 		_ = d.read.Close()

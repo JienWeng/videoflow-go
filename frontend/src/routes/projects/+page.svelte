@@ -5,7 +5,7 @@
   import { page } from '$app/state';
   import { onMount } from 'svelte';
   import { goto, invalidateAll, replaceState } from '$app/navigation';
-  import { get, post, patch, mediaUrl, thumbUrl } from '$lib/api';
+  import { get, post, patch, mediaUrl, thumbUrl, setScopedProjectId } from '$lib/api';
   import { protectDraft } from '$lib/protect-draft';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
@@ -127,6 +127,7 @@
       if (!createdProject)
         createdProject = await post<Project>('/projects', { name: name.trim(), description: description.trim() });
       await post(`/projects/${createdProject.id}/activate`);
+      setScopedProjectId(createdProject.id);
       const id = createdProject.id;
       createOpen = false;
       name = '';
@@ -145,12 +146,14 @@
   const activate = (p: Project) =>
     run(`open-${p.id}`, async () => {
       await post(`/projects/${p.id}/activate`);
+      setScopedProjectId(p.id);
       await invalidateAll();
       await goto('/');
     });
   const activateForStyle = (p: Project) =>
     run(`open-${p.id}`, async () => {
       await post(`/projects/${p.id}/activate`);
+      setScopedProjectId(p.id);
       window.dispatchEvent(new Event('videoflow:projects-changed'));
       await invalidateAll();
       await refresh();

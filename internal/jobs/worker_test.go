@@ -520,3 +520,19 @@ func TestCancelDuringSubmittingMarksReconciliationRequired(t *testing.T) {
 		t.Fatalf("expected %q when canceled during submitting, got %q", models.StatusReconciliationRequired, saved.Status)
 	}
 }
+
+func TestBuildRenderPayloadPreservesVoiceTrack(t *testing.T) {
+	worker, job := workerFixture(t, http.NotFound)
+	pid, _ := worker.database.GetActiveProjectID()
+	job.ProjectID = &pid
+	job.RequestJSON = json.RawMessage(`{"final_prompt":"Ada speaks","duration":4,"aspect_ratio":"16:9","voice_track":"voicetrack_abc123","audio_urls":["https://example.com/v.mp3"]}`)
+	resolver := routing.Resolver{Config: worker.cfg, DB: worker.database}
+	client := providers.NewOpenRouterClient("")
+	payload, err := worker.buildRenderPayload(context.Background(), job, client, resolver)
+	if err != nil {
+		t.Fatalf("buildRenderPayload failed: %v", err)
+	}
+	if payload["voice_track"] != "voicetrack_abc123" {
+		t.Fatalf("expected voice_track preserved in payload, got %#v", payload["voice_track"])
+	}
+}

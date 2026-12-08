@@ -494,3 +494,58 @@ func (d *DB) DeleteRenderJob(projectID, jobID string) ([]string, error) {
 	}
 	return unreferenced, nil
 }
+
+// ListProjectOutputPaths returns all non-empty file paths belonging to render_outputs
+// for jobs owned by projectID.
+func (d *DB) ListProjectOutputPaths(projectID string) ([]string, error) {
+	rows, err := d.reader().Query(`
+		SELECT ro.video_path, ro.thumbnail_path, ro.captioned_path
+		FROM render_outputs ro
+		JOIN render_jobs rj ON rj.id = ro.render_job_id
+		WHERE rj.project_id = ?`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var paths []string
+	for rows.Next() {
+		var videoPath string
+		var thumbPath, captionedPath sql.NullString
+		if err := rows.Scan(&videoPath, &thumbPath, &captionedPath); err != nil {
+			return nil, err
+		}
+		if videoPath != "" {
+			paths = append(paths, videoPath)
+		}
+		if thumbPath.Valid && thumbPath.String != "" {
+			paths = append(paths, thumbPath.String)
+		}
+		if captionedPath.Valid && captionedPath.String != "" {
+			paths = append(paths, captionedPath.String)
+		}
+	}
+	return paths, rows.Err()
+}
+
+// FilterUnreferencedMediaPaths returns unique non-empty candidate paths that are no longer
+// referenced by either render_outputs or assets.
+func (d *DB) FilterUnreferencedMediaPaths(candidates []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range candidates {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		var count int
+		if err := d.reader().QueryRow(`SELECT COUNT(*) FROM render_outputs WHERE video_path = ? OR thumbnail_path = ? OR captioned_path = ?`, p, p, p).Scan(&count); err == nil && count > 0 {
+			continue
+		}
+		if err := d.reader().QueryRow(`SELECT COUNT(*) FROM assets WHERE file_path = ?`, p).Scan(&count); err == nil && count > 0 {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}

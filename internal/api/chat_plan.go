@@ -459,6 +459,25 @@ func (s *Server) handleApplyChatPlan(w http.ResponseWriter, r *http.Request) {
 
 	results := make([]map[string]any, 0, len(body.Steps))
 	var batchEntries []batchRevisionEntry
+	saveBatchUndo := func() string {
+		if len(batchEntries) == 0 {
+			return ""
+		}
+		batchID := "batch_" + uuid.New().String()[:8]
+		label := strings.TrimSpace(body.Label)
+		if label == "" {
+			label = fmt.Sprintf("%d chat edit(s)", len(body.Steps))
+		}
+		payloadBytes, _ := json.Marshal(batchRevisionPayload{
+			ProjectID: projectID,
+			Label:     label,
+			Entries:   batchEntries,
+		})
+		if rev, err := s.database.CreateRevision("batch", batchID, payloadBytes); err == nil {
+			return rev.ID
+		}
+		return ""
+	}
 	for i, st := range body.Steps {
 		st.Action = canonicalChatAction(st.Action)
 		st.SceneID = substituteStepVars(st.SceneID, results)
@@ -524,7 +543,16 @@ func (s *Server) handleApplyChatPlan(w http.ResponseWriter, r *http.Request) {
 
 		res, entries, err := s.executeFreePlanStep(r.Context(), projectID, st)
 		if err != nil {
-			http.Error(w, fmt.Sprintf("step %d (%s): %v", i, st.Action, err), http.StatusBadRequest)
+			batchRevID := saveBatchUndo()
+			if batchRevID != "" {
+				s.broker.Publish(map[string]any{"type": "project_updated", "project_id": projectID, "batch_revision_id": batchRevID})
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error":             fmt.Sprintf("step %d (%s): %v", i, st.Action, err),
+				"applied_count":     len(results),
+				"batch_revision_id": batchRevID,
+				"results":           results,
+			})
 			return
 		}
 		batchEntries = append(batchEntries, entries...)
@@ -533,22 +561,7 @@ func (s *Server) handleApplyChatPlan(w http.ResponseWriter, r *http.Request) {
 		results = append(results, res)
 	}
 
-	batchRevID := ""
-	if len(batchEntries) > 0 {
-		batchID := "batch_" + uuid.New().String()[:8]
-		label := strings.TrimSpace(body.Label)
-		if label == "" {
-			label = fmt.Sprintf("%d chat edit(s)", len(body.Steps))
-		}
-		payloadBytes, _ := json.Marshal(batchRevisionPayload{
-			ProjectID: projectID,
-			Label:     label,
-			Entries:   batchEntries,
-		})
-		if rev, err := s.database.CreateRevision("batch", batchID, payloadBytes); err == nil {
-			batchRevID = rev.ID
-		}
-	}
+	batchRevID := saveBatchUndo()
 	s.broker.Publish(map[string]any{"type": "project_updated", "project_id": projectID, "batch_revision_id": batchRevID})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"applied_count":     len(results),

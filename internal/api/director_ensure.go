@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"sync"
 
 	"videoflow-go/internal/db"
 )
@@ -24,8 +25,21 @@ func (s *Server) registerDirectorEnsureRoute() {
 		// An engine counts as connected unless its CLI clearly says it is signed out.
 		connected := map[string]bool{}
 		preferred := ""
-		for _, name := range []string{"claude", "codex", "agy"} {
-			if _, e := s.directorRunner.Available(name); e == nil && !s.authManager().Status(r.Context(), name).SignedOut {
+		engines := []string{"claude", "codex", "agy"}
+		okEngine := make([]bool, len(engines))
+		var wg sync.WaitGroup
+		for i, name := range engines {
+			wg.Add(1)
+			go func(idx int, eng string) {
+				defer wg.Done()
+				if _, e := s.directorRunner.Available(eng); e == nil && !s.authManager().Status(r.Context(), eng).SignedOut {
+					okEngine[idx] = true
+				}
+			}(i, name)
+		}
+		wg.Wait()
+		for i, name := range engines {
+			if okEngine[i] {
 				connected[name] = true
 				if preferred == "" {
 					preferred = name

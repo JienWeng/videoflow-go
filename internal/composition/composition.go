@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -157,13 +158,16 @@ func Load(root, project, revision string) (Manifest, error) {
 	return m, e
 }
 
+const MaxCompositionDuration = 3600.0
+const maxCompositionMediaBytes int64 = 2 << 30
+
 // ValidateManifest normalizes optional defaults and validates all structural, timing,
 // transition, audio, overlay, adjustment, caption, text, and variant fields on m.
 func ValidateManifest(m *Manifest) error {
 	if m == nil {
 		return fmt.Errorf("missing manifest")
 	}
-	if m.Version != 1 || m.Width < 16 || m.Width > 3840 || m.Height < 16 || m.Height > 3840 || m.FPS < 1 || m.FPS > 60 || !(m.Duration > 0 && m.Duration <= 600) {
+	if m.Version != 1 || m.Width < 16 || m.Width > 3840 || m.Height < 16 || m.Height > 3840 || m.FPS < 1 || m.FPS > 60 || !(m.Duration > 0 && m.Duration <= MaxCompositionDuration) {
 		return fmt.Errorf("invalid manifest dimensions, version or duration")
 	}
 	if m.CaptionStyle == "" {
@@ -279,7 +283,9 @@ func Save(root, project string, m Manifest, sources map[string]string) (string, 
 	if err := ValidateManifest(&m); err != nil {
 		return "", err
 	}
-	files := map[string][]byte{"assets/captions.woff2": captionFont}
+	mediaSources := map[string]string{}
+	counted := map[string]bool{}
+	hashes := map[string]string{}
 	var totalBytes int64
 	prepare := func(clips []Clip) error {
 		for i := range clips {
@@ -313,18 +319,24 @@ func Save(root, project string, m Manifest, sources map[string]string) (string, 
 			if e != nil || !info.Mode().IsRegular() {
 				return fmt.Errorf("source must be a regular local file")
 			}
-			totalBytes += info.Size()
-			if totalBytes > 256<<20 {
-				return fmt.Errorf("composition source media exceeds 256 MiB")
+			if !counted[p] {
+				counted[p] = true
+				totalBytes += info.Size()
+				if totalBytes > maxCompositionMediaBytes {
+					return fmt.Errorf("composition unique source media exceeds 2 GiB")
+				}
 			}
-			b, e := os.ReadFile(p)
-			if e != nil {
-				return e
+			sha, hasHash := hashes[p]
+			if !hasHash {
+				sha, e = hashFileSHA256(p)
+				if e != nil {
+					return e
+				}
+				hashes[p] = sha
 			}
-			sum := sha256.Sum256(b)
-			c.SHA256 = hex.EncodeToString(sum[:])
+			c.SHA256 = sha
 			c.Path = "assets/" + c.SHA256 + ext
-			files[c.Path] = b
+			mediaSources[c.Path] = p
 		}
 		return nil
 	}
@@ -345,8 +357,11 @@ func Save(root, project string, m Manifest, sources map[string]string) (string, 
 	if e := os.MkdirAll(filepath.Join(dir, "assets"), 0700); e != nil {
 		return "", e
 	}
-	for p, data := range files {
-		if e := replaceFile(filepath.Join(dir, p), data); e != nil {
+	if e := replaceFile(filepath.Join(dir, "assets", "captions.woff2"), captionFont); e != nil {
+		return "", e
+	}
+	for dstRel, srcPath := range mediaSources {
+		if e := replaceFileFromSource(filepath.Join(dir, dstRel), srcPath); e != nil {
 			return "", e
 		}
 	}
@@ -354,6 +369,58 @@ func Save(root, project string, m Manifest, sources map[string]string) (string, 
 		return "", e
 	}
 	return revision, replaceFile(filepath.Join(dir, "manifest.json"), b)
+}
+
+func hashFileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func replaceFileFromSource(dst, src string) error {
+	if _, err := os.Lstat(dst); err == nil {
+		return nil
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".saving-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	_ = os.Remove(tmpPath)
+	if err := os.Link(src, tmpPath); err == nil {
+		if err := os.Rename(tmpPath, dst); err == nil {
+			return nil
+		}
+		_ = os.Remove(tmpPath)
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	f, err := os.CreateTemp(filepath.Dir(dst), ".saving-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = io.Copy(f, in); err == nil {
+		err = f.Chmod(0600)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), dst)
 }
 
 // replaceFile swaps in a complete file. Saving an edit again rewrites its
@@ -528,12 +595,11 @@ func Verify(dir string, m Manifest) error {
 			if e != nil || !info.Mode().IsRegular() {
 				return fmt.Errorf("invalid source asset")
 			}
-			data, e := os.ReadFile(p)
+			sum, e := hashFileSHA256(p)
 			if e != nil {
 				return e
 			}
-			sum := sha256.Sum256(data)
-			if hex.EncodeToString(sum[:]) != c.SHA256 {
+			if sum != c.SHA256 {
 				return fmt.Errorf("source asset changed")
 			}
 		}

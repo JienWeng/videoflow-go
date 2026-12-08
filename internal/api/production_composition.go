@@ -203,6 +203,9 @@ func (s *Server) sceneCompositionDraft(ctx context.Context, scene *models.Scene)
 				if seconds <= 0 {
 					seconds, _, _, _, _ = composition.Probe(ctx, full)
 				}
+				if seconds > clip.Duration && duration > clip.Duration {
+					clip.Duration = round3(math.Min(duration, seconds))
+				}
 				clip.Muted = true
 				m.Audio = append(m.Audio, composition.Clip{ID: "voice-" + clip.ID, AssetID: track.ID, Start: clip.Start, Duration: math.Min(seconds, clip.Duration), OriginalDuration: seconds, Speed: 1, HasAudio: true})
 			}
@@ -314,8 +317,8 @@ func (s *Server) buildScriptCompositionDraftForScenes(ctx context.Context, proje
 		}
 		result.Duration += draft.Duration
 	}
-	if result.Version == 0 || result.Duration > 600 {
-		return composition.Manifest{}, 409, fmt.Errorf("story has no completed scenes or exceeds the 600-second editor limit")
+	if result.Version == 0 || result.Duration > composition.MaxCompositionDuration {
+		return composition.Manifest{}, 409, fmt.Errorf("story has no completed scenes or exceeds the %.0f-second editor limit", composition.MaxCompositionDuration)
 	}
 	// One music bed under the whole story, lowered under speech, and fades at the cuts
 	// (soundtrack.go). Reading a draft makes no music: only a track already there plays.

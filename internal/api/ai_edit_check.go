@@ -89,7 +89,7 @@ func spokenLines(m composition.Manifest) []spokenLine {
 
 // aiEditBounds is how short and how long a proposal may make the film.
 func aiEditBounds(base composition.Manifest) (float64, float64) {
-	return round3(math.Max(1, base.Duration*0.5)), round3(math.Min(600, base.Duration*1.5))
+	return round3(math.Max(1, base.Duration*0.5)), round3(math.Min(composition.MaxCompositionDuration, base.Duration*1.5))
 }
 
 func clipVolume(c composition.Clip) float64 {
@@ -219,7 +219,7 @@ func checkAIEditProposalWithOptions(base, proposal composition.Manifest, mediaSe
 	low, high := aiEditBounds(base)
 	if speechAllowed {
 		low = math.Max(0.5, round3(base.Duration*0.25))
-		high = math.Min(600, round3(base.Duration*2.0+5))
+		high = math.Min(composition.MaxCompositionDuration, round3(base.Duration*2.0+5))
 	}
 	if proposal.Duration < low || proposal.Duration > high {
 		add("length out of bounds: %.2f s, but the film must stay between %.2f s and %.2f s", proposal.Duration, low, high)

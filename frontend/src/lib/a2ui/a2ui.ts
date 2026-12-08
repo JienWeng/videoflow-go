@@ -167,6 +167,7 @@ export function actionEvent(a: {
 export async function runA2UI({
   url,
   body,
+  headers: extraHeaders,
   surfaces: initial = {},
   onUpdate,
   signal,
@@ -174,6 +175,7 @@ export async function runA2UI({
 }: {
   url: string;
   body: object;
+  headers?: Record<string, string>;
   surfaces?: Record<string, Surface>;
   onUpdate?: (surface: Surface, message: any) => void;
   signal?: AbortSignal;
@@ -183,7 +185,7 @@ export async function runA2UI({
   try {
     response = await fetchImpl(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(extraHeaders ?? {}) },
       body: JSON.stringify(body),
       signal
     });

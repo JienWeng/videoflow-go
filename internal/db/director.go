@@ -241,7 +241,7 @@ func (d *DB) ListDirectorTurns(session, project string) ([]DirectorTurn, error) 
 	if _, err := d.GetDirectorSession(session, project); err != nil {
 		return nil, err
 	}
-	rows, err := d.reader().Query(`SELECT id,session_id,kind,status,request_json,result_json,error,created_at FROM director_turns WHERE session_id=? ORDER BY created_at ASC LIMIT 200`, session)
+	rows, err := d.reader().Query(`SELECT id,session_id,kind,status,request_json,result_json,error,created_at FROM director_turns WHERE session_id=? ORDER BY created_at DESC, rowid DESC LIMIT 200`, session)
 	if err != nil {
 		return nil, err
 	}
@@ -257,11 +257,17 @@ func (d *DB) ListDirectorTurns(session, project string) ([]DirectorTurn, error) 
 		t.ResultJSON = json.RawMessage(reply)
 		result = append(result, t)
 	}
-	return result, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(result)-1; i < j; i, j = i+1, j-1 {
+		result[i], result[j] = result[j], result[i]
+	}
+	return result, nil
 }
 func (d *DB) GetDirectorSelection(session string) (json.RawMessage, error) {
 	var raw string
-	err := d.conn.QueryRow(`SELECT selection FROM director_contexts WHERE session_id=?`, session).Scan(&raw)
+	err := d.reader().QueryRow(`SELECT selection FROM director_contexts WHERE session_id=?`, session).Scan(&raw)
 	if err != nil {
 		return json.RawMessage(`{}`), nil
 	}
@@ -292,7 +298,7 @@ func (d *DB) CreateDirectorProposal(session, project, revision string, selection
 func (d *DB) GetDirectorProposal(id, project string) (*DirectorProposal, error) {
 	p := &DirectorProposal{}
 	var raw string
-	err := d.conn.QueryRow(`SELECT id,session_id,project_id,revision,selection FROM director_proposals WHERE id=? AND project_id=?`, id, project).Scan(&p.ID, &p.SessionID, &p.ProjectID, &p.Revision, &raw)
+	err := d.reader().QueryRow(`SELECT id,session_id,project_id,revision,selection FROM director_proposals WHERE id=? AND project_id=?`, id, project).Scan(&p.ID, &p.SessionID, &p.ProjectID, &p.Revision, &raw)
 	p.Selection = json.RawMessage(raw)
 	return p, err
 }

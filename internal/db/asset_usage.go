@@ -40,7 +40,7 @@ func assetUses(query interface {
 	}
 	return result, rows.Err()
 }
-func (d *DB) AssetUses(project, id string) ([]AssetUse, error) { return assetUses(d.conn, project, id) }
+func (d *DB) AssetUses(project, id string) ([]AssetUse, error) { return assetUses(d.reader(), project, id) }
 
 // DeleteUnusedAsset keeps shared/frozen references valid and checks ownership in the same transaction.
 func (d *DB) DeleteUnusedAsset(project, id string) ([]AssetUse, error) {

@@ -986,6 +986,9 @@ func (s *Server) decideAIEdit(project, revision, decision, by string) (*aiEditNo
 		return nil, err
 	}
 	if note.Status == aiEditDiscarded {
+		for _, sub := range []string{"assets", "snapshots", "render.mp4", "work"} {
+			_ = os.RemoveAll(filepath.Join(dir, sub))
+		}
 		s.cleanupOrphanedAIEditMedia(project)
 	}
 	_, _ = s.database.SetDecision(project, "ai_edit:"+revision[:12], decision, by, false) // the log is advisory
@@ -1115,8 +1118,8 @@ func (s *Server) handleListenComposition(w http.ResponseWriter, r *http.Request)
 	op := &models.Op{Kind: "listen", ProjectID: &project}
 	s.operation(w, r, op, func(ctx context.Context) (any, error) {
 		select {
-		case s.compositionSlots <- struct{}{}:
-			defer func() { <-s.compositionSlots }()
+		case s.listenSlots <- struct{}{}:
+			defer func() { <-s.listenSlots }()
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}

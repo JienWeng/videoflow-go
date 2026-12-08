@@ -560,7 +560,7 @@
           class={fieldCls}
           type="number"
           min="0.1"
-          max="600"
+          max="3600"
           step="0.1"
           bind:value={draft.duration}
           oninput={invalidate}

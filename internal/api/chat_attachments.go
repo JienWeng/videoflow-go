@@ -59,8 +59,8 @@ func (s *Server) chatAttachments(project string, ids []string) ([]chatAttachment
 		}
 		full, err := s.storagePath(asset.FilePath)
 		kind := mediaKindForPath(asset.FilePath)
-		if err != nil || (kind != "image" && kind != "video") {
-			return nil, fmt.Errorf("attach images or videos (PNG, JPEG, GIF, WebP, MP4, MOV, WebM)")
+		if err != nil || (kind != "image" && kind != "video" && kind != "audio") {
+			return nil, fmt.Errorf("attach images, videos, or audio (PNG, JPEG, GIF, WebP, MP4, MOV, WebM, MP3, WAV)")
 		}
 		out = append(out, chatAttachment{ID: asset.ID, Name: asset.Name, Kind: kind, path: full})
 	}
@@ -83,6 +83,9 @@ func attachmentPreviews(ctx context.Context, attachments []chatAttachment) (path
 		return nil, "", err
 	}
 	for i, a := range attachments {
+		if a.Kind == "audio" {
+			continue
+		}
 		pattern := filepath.Join(dir, fmt.Sprintf("a%d-%%d.jpg", i))
 		filter, frames := "scale='min(1280,iw)':-2", 1
 		if a.Kind == "video" {

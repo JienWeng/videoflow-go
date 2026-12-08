@@ -34,9 +34,22 @@ type directorBinding struct {
 
 func (s *Server) bindDirectorRequest(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		project, err := s.database.GetActiveProjectID()
+		var project string
+		if reqProj := strings.TrimSpace(r.Header.Get("X-Project-Id")); reqProj != "" {
+			if _, perr := s.database.GetProject(reqProj); perr == nil {
+				project = reqProj
+			}
+		} else if reqProj := strings.TrimSpace(r.URL.Query().Get("project_id")); reqProj != "" && r.URL.Path == "/events" {
+			if _, perr := s.database.GetProject(reqProj); perr == nil {
+				project = reqProj
+			}
+		}
+		var err error
+		if project == "" {
+			project, err = s.database.GetActiveProjectID()
+		}
 		binding := directorBinding{ProjectID: project}
-		if err == nil {
+		if err == nil && project != "" {
 			sessions, _ := s.database.ListDirectorSessions(project)
 			for _, session := range sessions {
 				if session.Selected {
@@ -556,7 +569,8 @@ func (s *Server) handleRenameDirectorSession(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleDeleteDirectorSession(w http.ResponseWriter, r *http.Request) {
 	binding, _ := r.Context().Value(directorBindingKey{}).(directorBinding)
-	err := s.database.DeleteDirectorSession(binding.ProjectID, chi.URLParam(r, "id"))
+	sessionID := chi.URLParam(r, "id")
+	err := s.database.DeleteDirectorSession(binding.ProjectID, sessionID)
 	if err != nil {
 		switch {
 		case errors.Is(err, db.ErrDirectorSessionRunning):
@@ -567,6 +581,10 @@ func (s *Server) handleDeleteDirectorSession(w http.ResponseWriter, r *http.Requ
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 		return
+	}
+	if composition.ValidID(binding.ProjectID) && composition.ValidID(sessionID) {
+		ws := filepath.Join(filepath.Dir(s.cfg.DatabasePath), ".videoflow-agent-workspaces", binding.ProjectID, sessionID)
+		_ = os.RemoveAll(ws)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }

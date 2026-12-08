@@ -328,7 +328,7 @@ func (w *WorkerPool) buildRenderPayload(ctx context.Context, job *models.RenderJ
 		}
 	}
 	// Only fields in the provider contract are forwarded. Local IDs never leave the app.
-	allowed := map[string]bool{"final_prompt": true, "prompt": true, "duration": true, "aspect_ratio": true, "resolution": true, "generate_audio": true, "seed": true, "frame_images": true, "input_references": true, "provider": true, "director_context": true, "director_keyframe": true, "director_end_frame": true, "end_frame_asset_id": true, "end_frame_label": true, "visual_correction": true, "voice_policy": true, "request_fingerprint": true, "audio_mode": true, "music_prompt": true, "render_unit": true, "render_plan_id": true, "scene_input_revision": true, "image_urls": true, "video_input": true, "reference_pictures": true, "audio_urls": true, "reference_voices": true}
+	allowed := map[string]bool{"final_prompt": true, "prompt": true, "duration": true, "aspect_ratio": true, "resolution": true, "generate_audio": true, "seed": true, "frame_images": true, "input_references": true, "provider": true, "director_context": true, "director_keyframe": true, "director_end_frame": true, "end_frame_asset_id": true, "end_frame_label": true, "visual_correction": true, "voice_policy": true, "voice_track": true, "request_fingerprint": true, "audio_mode": true, "music_prompt": true, "render_unit": true, "render_plan_id": true, "scene_input_revision": true, "image_urls": true, "video_input": true, "reference_pictures": true, "audio_urls": true, "reference_voices": true}
 	for key := range payload {
 		if !allowed[key] {
 			delete(payload, key)

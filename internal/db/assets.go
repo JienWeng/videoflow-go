@@ -336,3 +336,12 @@ func (d *DB) DeleteAsset(id string) error {
 	_, err := d.conn.Exec("DELETE FROM assets WHERE id = ?", id)
 	return err
 }
+
+func (d *DB) CountAssetsByFilePath(filePath string) (int, error) {
+	if filePath == "" {
+		return 0, nil
+	}
+	var n int
+	err := d.reader().QueryRow("SELECT COUNT(*) FROM assets WHERE file_path = ?", filePath).Scan(&n)
+	return n, err
+}

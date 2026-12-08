@@ -759,7 +759,7 @@
   import { workflowNext, hasPendingSceneReferences } from './workflow';
   import { protectDraft } from '$lib/protect-draft';
   import { onMount, tick } from 'svelte';
-  import { API_BASE, APIError, del, get, isAudio, isImage, mediaUrl, post, put, thumbUrl } from '$lib/api';
+  import { API_BASE, APIError, del, get, isAudio, isImage, mediaUrl, post, projectHeaders, put, thumbUrl } from '$lib/api';
   import { A2UIRunError, A2UIUnavailable, CARD_RESULT_ACTION, CARD_ID, REPLY_ACTION, actionEvent, localSurface, runA2UI, stepsActivity } from '$lib/a2ui/a2ui';
   import type { Surface } from '$lib/a2ui/a2ui';
   import A2UINode from '$lib/a2ui/A2UINode.svelte';
@@ -1309,6 +1309,7 @@
     try {
       const { surface, result } = (await runA2UI({
         url: `${API_BASE}/a2ui`,
+        headers: projectHeaders(),
         body: request,
         signal: controller.signal,
         onUpdate: surface => {
@@ -1347,6 +1348,7 @@
     followers.add(controller);
     void runA2UI({
       url: `${API_BASE}/a2ui`,
+      headers: projectHeaders(),
       body: actionEvent({ name: CARD_RESULT_ACTION, surfaceId: surface.id, sourceComponentId: CARD_ID, context: content }),
       surfaces: { [surface.id]: surface },
       signal: controller.signal,

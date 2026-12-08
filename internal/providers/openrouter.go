@@ -162,7 +162,7 @@ func (c *OpenRouterClient) chat(ctx context.Context, model, system string, conte
 	if err != nil {
 		return "", err
 	}
-	if OnTextCost != nil {
+	if OnTextCostCtx != nil || OnTextCost != nil {
 		var billed struct {
 			Usage struct {
 				Cost   float64 `json:"cost"`
@@ -170,7 +170,11 @@ func (c *OpenRouterClient) chat(ctx context.Context, model, system string, conte
 			} `json:"usage"`
 		}
 		if json.Unmarshal(data, &billed) == nil && billed.Usage.Tokens > 0 {
-			OnTextCost(model, billed.Usage.Tokens, billed.Usage.Cost)
+			if OnTextCostCtx != nil {
+				OnTextCostCtx(ctx, model, billed.Usage.Tokens, billed.Usage.Cost)
+			} else {
+				OnTextCost(model, billed.Usage.Tokens, billed.Usage.Cost)
+			}
 		}
 	}
 	var res struct {
@@ -218,6 +222,9 @@ func (c *OpenRouterClient) StructuredJSON(ctx context.Context, model, system, us
 
 // OnTextCost receives what OpenRouter says each text call cost. Set once at startup.
 var OnTextCost func(model string, tokens, dollars float64)
+
+// OnTextCostCtx receives OpenRouter text cost along with request context for project attribution.
+var OnTextCostCtx func(ctx context.Context, model string, tokens, dollars float64)
 
 type GeneratedImage struct {
 	Data      []byte

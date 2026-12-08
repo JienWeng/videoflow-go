@@ -188,7 +188,7 @@ func (d *DB) CreateConnection(c *models.Connection) error {
 }
 
 func (d *DB) ListConnections() ([]models.Connection, error) {
-	rows, err := d.conn.Query("SELECT name, label, preset, protocol, base_url, model, mode, vision, created_at FROM connections ORDER BY created_at ASC")
+	rows, err := d.reader().Query("SELECT name, label, preset, protocol, base_url, model, mode, vision, created_at FROM connections ORDER BY created_at ASC")
 	if err != nil {
 		return nil, err
 	}

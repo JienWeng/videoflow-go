@@ -415,8 +415,8 @@
             ? Math.max(0, ...draft.clips.map(c => c.start + c.duration))
             : 0;
       const duration = info.duration > 0 ? info.duration : 3;
-      if (start + duration > 600)
-        throw Error('This source would exceed the 600-second composition limit. Trim it in a separate edit first.');
+      if (start + duration > 3600)
+        throw Error('This source would exceed the 3600-second composition limit. Trim it in a separate edit first.');
       draft.duration = !draft.clips.length && !draft.audio.length ? duration : Math.max(draft.duration, start + duration);
       const clip = {
         id: uid(track === 'audio' ? 'audio' : 'clip'),
@@ -546,7 +546,8 @@
           .map(c => ({ start: Math.max(0, c.start - 0.1), end: c.start + c.duration + 0.1 }))
       : [];
     const dropExistingVoice = (a: Clip) => {
-      if (!replace || !String(a.asset_id).startsWith('voiceover_')) return false;
+      const id = String(a.asset_id);
+      if (!replace || (!id.startsWith('voiceover_') && !id.startsWith('voicetrack_'))) return false;
       if (!targetIds) return true;
       return windows.some(w => a.start >= w.start && a.start < w.end);
     };
@@ -1169,7 +1170,7 @@
        clips={draft.clips}
        selectedClipId={selTrack === 'clips' ? activeClip : ''}
        disabled={busy}
-       hasVoice={draft.audio.some(a=>String(a.asset_id).startsWith('voiceover_'))}
+       hasVoice={draft.audio.some(a=>String(a.asset_id).startsWith('voiceover_')||String(a.asset_id).startsWith('voicetrack_'))}
        {playhead}
        onbusy={value=>busy=value}
        onvoices={addVoices}/>

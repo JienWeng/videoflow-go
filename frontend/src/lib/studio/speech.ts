@@ -49,7 +49,9 @@ export function applyVoiceSound<
   });
   const nextAudio = options.lowerMusic
     ? audio.map(a =>
-        String(a.asset_id).startsWith('voiceover_') ? a : { ...a, volume: Math.min(a.volume ?? 1, 0.25) }
+        String(a.asset_id).startsWith('voiceover_') || String(a.asset_id).startsWith('voicetrack_')
+          ? a
+          : { ...a, volume: Math.min(a.volume ?? 1, 0.25) }
       )
     : audio;
   return { clips: nextClips, audio: nextAudio };

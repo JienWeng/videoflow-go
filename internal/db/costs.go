@@ -39,7 +39,7 @@ func (d *DB) RecordCost(e CostEntry) error {
 
 // ListCosts returns one project's entries, or every project's when project is "".
 func (d *DB) ListCosts(project string) ([]CostEntry, error) {
-	rows, err := d.conn.Query(`SELECT ref,project_id,script_id,scene_id,category,provider,model,label,quantity,unit,amount,basis,created_at FROM cost_entries WHERE project_id=? OR ?='' ORDER BY created_at DESC, ref`, project, project)
+	rows, err := d.reader().Query(`SELECT ref,project_id,script_id,scene_id,category,provider,model,label,quantity,unit,amount,basis,created_at FROM cost_entries WHERE project_id=? OR ?='' ORDER BY created_at DESC, ref`, project, project)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +59,7 @@ func (d *DB) ListCosts(project string) ([]CostEntry, error) {
 
 // CostTotals sums the priced entries of every project, including deleted ones' leftovers.
 func (d *DB) CostTotals() (map[string]float64, error) {
-	rows, err := d.conn.Query(`SELECT project_id,SUM(amount) FROM cost_entries WHERE basis IN ('metered','rate','estimate') GROUP BY project_id`)
+	rows, err := d.reader().Query(`SELECT project_id,SUM(amount) FROM cost_entries WHERE basis IN ('metered','rate','estimate') GROUP BY project_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +78,7 @@ func (d *DB) CostTotals() (map[string]float64, error) {
 
 // AssistantReplies counts finished assistant turns per AI for a project.
 func (d *DB) AssistantReplies(project string) (map[string]int, error) {
-	rows, err := d.conn.Query(`SELECT s.engine,COUNT(*) FROM director_turns t JOIN director_sessions s ON s.id=t.session_id WHERE s.project_id=? AND t.status='succeeded' GROUP BY s.engine`, project)
+	rows, err := d.reader().Query(`SELECT s.engine,COUNT(*) FROM director_turns t JOIN director_sessions s ON s.id=t.session_id WHERE s.project_id=? AND t.status='succeeded' GROUP BY s.engine`, project)
 	if err != nil {
 		return nil, err
 	}
