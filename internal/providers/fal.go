@@ -149,12 +149,45 @@ func (c *FalClient) GetVideo(ctx context.Context, id string) (string, []string, 
 		Video struct {
 			URL string `json:"url"`
 		} `json:"video"`
+		Videos []struct {
+			URL string `json:"url"`
+		} `json:"videos"`
+		Output struct {
+			URL   string `json:"url"`
+			Video struct {
+				URL string `json:"url"`
+			} `json:"video"`
+		} `json:"output"`
 	}
-	if json.Unmarshal(data, &result) != nil || result.Video.URL == "" {
+	if json.Unmarshal(data, &result) != nil {
 		return "", nil, fmt.Errorf("fal completed task result could not be retrieved: missing or invalid video URL")
 	}
-	return status, []string{result.Video.URL}, nil
+	videoURL := result.Video.URL
+	if videoURL == "" && len(result.Videos) > 0 {
+		videoURL = result.Videos[0].URL
+	}
+	if videoURL == "" {
+		videoURL = result.Output.URL
+	}
+	if videoURL == "" {
+		videoURL = result.Output.Video.URL
+	}
+	if videoURL == "" {
+		return "", nil, fmt.Errorf("fal completed task result could not be retrieved: missing or invalid video URL")
+	}
+	return status, []string{videoURL}, nil
 }
+
+// CancelVideo requests cancellation of a queued or in-progress fal queue request.
+func (c *FalClient) CancelVideo(ctx context.Context, id string) error {
+	path, err := falRequestPath(c.model, id)
+	if err != nil {
+		return err
+	}
+	_, err = c.request(ctx, "PUT", path+"/cancel", nil)
+	return err
+}
+
 func (c *FalClient) VideoContent(ctx context.Context, id string, index int) ([]byte, error) {
 	return videoBytes(ctx, c, id, index, c.base)
 }
@@ -170,7 +203,7 @@ func (c *FalClient) GenerateImages(ctx context.Context, p map[string]any) ([]Gen
 	}
 	if len(refs) > 0 {
 		out["image_urls"] = refs
-		if !strings.HasSuffix(model, "/edit") {
+		if strings.HasPrefix(model, "fal-ai/nano-banana") && !strings.HasSuffix(model, "/edit") {
 			model += "/edit"
 		}
 	}

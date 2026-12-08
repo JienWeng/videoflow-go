@@ -117,7 +117,7 @@ func (s *Server) handleAISetup(w http.ResponseWriter, r *http.Request) {
 
 	// The services pictures can be sent to. A service chosen here is used, whichever keys are saved.
 	pictureService := map[string]any{"provider": provider, "model": model}
-	choices := []string{"openai", "fal", "openrouter", "gemini"}
+	choices := []string{"openai", "fal", "openrouter", "gemini", "custom"}
 	options := []map[string]any{}
 	for _, name := range choices {
 		options = append(options, optionEntry(name, label(name)))

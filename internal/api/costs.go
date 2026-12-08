@@ -116,7 +116,7 @@ type costGroup struct {
 }
 
 var costLabels = map[string]string{"video": "Video clips", "image": "Pictures", "voice": "Voice", "text": "Text analysis"}
-var serviceLabels = map[string]string{"fal": "fal.ai", "openai": "OpenAI", "gemini": "Google Gemini", "fish": "Fish Audio", "elevenlabs": "ElevenLabs", "openrouter": "OpenRouter", "codex": "Codex", "claude": "Claude Code", "agy": "Gemini (AGY)", "byteplus": "BytePlus"}
+var serviceLabels = map[string]string{"fal": "fal.ai", "openai": "OpenAI", "gemini": "Google Gemini", "fish": "Fish Audio", "elevenlabs": "ElevenLabs", "openrouter": "OpenRouter", "codex": "Codex", "claude": "Claude Code", "agy": "Gemini (AGY)", "byteplus": "BytePlus", "custom": "Custom provider"}
 
 func serviceLabel(provider string) string {
 	if l := serviceLabels[provider]; l != "" {

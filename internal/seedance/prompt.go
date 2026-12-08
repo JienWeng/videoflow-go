@@ -127,13 +127,34 @@ type Clip struct {
 	PromptLanguage string
 }
 
+type promptDialect int
+
+const (
+	dialectSeedance promptDialect = iota
+	dialectOmni
+	dialectGeneric
+)
+
+func (c Clip) dialect() promptDialect {
+	f := strings.ToLower(strings.TrimSpace(c.Family))
+	if strings.HasPrefix(f, "gemini-omni") {
+		return dialectOmni
+	}
+	if f == "" || strings.Contains(f, "seedance") {
+		return dialectSeedance
+	}
+	return dialectGeneric
+}
+
+func (c Clip) generic() bool { return c.dialect() == dialectGeneric }
+
 func (c Clip) timed() bool { return strings.Contains(c.Family, "2.5") || c.omni() }
 
 // omni is Google's Gemini Omni, which gets this prompt too. Its prompt guide describes
 // sound in plain sentences ("Sound design: ...") and times cues by the second ("At 5s
 // the chorus starts"), and Google's video guide asks for quotes around exact speech;
 // see docs/PROVIDERS.md, "Speech in Gemini Omni clips".
-func (c Clip) omni() bool { return strings.HasPrefix(c.Family, "gemini-omni") }
+func (c Clip) omni() bool { return c.dialect() == dialectOmni }
 
 func (c Clip) chineseModel() bool {
 	if lang := strings.ToLower(strings.TrimSpace(c.PromptLanguage)); lang == "en" {
@@ -141,7 +162,7 @@ func (c Clip) chineseModel() bool {
 	} else if lang == "zh" {
 		return true
 	}
-	return strings.Contains(strings.ToLower(c.Family), "seedance")
+	return c.dialect() == dialectSeedance
 }
 
 func hasJapaneseKana(s string) bool {
@@ -249,6 +270,19 @@ func (r Reference) zhBinding(i int) string {
 	return fmt.Sprintf("%s 为道具%s参考图；严格保持其造型、材质与色彩。", Tag(i), r.Name)
 }
 
+func (r Reference) zhNaturalBinding(i int) string {
+	n := i + 1
+	switch {
+	case r.Kind == "character" && r.Sheet:
+		return fmt.Sprintf("第%d张参考图是人物%s的多角度设定图（面部特写与全身），画面中仅有一位%s，保持其面容、体型、发型与服饰一致。", n, r.Name, r.Name)
+	case r.Kind == "character":
+		return fmt.Sprintf("第%d张参考图展示人物%s，保持其面容、体型、发型与服饰一致。", n, r.Name)
+	case r.Kind == "place":
+		return fmt.Sprintf("第%d张参考图展示场景%s，匹配其空间结构、光线氛围与材质。", n, r.Name)
+	}
+	return fmt.Sprintf("第%d张参考图展示%s，保持其造型、材质与色彩一致。", n, r.Name)
+}
+
 // Compose writes the prompt.
 func Compose(c Clip) string {
 	if c.chineseDraft() {
@@ -268,17 +302,25 @@ func Compose(c Clip) string {
 		line("Visual fix from prior review: %s.", strings.TrimRight(strings.TrimSpace(c.VisualCorrection), "."))
 	}
 	for i, ref := range c.References {
-		if c.omni() {
+		if c.dialect() != dialectSeedance {
 			line("%s", ref.omniBinding(i))
 		} else {
 			line("%s", ref.binding(i))
 		}
 	}
 	for i, name := range c.Voices {
-		line("%s speaks with the voice in %s; keep exactly this voice, its pitch and its accent, for everything %s says.", name, VoiceTag(i), name)
+		if c.generic() {
+			line("%s speaks consistently in their established character voice.", name)
+		} else {
+			line("%s speaks with the voice in %s; keep exactly this voice, its pitch and its accent, for everything %s says.", name, VoiceTag(i), name)
+		}
 	}
 	if c.VoiceTrack {
-		line("%s", VoiceTrackRule)
+		if c.generic() {
+			line("Match characters' lip movements to the provided finished dialogue track.")
+		} else {
+			line("%s", VoiceTrackRule)
+		}
 	}
 	used := strings.ToLower(c.Summary)
 	for _, shot := range c.Shots {
@@ -363,6 +405,12 @@ func (c Clip) say(line func(string, ...any), shot int) {
 		switch {
 		case c.omni():
 			line("%s", c.omniLine(l, who, how, language, text))
+		case c.generic():
+			inLang := ""
+			if language != "" {
+				inLang = " in " + language
+			}
+			line(`%s says%s: "%s"`, who, inLang, text)
 		case c.timed() && how != "":
 			line(`%s's line (%s): "%s"`, who, how, text)
 		case c.timed():
@@ -417,7 +465,7 @@ func (c Clip) speech(line func(string, ...any)) {
 	}
 	if spoken == 0 {
 		switch {
-		case c.omni():
+		case c.omni(), c.generic():
 			line("No dialogue. Sound design: %s, and the sounds of the action.", c.ambience())
 		case c.Ambience != "":
 			line("Nobody speaks. Ambient sound: %s, and the sounds of the action only.", c.ambience())
@@ -493,9 +541,8 @@ func (c Clip) music(line func(string, ...any)) {
 		line("Background music: %s, quiet under the voice from start to end, fading out at the end.", music)
 	case music != "":
 		line("(%s plays quietly in the background under the voice, fading out at the end)", music)
-	case c.omni():
-		// Omni takes no negative prompt; its guide asks for negatives as plain
-		// sentences in the prompt ("Do not do X").
+	case c.omni(), c.generic():
+		// Omni and generic models take no negative prompt; describe exclusions as plain sentences.
 		line("No music: do not add background music, a score, a song or a melody; only the voices, the ambient sound and the sounds of the action.")
 	case c.timed():
 		line("No music of any kind: no background music, BGM, score, instrumental, melody or ambient pad.")
@@ -548,13 +595,25 @@ func composeChinese(c Clip) string {
 		line("画面修正意见：%s。", strings.TrimRight(strings.TrimSpace(c.VisualCorrection), "。."))
 	}
 	for i, ref := range c.References {
-		line("%s", ref.zhBinding(i))
+		if c.generic() {
+			line("%s", ref.zhNaturalBinding(i))
+		} else {
+			line("%s", ref.zhBinding(i))
+		}
 	}
 	for i, name := range c.Voices {
-		line("%s使用 %s 中的声音；全程严格保持该音色、音高与口音，原声演绎其全部台词。", name, VoiceTag(i))
+		if c.generic() {
+			line("%s保持其一贯的角色声线与说话节奏演绎台词。", name)
+		} else {
+			line("%s使用 %s 中的声音；全程严格保持该音色、音高与口音，原声演绎其全部台词。", name, VoiceTag(i))
+		}
 	}
 	if c.VoiceTrack {
-		line("@Audio 1 是本段视频的完整对白音轨，所有台词均在其中。画面中说话角色的口型与节奏须与 @Audio 1 逐字精准同步，不再添加任何其他台词或旁白。")
+		if c.generic() {
+			line("画面中说话角色的口型须与提供的完整对白音轨逐字匹配。")
+		} else {
+			line("@Audio 1 是本段视频的完整对白音轨，所有台词均在其中。画面中说话角色的口型与节奏须与 @Audio 1 逐字精准同步，不再添加任何其他台词或旁白。")
+		}
 	}
 	used := strings.ToLower(c.Summary)
 	for _, shot := range c.Shots {
@@ -639,6 +698,10 @@ func (c Clip) sayChinese(line func(string, ...any), shot int) {
 			line(`%s台词（%s）："%s"`, who, how, text)
 		case c.timed():
 			line(`%s台词："%s"`, who, text)
+		case c.generic() && l.Speaker == "":
+			line(`旁白%s："%s"`, mark, text)
+		case c.generic():
+			line(`%s说%s："%s"`, who, mark, text)
 		case l.Speaker == "":
 			line("旁白%s：{%s}", mark, text)
 		default:
@@ -682,7 +745,7 @@ func (c Clip) speechChinese(line func(string, ...any)) {
 		line("各角色以%s自然富有表现力的真人原声对话，节奏从容有停顿，口型与台词匹配。每句台词仅说一次，%s", inZH, tailNote)
 	}
 	switch {
-	case c.Ambience != "" && !c.timed():
+	case c.Ambience != "" && !c.timed() && !c.generic():
 		line("< 全程可清晰听见%s，垫在人声下方 >", c.ambience())
 	case c.Ambience != "":
 		line("环境音效：%s，全程稳定垫在人声下方。", c.ambience())

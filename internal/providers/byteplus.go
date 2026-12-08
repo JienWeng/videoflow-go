@@ -96,6 +96,15 @@ func (c *BytePlusClient) GetVideo(ctx context.Context, id string) (string, []str
 		return "", nil, fmt.Errorf("unknown BytePlus task status %q", res.Status)
 	}
 }
+// CancelVideo requests deletion/cancellation of a BytePlus ModelArk video task.
+func (c *BytePlusClient) CancelVideo(ctx context.Context, id string) error {
+	if id == "" || strings.ContainsAny(id, "/\\?#") {
+		return fmt.Errorf("invalid BytePlus task ID")
+	}
+	_, err := c.request(ctx, "DELETE", "/contents/generations/tasks/"+url.PathEscape(id), nil)
+	return err
+}
+
 func (c *BytePlusClient) VideoContent(ctx context.Context, id string, index int) ([]byte, error) {
 	return videoBytes(ctx, c, id, index, c.base)
 }

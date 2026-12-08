@@ -15,9 +15,10 @@ import (
 )
 
 type HTTPError struct {
-	Provider string
-	Status   int
-	Message  string
+	Provider   string
+	Status     int
+	Message    string
+	RetryAfter time.Duration
 }
 
 func (e *HTTPError) Error() string {

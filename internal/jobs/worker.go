@@ -17,6 +17,7 @@ import (
 	"videoflow-go/internal/routing"
 
 	"videoflow-go/internal/config"
+	"videoflow-go/internal/costs"
 	"videoflow-go/internal/db"
 	"videoflow-go/internal/events"
 	"videoflow-go/internal/media"
@@ -31,40 +32,73 @@ type WorkerPool struct {
 	broker              *events.Broker
 	media               *media.MediaEngine
 	queue               chan string
+	submitSem           chan struct{}
 	semaphore           chan struct{}
 	ctx                 context.Context
 	cancel              context.CancelFunc
 	wg                  sync.WaitGroup
 	pollInterval        time.Duration
+	retryBackoff        func(attempt int, retryAfter time.Duration) time.Duration
 	activeMu            sync.Mutex
 	active              map[string]bool
 	cancelMu            sync.Mutex
 	jobCancels          map[string]context.CancelFunc
 }
 
+func defaultRetryBackoff(attempt int, retryAfter time.Duration) time.Duration {
+	if retryAfter > 0 {
+		if retryAfter > 30*time.Second {
+			return 30 * time.Second
+		}
+		return retryAfter
+	}
+	d := 2 * time.Second << uint(attempt)
+	if d > 30*time.Second {
+		return 30 * time.Second
+	}
+	return d
+}
+
 func NewWorkerPool(cfg *config.Config, database *db.DB, broker *events.Broker, mediaEngine *media.MediaEngine) *WorkerPool {
 	ctx, cancel := context.WithCancel(context.Background())
+	submitCap := cfg.WorkerConcurrency
+	if submitCap <= 0 {
+		submitCap = 5
+	}
+	pollCap := cfg.MaxConcurrentPolls
+	if pollCap <= 0 {
+		pollCap = 10
+	}
 	return &WorkerPool{
 		cfg:          cfg,
 		database:     database,
 		broker:       broker,
 		media:        mediaEngine,
 		queue:        make(chan string, 1000),
-		semaphore:    make(chan struct{}, cfg.MaxConcurrentPolls),
+		submitSem:    make(chan struct{}, submitCap),
+		semaphore:    make(chan struct{}, pollCap),
 		ctx:          ctx,
 		cancel:       cancel,
 		pollInterval: 5 * time.Second,
+		retryBackoff: defaultRetryBackoff,
 		active:       make(map[string]bool),
 		jobCancels:   make(map[string]context.CancelFunc),
 	}
 }
 
 func (w *WorkerPool) Start() {
-	for i := 0; i < w.cfg.WorkerConcurrency; i++ {
+	workers := w.cfg.MaxConcurrentPolls
+	if w.cfg.WorkerConcurrency > workers {
+		workers = w.cfg.WorkerConcurrency
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	for i := 0; i < workers; i++ {
 		w.wg.Add(1)
 		go w.workerLoop(i)
 	}
-	log.Printf("Started %d render worker goroutines (max %d concurrent polls)", w.cfg.WorkerConcurrency, w.cfg.MaxConcurrentPolls)
+	log.Printf("Started %d render worker goroutines (max %d concurrent submits, %d concurrent polls)", workers, cap(w.submitSem), cap(w.semaphore))
 }
 
 func (w *WorkerPool) Stop() {
@@ -102,13 +136,7 @@ func (w *WorkerPool) workerLoop(workerID int) {
 		case <-w.ctx.Done():
 			return
 		case jobID := <-w.queue:
-			select {
-			case w.semaphore <- struct{}{}:
-			case <-w.ctx.Done():
-				return
-			}
 			err := w.processJob(jobID)
-			<-w.semaphore
 			if err != nil {
 				log.Printf("[worker %d] job %s failed: %v", workerID, jobID, err)
 			}
@@ -156,9 +184,20 @@ func (w *WorkerPool) processJob(jobID string) (resultErr error) {
 		return err
 	}
 	if job.ProviderJobID == nil || *job.ProviderJobID == "" {
-		submitted, err := w.submitRender(ctx, job, client, resolver)
+		submittedClient, submitted, err := w.submitRender(ctx, job, client, resolver)
 		if err != nil || !submitted {
 			return err
+		}
+		if submittedClient != nil {
+			client = submittedClient
+		}
+	}
+	if w.semaphore != nil {
+		select {
+		case w.semaphore <- struct{}{}:
+			defer func() { <-w.semaphore }()
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
 	return w.pollRender(ctx, job, client)
@@ -184,16 +223,29 @@ func (w *WorkerPool) updateJobProgress(job *models.RenderJob, status, stage, pro
 	return nil
 }
 
-// CancelJob interrupts an in-flight render job's worker context if active on this pool.
+// CancelJob interrupts an in-flight render job's worker context if active on this pool,
+// and triggers best-effort upstream cancellation if a provider job ID has already been issued.
 func (w *WorkerPool) CancelJob(jobID string) bool {
 	w.cancelMu.Lock()
 	cancel := w.jobCancels[jobID]
 	w.cancelMu.Unlock()
-	if cancel == nil {
-		return false
+	hadCancel := cancel != nil
+	if cancel != nil {
+		cancel()
 	}
-	cancel()
-	return true
+	if w.database != nil {
+		if job, err := w.database.GetRenderJob(jobID); err == nil && job != nil && job.ProviderJobID != nil && strings.TrimSpace(*job.ProviderJobID) != "" {
+			resolver := routing.Resolver{Config: w.cfg, DB: w.database}
+			if client, _, cerr := resolver.Media(job.Provider, job.Model, job.ProviderEndpoint); cerr == nil && client != nil {
+				if canceler, ok := client.(providers.VideoCanceler); ok {
+					cctx, ccancel := context.WithTimeout(context.Background(), 3*time.Second)
+					_ = canceler.CancelVideo(cctx, *job.ProviderJobID)
+					ccancel()
+				}
+			}
+		}
+	}
+	return hadCancel
 }
 
 // recordJobOutcome notes the service's answer and saves a failure or cancelation on the job.
@@ -259,46 +311,69 @@ func (w *WorkerPool) resolveJobClient(job *models.RenderJob, resolver routing.Re
 	return client, nil
 }
 
-// submitRender builds the request and sends it to the provider. It reports false
+// submitRender builds the request and sends it to the provider (with transient 429/5xx
+// retries and cross-provider failover before any provider job ID exists). It reports false
 // when another worker already claimed the submission.
-func (w *WorkerPool) submitRender(ctx context.Context, job *models.RenderJob, client providers.MediaClient, resolver routing.Resolver) (bool, error) {
+func (w *WorkerPool) submitRender(ctx context.Context, job *models.RenderJob, client providers.MediaClient, resolver routing.Resolver) (providers.MediaClient, bool, error) {
 	payload, err := w.buildRenderPayload(ctx, job, client, resolver)
 	if err != nil {
-		return false, err
+		return client, false, err
 	}
 	if err = w.resolveJobDependency(ctx, payload); err != nil {
-		return false, err
+		return client, false, err
 	}
 	if err = w.encodeReferenceFiles(payload); err != nil {
-		return false, err
+		return client, false, err
 	}
 	job.RequestJSON, err = json.Marshal(payload)
 	if err != nil {
-		return false, err
+		return client, false, err
 	}
 	if err = w.validateSubmission(ctx, job); err != nil {
-		return false, err
+		return client, false, err
 	}
 	upstreamPayload := providerVideoPayload(payload)
 	if err = client.ValidateVideo(ctx, upstreamPayload); err != nil {
-		return false, err
+		return client, false, err
 	}
 	claimed, e := w.database.ClaimRenderSubmission(job.ID, job.Model, job.RequestJSON)
 	if e != nil {
-		return false, e
+		return client, false, e
 	}
 	if !claimed {
-		return false, nil
+		return client, false, nil
 	}
 	job.Status = models.StatusRunning
 	stage := "submitting"
 	job.Stage = &stage
 
-	id, e := client.CreateVideo(ctx, upstreamPayload)
+	if w.submitSem != nil {
+		select {
+		case w.submitSem <- struct{}{}:
+			defer func() { <-w.submitSem }()
+		case <-ctx.Done():
+			return client, false, ctx.Err()
+		}
+	}
+
+	id, e := w.createVideoWithRetry(ctx, client, upstreamPayload)
+	if e != nil {
+		var rejected *providers.HTTPError
+		isHTTP := errors.As(e, &rejected)
+		isDeterministicHTTP := isHTTP && ((rejected.Status >= 400 && rejected.Status < 500 && rejected.Status != 408 && rejected.Status != 409) || rejected.Status == 502 || rejected.Status == 503 || rejected.Status == 504)
+		if isDeterministicHTTP && !errors.Is(e, context.Canceled) && ctx.Err() == nil {
+			resolver.NoteServiceAnswer(job.Provider, e)
+			if fbClient, fbID, fbOK := w.failoverSubmit(ctx, job, payload, upstreamPayload, resolver); fbOK {
+				id = fbID
+				client = fbClient
+				e = nil
+			}
+		}
+	}
 	if e != nil {
 		var rejected *providers.HTTPError
 		if errors.As(e, &rejected) && rejected.Status >= 400 && rejected.Status < 500 && rejected.Status != 408 && rejected.Status != 409 {
-			return false, e
+			return client, false, e
 		}
 		// ClaimRenderSubmission already set stage='submitting'. Even on cancellation, the HTTP POST
 		// may have reached the provider, so require reconciliation instead of silently canceling.
@@ -309,16 +384,150 @@ func (w *WorkerPool) submitRender(ctx context.Context, job *models.RenderJob, cl
 		}
 		job.Error = &message
 		if _, saveErr := w.database.UpdateRenderJobIfNotCanceled(job); saveErr != nil {
-			return false, saveErr
+			return client, false, saveErr
 		}
-		return false, e
+		return client, false, e
 	}
 	job.ProviderJobID = &id
 	// Save the upstream ID before polling, so restart resumes rather than submits again.
 	if err = w.updateJobProgress(job, "running", "polling", "Waiting for provider video"); err != nil {
-		return false, err
+		return client, false, err
 	}
-	return true, nil
+	return client, true, nil
+}
+
+func retryableSubmitError(err error) (time.Duration, bool) {
+	var httpErr *providers.HTTPError
+	if !errors.As(err, &httpErr) {
+		return 0, false
+	}
+	switch httpErr.Status {
+	case 429, 502, 503, 504:
+		return httpErr.RetryAfter, true
+	}
+	return 0, false
+}
+
+func (w *WorkerPool) createVideoWithRetry(ctx context.Context, client providers.MediaClient, upstreamPayload map[string]any) (string, error) {
+	backoff := w.retryBackoff
+	if backoff == nil {
+		backoff = defaultRetryBackoff
+	}
+	const maxRetries = 3
+	var lastErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		id, err := client.CreateVideo(ctx, upstreamPayload)
+		if err == nil {
+			return id, nil
+		}
+		lastErr = err
+		retryAfter, retryable := retryableSubmitError(err)
+		if !retryable || attempt == maxRetries || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return "", err
+		}
+		wait := backoff(attempt, retryAfter)
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return "", ctx.Err()
+			}
+		}
+	}
+	return "", lastErr
+}
+
+func (w *WorkerPool) failoverCandidates(primaryProvider, primaryModel string, resolver routing.Resolver) []string {
+	seen := map[string]bool{primaryProvider: true}
+	var out []string
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] || name == "openai" || name == "local" || name == "upload" {
+			return
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	for _, name := range resolver.StringListSetting("video_fallback_providers", nil) {
+		add(name)
+	}
+	if family := costs.FamilyOf(primaryProvider, primaryModel); family != "" {
+		for _, host := range costs.Hosts {
+			if host.Models[family] != "" && resolver.Connected(host.Name) {
+				add(host.Name)
+			}
+		}
+	}
+	return out
+}
+
+func clonePayloadMap(src map[string]any) map[string]any {
+	raw, err := json.Marshal(src)
+	if err != nil {
+		return map[string]any{}
+	}
+	var dst map[string]any
+	_ = json.Unmarshal(raw, &dst)
+	return dst
+}
+
+func (w *WorkerPool) failoverSubmit(ctx context.Context, job *models.RenderJob, storedPayload, upstreamPayload map[string]any, resolver routing.Resolver) (providers.MediaClient, string, bool) {
+	family := costs.FamilyOf(job.Provider, job.Model)
+	for _, cand := range w.failoverCandidates(job.Provider, job.Model, resolver) {
+		candModel := ""
+		if family != "" {
+			if host := costs.HostByName(cand); host != nil {
+				candModel = host.Models[family]
+			}
+		}
+		if candModel == "" {
+			candModel = resolver.DefaultMediaModel(cand, "video")
+		}
+		if candModel == "" {
+			continue
+		}
+		candClient, candEndpoint, err := resolver.Media(cand, candModel, "")
+		if err != nil {
+			continue
+		}
+		candUpstream := clonePayloadMap(upstreamPayload)
+		candUpstream["model"] = candModel
+		if cand == "gemini" {
+			delete(candUpstream, "seed")
+			delete(candUpstream, "audio_urls")
+		}
+		if m, err := candClient.Model(ctx, candModel, "video"); err == nil && m != nil {
+			if m.ReferenceAudios == 0 {
+				delete(candUpstream, "audio_urls")
+			}
+			if m.ReferenceImages == 0 {
+				delete(candUpstream, "image_urls")
+			}
+		}
+		if err := candClient.ValidateVideo(ctx, candUpstream); err != nil {
+			continue
+		}
+		id, err := w.createVideoWithRetry(ctx, candClient, candUpstream)
+		if err != nil {
+			resolver.NoteServiceAnswer(cand, err)
+			continue
+		}
+		storedPayload["model"] = candModel
+		storedPayload["provider"] = cand
+		if updatedJSON, err := json.Marshal(storedPayload); err == nil {
+			job.RequestJSON = updatedJSON
+		}
+		job.Provider = cand
+		job.Model = candModel
+		job.ProviderEndpoint = candEndpoint
+		return candClient, id, true
+	}
+	return nil, "", false
 }
 
 // buildRenderPayload turns the stored request into the provider request: allowed
@@ -662,7 +871,7 @@ func (w *WorkerPool) pollRender(ctx context.Context, job *models.RenderJob, clie
 				return e
 			}
 			pollFailures++
-			if pollFailures >= 12 {
+			if pollFailures >= 24 {
 				return e
 			}
 			var rejected *providers.HTTPError

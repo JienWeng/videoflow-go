@@ -54,10 +54,14 @@ const geminiInlineLimit = 15 << 20
 const geminiPromptLimit = 131072
 
 func geminiVideoModel(id string) (*Model, error) {
-	if id != GeminiVideoModel {
+	if id != GeminiVideoModel && !(strings.HasPrefix(id, "gemini-omni-") && ValidCustomModelSlug(id) && !strings.Contains(id, "/")) {
 		return nil, fmt.Errorf("Google Gemini model %q is not a supported video model; use %s", id, GeminiVideoModel)
 	}
-	m := &Model{ID: id, Name: "Gemini Omni Flash", GenerateAudio: true}
+	name := "Gemini Omni Flash"
+	if id != GeminiVideoModel {
+		name = id
+	}
+	m := &Model{ID: id, Name: name, GenerateAudio: true}
 	m.Architecture.Input = []string{"text", "image"}
 	m.Architecture.Output = []string{"video"}
 	// "any whole second from 3 to 15 seconds"; first and last frame: 3 to 10 seconds.

@@ -147,7 +147,24 @@ func (d *DB) SyncCosts(project string) error {
 		return err
 	}
 	for _, j := range jobs {
-		if j.Provider == "local" || (j.Status != models.StatusSucceeded && j.Status != models.StatusReconciliationRequired) || (j.Status == models.StatusSucceeded && recorded["job:"+j.ID]) {
+		if j.Provider == "local" || j.Provider == "upload" {
+			continue
+		}
+		if j.Status == models.StatusSucceeded {
+			if recorded["job-unconfirmed:"+j.ID] {
+				if _, derr := d.conn.Exec(`DELETE FROM cost_entries WHERE ref=?`, "job-unconfirmed:"+j.ID); derr != nil {
+					return derr
+				}
+				delete(recorded, "job-unconfirmed:"+j.ID)
+			}
+			if recorded["job:"+j.ID] {
+				continue
+			}
+		} else if j.Status == models.StatusReconciliationRequired || (j.Status == models.StatusCanceled && j.ProviderJobID != nil && strings.TrimSpace(*j.ProviderJobID) != "") {
+			if recorded["job:"+j.ID] || recorded["job-unconfirmed:"+j.ID] {
+				continue
+			}
+		} else {
 			continue
 		}
 		var req struct {

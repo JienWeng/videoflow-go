@@ -13,6 +13,12 @@ import (
 )
 
 func ValidProviderURL(provider, raw string) bool {
+	if provider == "custom" {
+		return providers.ValidEndpointURL(raw)
+	}
+	if providers.CustomEndpointsEnabled() && providers.ValidEndpointURL(raw) {
+		return true
+	}
 	switch provider {
 	case "openrouter":
 		return ValidBaseURL(raw)
@@ -73,6 +79,9 @@ func (r Resolver) mediaCredentials(name string) (key, endpoint string, fromDB bo
 		if endpoint == "" {
 			endpoint = providers.BytePlusURL
 		}
+	case "custom":
+		key = r.Config.CustomAPIKey
+		endpoint = strings.TrimRight(strings.TrimSpace(r.Config.CustomBaseURL), "/")
 	default:
 		host := costs.HostByName(name)
 		if host == nil || !providers.VideoHost(name) {
@@ -89,12 +98,15 @@ func (r Resolver) mediaCredentials(name string) (key, endpoint string, fromDB bo
 			return "", "", false, fmt.Errorf("invalid %s API endpoint", name)
 		}
 		if name != "openai" || r.Config.OpenAIBaseURL == "" {
-			endpoint = *base
+			endpoint = strings.TrimRight(strings.TrimSpace(*base), "/")
 		}
 	}
 	if found && stored != "" {
 		key = stored
 		fromDB = true
+	}
+	if name == "custom" && endpoint == "" {
+		return "", endpoint, fromDB, fmt.Errorf("custom provider base URL is not configured; set it in Settings")
 	}
 	if key == "" {
 		return "", endpoint, fromDB, fmt.Errorf("%s API key is not configured; save it in Settings", name)
@@ -206,6 +218,11 @@ func (r Resolver) DefaultMediaModel(provider, kind string) string {
 			return providers.BytePlusVideoModel
 		}
 		return ""
+	case "custom":
+		if kind == "video" {
+			return "custom-video"
+		}
+		return "custom-image"
 	default:
 		if host := costs.HostByName(provider); host != nil && providers.VideoHost(provider) {
 			if kind == "video" {
@@ -245,6 +262,8 @@ func (r Resolver) Media(provider, model, endpoint string) (providers.MediaClient
 		return providers.NewFalClientAt(key, endpoint, model), endpoint, nil
 	case "byteplus":
 		return providers.NewBytePlusClientAt(key, endpoint), endpoint, nil
+	case "custom":
+		return providers.NewCustomMediaClient(key, endpoint, model), endpoint, nil
 	default:
 		if providers.VideoHost(provider) {
 			return providers.NewHostClient(provider, key, endpoint), endpoint, nil

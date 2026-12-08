@@ -223,6 +223,7 @@ var mediaProviderEnvKey = map[string]string{
 	"gemini":   "GEMINI_API_KEY",
 	"openai":   "OPENAI_API_KEY",
 	"argolink": "ARGOLINK_API_KEY",
+	"custom":   "CUSTOM_API_KEY",
 }
 
 // missingKeys names the API keys the selected image, reference and video services still need.

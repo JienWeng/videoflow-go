@@ -1206,9 +1206,12 @@ func (a *autopilotRunner) waitForSceneVideos(ctx context.Context, waiting map[st
 }
 
 // countSceneVideos looks at every started job once and counts the clips still being
-// made and those finished. A failed or unanswered clip ends the run.
+// made and those finished. Sibling clips are allowed to finish before reporting failures.
 func (a *autopilotRunner) countSceneVideos(ctx context.Context, waiting map[string][]string) (pending, done int, stuck any, err error) {
 	scenes := a.scenes
+	var firstStuck any
+	var firstStuckErr error
+	var failures []string
 	for i := range scenes {
 		for _, id := range waiting[scenes[i].ID] {
 			job, e := a.s.database.GetRenderJob(id)
@@ -1217,22 +1220,44 @@ func (a *autopilotRunner) countSceneVideos(ctx context.Context, waiting map[stri
 			}
 			if job.Status == models.StatusReconciliationRequired {
 				if check := a.s.checkUncertainRender(ctx, job); check.Outcome == "unknown" {
-					stuck, err := stuckScene(scenes[i].Title, check)
-					return 0, 0, stuck, err
+					if firstStuckErr == nil {
+						firstStuck, firstStuckErr = stuckScene(scenes[i].Title, check)
+					}
+					continue
 				}
 				job, _ = a.s.database.GetRenderJob(id)
 			}
 			switch job.Status {
 			case models.StatusSucceeded:
 				done++
-			case models.StatusFailed, "canceled", models.StatusReconciliationRequired:
-				return 0, 0, nil, fmt.Errorf("the video for %s didn't finish. %s", scenes[i].Title, friendlyFailure(*job))
+			case models.StatusFailed, models.StatusCanceled, models.StatusReconciliationRequired:
+				detail := friendlyFailure(*job)
+				if job.Error != nil {
+					if rawErr := strings.TrimSpace(*job.Error); rawErr != "" {
+						if len(rawErr) > 240 {
+							rawErr = rawErr[:240] + "..."
+						}
+						if !strings.Contains(detail, rawErr) {
+							detail += " (" + rawErr + ")"
+						}
+					}
+				}
+				failures = append(failures, fmt.Sprintf("the video for %s didn't finish. %s", scenes[i].Title, detail))
 			default:
 				pending++
 			}
 		}
 	}
-	return pending, done, nil, nil
+	if pending > 0 {
+		return pending, done, nil, nil
+	}
+	if firstStuckErr != nil {
+		return 0, done, firstStuck, firstStuckErr
+	}
+	if len(failures) > 0 {
+		return 0, done, nil, fmt.Errorf("%s", strings.Join(failures, "; "))
+	}
+	return 0, done, nil, nil
 }
 
 // videosOnlyResult is how a videos-only run ends once the scene videos are made.

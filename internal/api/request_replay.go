@@ -9,11 +9,70 @@ import (
 	"strings"
 )
 
+func isPaidGenerationRequest(method, path string) bool {
+	if method != http.MethodPost {
+		return false
+	}
+	switch path {
+	case "/compositions/localize", "/compositions/voiceover", "/director/composition-plan",
+		"/style/reference", "/chat", "/chat/review", "/ideas/develop",
+		"/videos/generate", "/render/from-shot", "/assets/generate",
+		"/characters/reference-sheets", "/scenes/batch-background", "/autopilot/finish":
+		return true
+	}
+	if strings.HasPrefix(path, "/videos/generate/") || strings.HasPrefix(path, "/voice/samples/") {
+		return true
+	}
+	if strings.HasPrefix(path, "/render-jobs/") && strings.HasSuffix(path, "/resubmit") {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(path, "/scenes/"); ok {
+		if _, action, found := strings.Cut(rest, "/"); found {
+			switch action {
+			case "render", "storyboard", "assets/generate", "voice-tracks", "shots/generate", "refine", "spoken-lines/fit", "spoken-lines/fit-duration", "assets/plan":
+				return true
+			}
+		}
+	}
+	if rest, ok := strings.CutPrefix(path, "/characters/"); ok {
+		if _, action, found := strings.Cut(rest, "/"); found && action == "reference-sheets" {
+			return true
+		}
+	}
+	if rest, ok := strings.CutPrefix(path, "/outputs/"); ok {
+		if _, action, found := strings.Cut(rest, "/"); found {
+			switch action {
+			case "retry", "speech-repair", "speech-repair/apply":
+				return true
+			}
+		}
+	}
+	if rest, ok := strings.CutPrefix(path, "/assets/"); ok {
+		if _, action, found := strings.Cut(rest, "/"); found {
+			switch action {
+			case "tweak", "regenerate":
+				return true
+			}
+		}
+	}
+	if rest, ok := strings.CutPrefix(path, "/compositions/"); ok {
+		if _, action, found := strings.Cut(rest, "/"); found && (action == "listen" || action == "ai-edit") {
+			return true
+		}
+	}
+	if rest, ok := strings.CutPrefix(path, "/scripts/"); ok {
+		if _, action, found := strings.Cut(rest, "/"); found && action == "ai-edit" {
+			return true
+		}
+	}
+	return false
+}
+
 // Guard only generation requests, never uploads, static assets or event streams.
 func (s *Server) requestReplay(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("Idempotency-Key")
-		paid := r.Method == "POST" && (r.URL.Path == "/compositions/localize" || r.URL.Path == "/director/composition-plan" || r.URL.Path == "/style/reference" || r.URL.Path == "/chat" || r.URL.Path == "/chat/review" || r.URL.Path == "/ideas/develop" || (r.URL.Path == "/videos/generate" || strings.HasPrefix(r.URL.Path, "/videos/generate/")) || r.URL.Path == "/render/from-shot" || (strings.HasPrefix(r.URL.Path, "/render-jobs/") && strings.HasSuffix(r.URL.Path, "/resubmit")) || strings.HasPrefix(r.URL.Path, "/scenes/") || strings.HasPrefix(r.URL.Path, "/characters/") || strings.HasPrefix(r.URL.Path, "/outputs/"))
+		paid := isPaidGenerationRequest(r.Method, r.URL.Path)
 		if paid {
 			select {
 			case s.paidRequests <- struct{}{}:

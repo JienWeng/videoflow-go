@@ -39,6 +39,7 @@
   };
   type AppSettings = {
     all_text_local?: boolean;
+    allow_custom_endpoints?: boolean;
     default_aspect_ratio: string;
     default_resolution?: string;
     default_video_provider: string;
@@ -51,6 +52,7 @@
     video_model: string;
     media_model_preferences: Record<string, Record<string, string>>;
     render_negatives: string[];
+    video_fallback_providers?: string[];
   };
   type TestResult = {
     checked?: string;
@@ -219,7 +221,8 @@
     fish: 'Fish Audio',
     fal: 'fal.ai',
     byteplus: 'BytePlus ModelArk',
-    openrouter: 'OpenRouter'
+    openrouter: 'OpenRouter',
+    custom: 'Custom (OpenAI-compatible)'
   };
   const FALLBACK_PRESETS: Record<string, ProviderPreset> = {
     openrouter: {
@@ -669,6 +672,18 @@
                       />
                     </div>
                   </div>
+                  {#if p.name === 'custom' || (app?.allow_custom_endpoints && p.name !== 'openai')}
+                    <div>
+                      <label class="mb-1 block text-xs text-muted-foreground" for="conn-url-{p.name}">
+                        Base URL
+                      </label>
+                      <Input
+                        id="conn-url-{p.name}"
+                        placeholder="https://api.example.com/v1"
+                        bind:value={provUrlInput[p.name]}
+                      />
+                    </div>
+                  {/if}
                 </div>
                 <p class="settings-help mt-2" role="status">{providerDirty(p.name) ? 'Unsaved credential changes' : 'No unsaved credential changes'}</p>
                 <div class="mt-2 flex flex-wrap items-center gap-2">
@@ -969,6 +984,8 @@
           {orderedProviders}
           {providerLabels}
           {provCfg}
+          bind:provUrlInput
+          allowCustomEndpoints={!!app?.allow_custom_endpoints}
           {selectablePresets}
           {busy}
           bind:newLabel
@@ -980,6 +997,7 @@
           bind:newVision
           onchoosePreset={choosePreset}
           onaddConnection={addConnection}
+          onsaveProvider={saveProvider}
         />
       {/if}
 

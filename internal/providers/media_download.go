@@ -7,9 +7,74 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
+
+// CustomEndpointsEnabled reports whether opt-in custom provider endpoints and URL overrides are enabled.
+func CustomEndpointsEnabled() bool {
+	v := strings.TrimSpace(os.Getenv("VIDEOFLOW_ALLOW_CUSTOM_ENDPOINTS"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// HostAllowedPrivate reports whether host matches an entry in VIDEOFLOW_ALLOWED_PRIVATE_HOSTS
+// (exact hostname or CIDR) while VIDEOFLOW_ALLOW_CUSTOM_ENDPOINTS is enabled.
+func HostAllowedPrivate(host string) bool {
+	if !CustomEndpointsEnabled() {
+		return false
+	}
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(host)
+	for _, entry := range strings.Split(os.Getenv("VIDEOFLOW_ALLOWED_PRIVATE_HOSTS"), ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.EqualFold(entry, host) {
+			return true
+		}
+		if _, cidr, err := net.ParseCIDR(entry); err == nil && ip != nil && cidr.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidEndpointURL validates an HTTP/HTTPS API base URL for custom/self-hosted providers.
+func ValidEndpointURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return false
+	}
+	host := u.Hostname()
+	switch u.Scheme {
+	case "https":
+		if ip := net.ParseIP(host); ip != nil && !publicIP(ip) {
+			return HostAllowedPrivate(host) || (CustomEndpointsEnabled() && ip.IsLoopback())
+		}
+		return true
+	case "http":
+		if !CustomEndpointsEnabled() {
+			return false
+		}
+		if strings.EqualFold(host, "localhost") {
+			return true
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return true
+		}
+		return HostAllowedPrivate(host)
+	default:
+		return false
+	}
+}
 
 // DownloadReference fetches public reference material without credentials or local-network access.
 func DownloadReference(ctx context.Context, raw string, limit int64) ([]byte, error) {
@@ -20,16 +85,32 @@ func DownloadReference(ctx context.Context, raw string, limit int64) ([]byte, er
 // Explicit loopback mock API bases are allowed only by constructor-injected test clients.
 func publicMedia(ctx context.Context, raw string, limit int64, apiBase ...string) ([]byte, error) {
 	allowLocal := false
+	allowBasePrivate := false
+	baseHost := ""
 	if len(apiBase) > 0 {
 		base, err := url.Parse(apiBase[0])
-		allowLocal = err == nil && base.Scheme == "http" && net.ParseIP(base.Hostname()).IsLoopback()
+		if err == nil {
+			baseHost = base.Hostname()
+			if base.Scheme == "http" && net.ParseIP(baseHost).IsLoopback() {
+				allowLocal = true
+			} else if CustomEndpointsEnabled() && HostAllowedPrivate(baseHost) {
+				allowBasePrivate = true
+			}
+		}
+	}
+	isAllowedPrivate := func(host string) bool {
+		return HostAllowedPrivate(host) || (allowBasePrivate && strings.EqualFold(host, baseHost))
 	}
 	validate := func(raw string) error {
 		u, err := url.Parse(raw)
-		if err != nil || u.User != nil || u.Hostname() == "" || u.Fragment != "" || (u.Scheme != "https" && !(allowLocal && u.Scheme == "http")) {
+		if err != nil || u.User != nil || u.Hostname() == "" || u.Fragment != "" {
 			return fmt.Errorf("provider returned an invalid media URL")
 		}
-		if !allowLocal {
+		hostOK := isAllowedPrivate(u.Hostname())
+		if u.Scheme != "https" && !((allowLocal || hostOK) && u.Scheme == "http") {
+			return fmt.Errorf("provider returned an invalid media URL")
+		}
+		if !allowLocal && !hostOK {
 			if ip := net.ParseIP(u.Hostname()); ip != nil && !publicIP(ip) {
 				return fmt.Errorf("provider returned a private media URL")
 			}
@@ -51,8 +132,9 @@ func publicMedia(ctx context.Context, raw string, limit int64, apiBase ...string
 			if err != nil || len(ips) == 0 {
 				return nil, fmt.Errorf("cannot resolve media host")
 			}
+			hostOK := isAllowedPrivate(host)
 			for _, ip := range ips {
-				if !publicIP(ip.IP) {
+				if !publicIP(ip.IP) && !hostOK {
 					return nil, fmt.Errorf("media host resolves to a private address")
 				}
 			}
