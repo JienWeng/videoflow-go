@@ -295,7 +295,8 @@ func (s *Server) handleRefineScene(w http.ResponseWriter, r *http.Request) {
 	if result.Duration >= 4 && result.Duration <= 60 {
 		scene.Duration = result.Duration
 	}
-	if result.AspectRatio == "16:9" || result.AspectRatio == "9:16" || result.AspectRatio == "1:1" {
+	switch result.AspectRatio {
+	case "9:16", "16:9", "1:1", "4:5", "3:4", "4:3", "21:9":
 		scene.AspectRatio = result.AspectRatio
 	}
 	if err = s.database.UpdateScene(scene); err != nil {

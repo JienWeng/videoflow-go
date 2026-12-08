@@ -266,6 +266,9 @@ func (w *WorkerPool) submitRender(ctx context.Context, job *models.RenderJob, cl
 	if err != nil {
 		return false, err
 	}
+	if err = w.resolveJobDependency(ctx, payload); err != nil {
+		return false, err
+	}
 	if err = w.encodeReferenceFiles(payload); err != nil {
 		return false, err
 	}
@@ -328,7 +331,7 @@ func (w *WorkerPool) buildRenderPayload(ctx context.Context, job *models.RenderJ
 		}
 	}
 	// Only fields in the provider contract are forwarded. Local IDs never leave the app.
-	allowed := map[string]bool{"final_prompt": true, "prompt": true, "duration": true, "aspect_ratio": true, "resolution": true, "generate_audio": true, "seed": true, "frame_images": true, "input_references": true, "provider": true, "director_context": true, "director_keyframe": true, "director_end_frame": true, "end_frame_asset_id": true, "end_frame_label": true, "visual_correction": true, "voice_policy": true, "voice_track": true, "request_fingerprint": true, "audio_mode": true, "music_prompt": true, "render_unit": true, "render_plan_id": true, "scene_input_revision": true, "image_urls": true, "video_input": true, "reference_pictures": true, "audio_urls": true, "reference_voices": true}
+	allowed := map[string]bool{"final_prompt": true, "prompt": true, "duration": true, "aspect_ratio": true, "resolution": true, "generate_audio": true, "seed": true, "frame_images": true, "input_references": true, "provider": true, "director_context": true, "director_keyframe": true, "director_end_frame": true, "end_frame_asset_id": true, "end_frame_label": true, "visual_correction": true, "voice_policy": true, "voice_track": true, "depends_on_job_id": true, "request_fingerprint": true, "audio_mode": true, "music_prompt": true, "render_unit": true, "render_plan_id": true, "scene_input_revision": true, "image_urls": true, "video_input": true, "reference_pictures": true, "audio_urls": true, "reference_voices": true}
 	for key := range payload {
 		if !allowed[key] {
 			delete(payload, key)
@@ -393,8 +396,8 @@ func (w *WorkerPool) buildRenderPayload(ctx context.Context, job *models.RenderJ
 		}
 		payload["aspect_ratio"] = aspect
 	}
-	// Use a generated storyboard as the first frame only when the selected model supports it.
-	if _, explicit := payload["frame_images"]; !explicit && payload["input_references"] == nil && payload["video_input"] != "references" && job.SceneID != nil && job.ProjectID != nil {
+	// Use a generated storyboard as the first frame only when the selected model supports it and this unit is not chained from a prior clip.
+	if _, explicit := payload["frame_images"]; !explicit && payload["depends_on_job_id"] == nil && payload["input_references"] == nil && payload["video_input"] != "references" && job.SceneID != nil && job.ProjectID != nil {
 		model, err := getModel()
 		if err != nil {
 			return nil, err
@@ -491,6 +494,87 @@ func (w *WorkerPool) attachStoryboardFirstFrame(job *models.RenderJob, scene *mo
 
 // encodeReferenceFiles replaces local reference images and voice samples in the
 // payload with the data itself, so the provider receives sendable values.
+func (w *WorkerPool) resolveJobDependency(ctx context.Context, payload map[string]any) error {
+	depID, _ := payload["depends_on_job_id"].(string)
+	depID = strings.TrimSpace(depID)
+	if depID == "" {
+		return nil
+	}
+	interval := w.pollInterval
+	if interval <= 0 {
+		interval = 250 * time.Millisecond
+	}
+	for {
+		dep, err := w.database.GetRenderJob(depID)
+		if err != nil {
+			return fmt.Errorf("previous clip %s is unavailable: %w", depID, err)
+		}
+		if dep.Status == models.StatusSucceeded {
+			outputs, err := w.database.ListOutputsForJob(depID)
+			if err != nil {
+				return err
+			}
+			videoRel := ""
+			for _, o := range outputs {
+				if o.Selected && strings.TrimSpace(o.VideoPath) != "" {
+					videoRel = o.VideoPath
+					break
+				}
+			}
+			if videoRel == "" {
+				for i := len(outputs) - 1; i >= 0; i-- {
+					if strings.TrimSpace(outputs[i].VideoPath) != "" {
+						videoRel = outputs[i].VideoPath
+						break
+					}
+				}
+			}
+			if videoRel == "" {
+				return fmt.Errorf("previous clip %s completed without an output video", depID)
+			}
+			fullPath, err := media.StoragePath(w.cfg.StorageRoot, videoRel)
+			if err != nil {
+				return err
+			}
+			pngBytes, err := w.media.ExtractTailFramePNG(ctx, fullPath, 0)
+			if err != nil {
+				return fmt.Errorf("failed extracting final frame from previous clip %s: %w", depID, err)
+			}
+			dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+			first := map[string]any{
+				"type":       "image_url",
+				"image_url":  map[string]any{"url": dataURL},
+				"frame_type": "first_frame",
+			}
+			var existing []any
+			if cur, ok := payload["frame_images"].([]any); ok {
+				existing = cur
+			} else if raw, err := json.Marshal(payload["frame_images"]); err == nil {
+				_ = json.Unmarshal(raw, &existing)
+			}
+			merged := []any{first}
+			for _, item := range existing {
+				if m, ok := item.(map[string]any); ok && m["frame_type"] == "first_frame" {
+					continue
+				}
+				merged = append(merged, item)
+			}
+			payload["frame_images"] = merged
+			return nil
+		}
+		if dep.Status == models.StatusFailed || dep.Status == models.StatusCanceled {
+			return fmt.Errorf("previous clip %s failed or was canceled", depID)
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+}
+
 func (w *WorkerPool) encodeReferenceFiles(payload map[string]any) error {
 	if err := w.encodeFrameReferences(payload); err != nil {
 		return err

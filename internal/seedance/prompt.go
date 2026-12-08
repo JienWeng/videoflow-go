@@ -121,6 +121,10 @@ type Clip struct {
 	// TailBuffer is the non-speaking completion tail in seconds reserved before the clip
 	// ends so dialogue finishes cleanly and motion settles before cutting.
 	TailBuffer float64
+	// AllowBrandText permits intentional on-screen brand text/logos instead of injecting anti-text/logo negatives.
+	AllowBrandText bool
+	// PromptLanguage overrides template/writer language when set ("en", "zh", etc.).
+	PromptLanguage string
 }
 
 func (c Clip) timed() bool { return strings.Contains(c.Family, "2.5") || c.omni() }
@@ -132,6 +136,11 @@ func (c Clip) timed() bool { return strings.Contains(c.Family, "2.5") || c.omni(
 func (c Clip) omni() bool { return strings.HasPrefix(c.Family, "gemini-omni") }
 
 func (c Clip) chineseModel() bool {
+	if lang := strings.ToLower(strings.TrimSpace(c.PromptLanguage)); lang == "en" {
+		return false
+	} else if lang == "zh" {
+		return true
+	}
 	return strings.Contains(strings.ToLower(c.Family), "seedance")
 }
 
@@ -316,7 +325,11 @@ func Compose(c Clip) string {
 		c.speech(line)
 		c.music(line)
 	}
-	line("No subtitles, no captions, no on-screen text, no logo, no watermark. Natural, smooth, continuous motion; faces and bodies stay consistent.")
+	if c.AllowBrandText {
+		line("No subtitles, no captions, no watermark. Natural, smooth, continuous motion; faces and bodies stay consistent.")
+	} else {
+		line("No subtitles, no captions, no on-screen text, no logo, no watermark. Natural, smooth, continuous motion; faces and bodies stay consistent.")
+	}
 	return strings.TrimSpace(b.String())
 }
 
@@ -583,7 +596,11 @@ func composeChinese(c Clip) string {
 		c.speechChinese(line)
 		c.musicChinese(line)
 	}
-	line("无字幕，无屏幕文字，无Logo，无水印。动作连贯流畅自然，人物面容与服饰全程稳定一致。")
+	if c.AllowBrandText {
+		line("无字幕，无水印。动作连贯流畅自然，人物面容与服饰全程稳定一致。")
+	} else {
+		line("无字幕，无屏幕文字，无Logo，无水印。动作连贯流畅自然，人物面容与服饰全程稳定一致。")
+	}
 	return strings.TrimSpace(b.String())
 }
 

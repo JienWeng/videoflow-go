@@ -214,6 +214,9 @@ func (c *HostClient) CreateVideo(ctx context.Context, p map[string]any) (string,
 	if audio := p["generate_audio"]; audio != nil {
 		body["generate_audio"] = audio
 	}
+	if seed := p["seed"]; seed != nil {
+		body["seed"] = seed
+	}
 	if first != "" {
 		body["start_image"] = map[string]string{"url": first}
 	}

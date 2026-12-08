@@ -79,7 +79,7 @@ func (s *Server) filmSpeech(project string, m composition.Manifest) ([]compositi
 		}
 	}
 	for _, a := range m.Audio {
-		if (strings.HasPrefix(a.AssetID, "voiceover_") || strings.HasPrefix(a.AssetID, "voicetrack_")) && !a.Muted {
+		if (strings.HasPrefix(a.AssetID, "voiceover_") || strings.HasPrefix(a.AssetID, "voicetrack_") || a.Role == "dialogue" || a.Role == "voiceover") && !a.Muted {
 			spans = append(spans, composition.Span{Start: a.Start, End: a.Start + a.Duration})
 			heard++
 		}

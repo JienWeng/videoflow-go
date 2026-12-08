@@ -132,6 +132,17 @@ func (s *Server) freezeDirectorVideo(ctx context.Context, job *models.RenderJob)
 			}
 		}
 		job.RequestJSON = voiceJSON(payload)
+	} else if depID, _ := payload["depends_on_job_id"].(string); depID != "" {
+		if err := s.ensureFirstFrameSupported(ctx, job); err != nil {
+			return err
+		}
+		if sceneID != "" {
+			if sceneRevision, err := s.currentSceneInputRevision(sceneID); err == nil {
+				payload["scene_input_revision"] = sceneRevision
+			}
+		}
+		payload["director_context"] = snapshot
+		job.RequestJSON = voiceJSON(payload)
 	} else {
 		unreviewed := false
 		hasSceneBoards := false
@@ -285,7 +296,7 @@ func (s *Server) ensureLastFrameSupported(ctx context.Context, job *models.Rende
 
 func (s *Server) attachDirectorEndFrame(ctx context.Context, job *models.RenderJob, payload map[string]any, endID string) error {
 	frames, _ := payload["frame_images"].([]map[string]any)
-	if len(frames) == 0 {
+	if len(frames) == 0 && payload["depends_on_job_id"] == nil {
 		return fmt.Errorf("an ending frame requires an opening scene image or chained previous scene")
 	}
 	if err := s.ensureLastFrameSupported(ctx, job); err != nil {

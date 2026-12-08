@@ -85,6 +85,9 @@ func (c Clip) taskInstruction() string {
 			shotSpec = `按顺序标注连续时间轴“镜头1 (0-Ns)：”“镜头2 (N-Ms)：”（与秒数一致、无断档），台词原样放进 "..." 并标明说话人。`
 		}
 		constraint := "结尾写中文约束：无字幕，无文字，无Logo，无水印；面部稳定流畅无闪烁。"
+		if c.AllowBrandText {
+			constraint = "结尾写中文约束：无字幕，无水印；面部稳定流畅无闪烁。"
+		}
 		if c.Audio != Native {
 			constraint += "写明：无音频，纯画面。"
 		} else if c.Music == "" {
@@ -119,8 +122,9 @@ func Brief(c Clip) (system, facts string) {
 	system = strings.Join(parts, "\n\n") + c.taskInstruction()
 
 	type line struct {
-		Speaker string `json:"speaker"`
-		Text    string `json:"text"`
+		Speaker  string `json:"speaker"`
+		Text     string `json:"text"`
+		Language string `json:"language,omitempty"`
 		// At is when the line is said in the clip (Gemini Omni only), from the speech budget.
 		At string `json:"at,omitempty"`
 	}
@@ -211,7 +215,7 @@ func Brief(c Clip) (system, facts string) {
 		if who == "" {
 			who = "Narrator"
 		}
-		said := line{Speaker: who, Text: SpokenText(l.Text)}
+		said := line{Speaker: who, Text: SpokenText(l.Text), Language: l.Language}
 		if c.omni() && l.Until > l.At {
 			said.At = fmt.Sprintf("%s-%ss", seconds(l.At), seconds(l.Until))
 		}

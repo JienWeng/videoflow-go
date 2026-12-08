@@ -50,12 +50,20 @@ func isLocationType(t string) bool {
 	return t == "location" || t == "background"
 }
 
+func isPropLikeType(t string) bool {
+	t = strings.ToLower(strings.TrimSpace(t))
+	return t == "prop" || t == "product" || t == "logo"
+}
+
 func (s *Server) handleAssetTypes(w http.ResponseWriter, r *http.Request) {
 	types := []string{
 		"character_reference",
 		"storyboard",
 		"location",
 		"prop",
+		"product",
+		"logo",
+		"style_reference",
 		"video_reference",
 		"audio_reference",
 		"voice",

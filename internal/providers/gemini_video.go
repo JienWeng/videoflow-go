@@ -209,7 +209,11 @@ func (c *GeminiImages) CreateVideo(ctx context.Context, p map[string]any) (strin
 			format[key] = value
 		}
 	}
-	body := map[string]any{"model": GeminiVideoModel, "input": input, "response_format": format, "background": true, "store": true}
+	modelName := stringValue(p["model"])
+	if modelName == "" {
+		modelName = GeminiVideoModel
+	}
+	body := map[string]any{"model": modelName, "input": input, "response_format": format, "background": true, "store": true}
 	if task != "" {
 		body["generation_config"] = map[string]any{"video_config": map[string]any{"task": task}}
 	}

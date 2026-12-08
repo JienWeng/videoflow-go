@@ -10,7 +10,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
 
 	"videoflow-go/internal/agents"
 	"videoflow-go/internal/composition"
@@ -118,6 +121,7 @@ func (s *Server) handleSoundMode(w http.ResponseWriter, r *http.Request) {
 type voiceTrackLine struct {
 	LineID      string  `json:"line_id"`
 	Text        string  `json:"text"`
+	Language    string  `json:"language,omitempty"`
 	CharacterID string  `json:"character_id,omitempty"`
 	Speaker     string  `json:"speaker"`
 	AssetID     string  `json:"asset_id,omitempty"`
@@ -164,7 +168,7 @@ func unitSpokenLines(scene *models.Scene, unit renderUnit, units int) []voiceTra
 		if (target == "" && units > 1) || (target != "" && !mine[target]) {
 			continue
 		}
-		out = append(out, voiceTrackLine{LineID: id, Text: text, CharacterID: line.CharacterID})
+		out = append(out, voiceTrackLine{LineID: id, Text: text, Language: line.Language, CharacterID: line.CharacterID})
 	}
 	return out
 }
@@ -209,19 +213,41 @@ func (s *Server) savedVoice(project, characterID string) voiceChoice {
 // voiceTrack finds (or, with make, makes) the dialogue track of one clip. The track is
 // named by what it says and with which voices, so a changed line or voice is a new track
 // and an unchanged one is never paid for twice. Without make nothing is spent.
+func uploadedVoiceTrackID(sceneID string, unitIndex int) string {
+	return fmt.Sprintf("voicetrack_upload_%s_%d", sceneID, unitIndex)
+}
+
 func (s *Server) voiceTrack(ctx context.Context, scene *models.Scene, unit renderUnit, units int, create bool) (voiceTrack, error) {
 	project := *scene.ProjectID
 	t := voiceTrack{UnitIndex: unit.Index, ShotIDs: unit.ShotIDs, ClipSeconds: unit.Length, Lines: unitSpokenLines(scene, unit, units)}
+	uploadID := uploadedVoiceTrackID(scene.ID, unit.Index)
+	if a, err := s.database.GetAsset(uploadID); err == nil && a.ProjectID != nil && *a.ProjectID == project {
+		var meta struct {
+			Seconds float64 `json:"seconds"`
+		}
+		if json.Unmarshal(a.MetadataJSON, &meta) == nil && meta.Seconds > 0 {
+			t.AssetID, t.Seconds, t.Ready, t.Cached, t.URL = a.ID, meta.Seconds, true, true, "/"+a.FilePath
+			t.TooLong = t.ClipSeconds > 0 && t.Seconds > float64(t.ClipSeconds)+0.05
+			return t, nil
+		}
+	}
 	if len(t.Lines) == 0 {
 		t.Ready = true // nobody speaks in this clip
 		return t, nil
 	}
-	language := sceneBrief(scene).Language
+	defaultLanguage := sceneBrief(scene).Language
 	sign := []string{project, scene.ID}
 	voices := make([]voiceChoice, len(t.Lines))
 	for i := range t.Lines {
 		voices[i], t.Lines[i].Speaker = s.lineVoice(project, t.Lines[i].CharacterID)
-		sign = append(sign, t.Lines[i].LineID, t.Lines[i].Text, t.Lines[i].CharacterID, voices[i].Provider, voices[i].Model, voices[i].VoiceID, language)
+		lang := strings.TrimSpace(t.Lines[i].Language)
+		if lang == "" {
+			lang = defaultLanguage
+		} else {
+			lang = languageLabel(lang)
+		}
+		t.Lines[i].Language = lang
+		sign = append(sign, t.Lines[i].LineID, t.Lines[i].Text, t.Lines[i].CharacterID, voices[i].Provider, voices[i].Model, voices[i].VoiceID, lang)
 	}
 	t.AssetID = "voicetrack_" + voiceHash([]byte(strings.Join(sign, "\x00")))[:20]
 	if a, err := s.database.GetAsset(t.AssetID); err == nil && a.ProjectID != nil && *a.ProjectID == project {
@@ -246,7 +272,7 @@ func (s *Server) voiceTrack(ctx context.Context, scene *models.Scene, unit rende
 		if !voices[i].usable() {
 			return t, fmt.Errorf("no voice for %s: set up %s's voice in Voices, or choose a narrator voice for the tracks", line.Speaker, line.Speaker)
 		}
-		item, _, err := s.voiceoverLine(ctx, project, voices[i], composition.Cue{ID: line.LineID, Text: line.Text, CharacterID: line.CharacterID, Language: language}, line.Speaker)
+		item, _, err := s.voiceoverLine(ctx, project, voices[i], composition.Cue{ID: line.LineID, Text: line.Text, CharacterID: line.CharacterID, Language: line.Language}, line.Speaker)
 		if err != nil {
 			return t, err
 		}
@@ -434,6 +460,118 @@ func (s *Server) handleSceneVoiceTracks(w http.ResponseWriter, r *http.Request) 
 }
 
 // voiceTrackOfJob is the dialogue track a voice-first clip was made to.
+func (s *Server) handleUploadSceneVoiceTrack(w http.ResponseWriter, r *http.Request) {
+	scene, ok := s.productionScene(w, r)
+	if !ok {
+		return
+	}
+	project := *scene.ProjectID
+	r.Body = http.MaxBytesReader(w, r.Body, 500<<20)
+	if err := r.ParseMultipartForm(500 << 20); err != nil {
+		http.Error(w, "file too large (max 500 MiB)", http.StatusBadRequest)
+		return
+	}
+	defer r.MultipartForm.RemoveAll()
+
+	unitIndex := 0
+	if rawIdx := strings.TrimSpace(r.FormValue("unit_index")); rawIdx != "" {
+		idx, err := strconv.Atoi(rawIdx)
+		if err != nil || idx < 0 {
+			http.Error(w, "unit_index must be a non-negative integer", http.StatusBadRequest)
+			return
+		}
+		unitIndex = idx
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, "missing audio file", http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+
+	ext := strings.ToLower(filepath.Ext(header.Filename))
+	switch ext {
+	case ".wav", ".mp3", ".m4a", ".flac", ".ogg", ".opus":
+	default:
+		http.Error(w, "upload a WAV, MP3, M4A, FLAC, OGG, or OPUS audio file", http.StatusBadRequest)
+		return
+	}
+	destDir := filepath.Join(s.cfg.StorageRoot, "assets")
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		http.Error(w, "failed to prepare upload storage", http.StatusInternalServerError)
+		return
+	}
+	assetID := uploadedVoiceTrackID(scene.ID, unitIndex)
+	filename := assetID + "-" + uuid.New().String()[:8] + ext
+	destFull := filepath.Join(destDir, filename)
+	out, err := os.Create(destFull)
+	if err != nil {
+		http.Error(w, "failed to write audio file", http.StatusInternalServerError)
+		return
+	}
+	saved := false
+	defer func() {
+		out.Close()
+		if !saved {
+			_ = os.Remove(destFull)
+		}
+	}()
+	if _, err := io.Copy(out, file); err != nil {
+		http.Error(w, "failed to copy uploaded audio", http.StatusInternalServerError)
+		return
+	}
+	_ = out.Close()
+
+	seconds, probeErr := voiceRequireMedia(r.Context(), destFull, "audio")
+	if probeErr != nil {
+		if dur, _, _, _, compErr := composition.Probe(r.Context(), destFull); compErr == nil && dur > 0 {
+			seconds = dur
+		} else {
+			http.Error(w, "uploaded file is not readable audio: "+probeErr.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	seconds = round3(seconds)
+	relPath := filepath.ToSlash(filepath.Join("storage", "assets", filename))
+	meta, _ := json.Marshal(map[string]any{
+		"voice_track": true,
+		"uploaded":    true,
+		"scene_id":    scene.ID,
+		"unit_index":  unitIndex,
+		"seconds":     seconds,
+	})
+	existing, existErr := s.database.GetAsset(assetID)
+	if existErr == nil && existing != nil {
+		oldPath := existing.FilePath
+		if err := s.database.UpdateAssetFile(assetID, relPath, meta); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		saved = true
+		if oldPath != "" && oldPath != relPath {
+			s.removeAssetFileIfUnreferenced(oldPath)
+		}
+	} else {
+		asset := &models.Asset{
+			ID:           assetID,
+			ProjectID:    &project,
+			Type:         "voice_track",
+			Name:         fmt.Sprintf("Studio VO · %s · clip %d%s", scene.Title, unitIndex+1, ext),
+			FilePath:     relPath,
+			TagsJSON:     []byte("[]"),
+			MetadataJSON: meta,
+		}
+		if err := s.database.CreateUploadedAsset(asset); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		saved = true
+	}
+	updatedAsset, _ := s.database.GetAsset(assetID)
+	s.broker.Publish(map[string]any{"type": "scene_updated", "scene_id": scene.ID, "project_id": project})
+	writeJSON(w, http.StatusCreated, map[string]any{"asset": updatedAsset, "duration": seconds, "unit_index": unitIndex})
+}
+
 func (s *Server) voiceTrackOfJob(job models.RenderJob) (*models.Asset, float64) {
 	var payload struct {
 		VoiceTrack string `json:"voice_track"`

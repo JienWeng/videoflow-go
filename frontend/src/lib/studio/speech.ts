@@ -33,7 +33,7 @@ export function captionTimingNote(timing?: {
  * under voice lines when asked. Voice lines and other clips are left alone.
  */
 export function applyVoiceSound<
-  C extends { id: string; asset_id: string; muted?: boolean; volume?: number | null }
+  C extends { id: string; asset_id: string; muted?: boolean; volume?: number | null; role?: string }
 >(
   clips: C[],
   audio: C[],
@@ -49,7 +49,10 @@ export function applyVoiceSound<
   });
   const nextAudio = options.lowerMusic
     ? audio.map(a =>
-        String(a.asset_id).startsWith('voiceover_') || String(a.asset_id).startsWith('voicetrack_')
+        String(a.asset_id).startsWith('voiceover_') ||
+        String(a.asset_id).startsWith('voicetrack_') ||
+        a.role === 'dialogue' ||
+        a.role === 'voiceover'
           ? a
           : { ...a, volume: Math.min(a.volume ?? 1, 0.25) }
       )

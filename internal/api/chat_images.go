@@ -23,6 +23,7 @@ func (s *Server) handleGenerateImage(w http.ResponseWriter, r *http.Request) {
 		Aspect           string `json:"aspect_ratio"`
 		SceneID          string `json:"scene_id"`
 		ReplaceLocations bool   `json:"replace_locations"`
+		RawPrompt        bool   `json:"raw_prompt"`
 	}
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768))
 	d.DisallowUnknownFields()
@@ -46,21 +47,21 @@ func (s *Server) handleGenerateImage(w http.ResponseWriter, r *http.Request) {
 		body.Aspect = "1:1"
 	}
 	switch body.Type {
-	case "prop", "location", "other":
+	case "prop", "product", "logo", "style_reference", "location", "other":
 	default:
 		http.Error(w, "use the character or scene workflow for this image type", 400)
 		return
 	}
 	switch body.Aspect {
-	case "1:1", "9:16", "16:9", "3:4", "4:3", "21:9":
+	case "1:1", "9:16", "16:9", "4:5", "3:4", "4:3", "21:9":
 	default:
 		http.Error(w, "unsupported aspect ratio", 400)
 		return
 	}
 	var targetScene *models.Scene
 	if body.SceneID != "" {
-		if body.Type != "location" && body.Type != "prop" {
-			http.Error(w, "only locations and props can be attached directly to a scene", 400)
+		if body.Type != "location" && !isPropLikeType(body.Type) && body.Type != "style_reference" {
+			http.Error(w, "only locations, props, products, logos, or style references can be attached directly to a scene", 400)
 			return
 		}
 		sc, se := s.database.GetScene(body.SceneID)
@@ -73,7 +74,9 @@ func (s *Server) handleGenerateImage(w http.ResponseWriter, r *http.Request) {
 	s.operation(w, r, &models.Op{Kind: "image_generation", ProjectID: &project}, func(ctx context.Context) (any, error) {
 		genPrompt := body.Prompt
 		genCtx := ctx
-		if body.Type == "location" {
+		if body.RawPrompt {
+			genCtx = context.WithValue(genCtx, rawPromptKey{}, true)
+		} else if body.Type == "location" {
 			styleDir := s.stylePrompt(&project)
 			if targetScene != nil {
 				styleDir = s.sceneVisualStyle(targetScene)

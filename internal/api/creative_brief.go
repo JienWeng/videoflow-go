@@ -179,14 +179,14 @@ func (s *Server) confirmedCreativeBrief(project string, b *generationBrief) erro
 		return fmt.Errorf("creative brief values are too long")
 	}
 	switch b.AspectRatio {
-	case "9:16", "16:9", "1:1", "3:4", "4:3", "21:9":
+	case "9:16", "16:9", "1:1", "4:5", "3:4", "4:3", "21:9":
 	default:
 		return fmt.Errorf("choose a supported video format")
 	}
 	switch b.Resolution {
-	case "auto", "480p", "720p":
+	case "auto", "480p", "720p", "1080p", "4k":
 	default:
-		return fmt.Errorf("choose model default, 480p or 720p resolution")
+		return fmt.Errorf("choose model default, 480p, 720p, 1080p or 4k resolution")
 	}
 	var current string
 	if b.PresetID == "project-style" {
@@ -226,6 +226,15 @@ func applyConfirmedDraft(b generationBrief, draft *agents.ScriptDraft) error {
 		}
 		total += scene.Duration
 	}
+	distinctLanguages := map[string]bool{}
+	for _, scene := range draft.Scenes {
+		for _, l := range scene.SpokenLines {
+			if norm := languageLabel(strings.TrimSpace(l.Language)); norm != "" {
+				distinctLanguages[norm] = true
+			}
+		}
+	}
+	preservePerLineLanguage := b.Language == "" || len(distinctLanguages) > 1
 	remaining := b.TargetDuration - len(draft.Scenes)
 	used := 0
 	fractions := make([]float64, len(draft.Scenes))
@@ -240,7 +249,12 @@ func applyConfirmedDraft(b generationBrief, draft *agents.ScriptDraft) error {
 			draft.Scenes[i].SpokenLines = nil
 		} else {
 			for j := range draft.Scenes[i].SpokenLines {
-				draft.Scenes[i].SpokenLines[j].Language = b.Language
+				lineLang := languageLabel(strings.TrimSpace(draft.Scenes[i].SpokenLines[j].Language))
+				if preservePerLineLanguage && lineLang != "" {
+					draft.Scenes[i].SpokenLines[j].Language = lineLang
+				} else {
+					draft.Scenes[i].SpokenLines[j].Language = b.Language
+				}
 				if b.ConversationMode == "narration" {
 					draft.Scenes[i].SpokenLines[j].Visible = false
 				}

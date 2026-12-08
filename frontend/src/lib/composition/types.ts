@@ -25,6 +25,7 @@ export type Clip = {
   fade_in?: number;
   fade_out?: number;
   muted?: boolean;
+  role?: 'dialogue' | 'voiceover' | 'sfx' | 'ambience' | 'music' | '';
   adjustments?: ClipAdjustments | null;
   has_audio?: boolean;
   sha256?: string;

@@ -256,6 +256,7 @@
       plan = result;
       settings = structuredClone(result.settings);
       dirty = false;
+      previewClips = [];
       quoteEstimate = null;
       void get<{ total: number; known: boolean }>(`/costs/estimate?scene_ids=${encodeURIComponent(scene)}`)
         .then(q => {
@@ -269,6 +270,74 @@
         saving = false;
         report();
       }
+    }
+  }
+  type PromptPreviewClip = { unit_index: number; duration: number; prompt: string; writer: string };
+  let previewClips = $state<PromptPreviewClip[]>([]);
+  let previewLoading = $state(false);
+  let previewErr = $state('');
+  let videoAssets = $state<Asset[]>([]);
+  let loadingVideos = $state(false);
+  let selectedVideoAsset = $state('');
+  let bindingVideo = $state(false);
+  let bindVideoNotice = $state('');
+  let uploadingVoice = $state(false);
+  let voiceFileInput = $state<HTMLInputElement | null>(null);
+  async function loadVideoAssets() {
+    if (loadingVideos || videoAssets.length > 0) return;
+    loadingVideos = true;
+    try {
+      const all = await get<Asset[]>('/assets');
+      videoAssets = (all ?? []).filter(a => /\.(mp4|mov|webm)$/i.test(a.file_path));
+    } catch {
+      /* optional library list */
+    } finally {
+      loadingVideos = false;
+    }
+  }
+  async function previewPrompt() {
+    if (previewLoading || dirty) return;
+    previewLoading = true;
+    previewErr = '';
+    try {
+      const res = await get<{ clips?: PromptPreviewClip[] }>(`/scenes/${encodeURIComponent(scene)}/prompt-preview`);
+      previewClips = res?.clips ?? [];
+    } catch (e) {
+      previewErr = errorMessage(e);
+    } finally {
+      previewLoading = false;
+    }
+  }
+  async function bindVideoTake() {
+    if (!selectedVideoAsset || bindingVideo) return;
+    bindingVideo = true;
+    bindVideoNotice = '';
+    error = '';
+    try {
+      await post(`/scenes/${encodeURIComponent(scene)}/bind-video-asset`, { asset_id: selectedVideoAsset, unit_index: 0 });
+      bindVideoNotice = 'Uploaded video bound as selected scene take.';
+      await load();
+    } catch (e) {
+      error = errorMessage(e);
+    } finally {
+      bindingVideo = false;
+    }
+  }
+  async function uploadVoiceTrackFile(file: File | undefined) {
+    if (!file || uploadingVoice) return;
+    uploadingVoice = true;
+    error = '';
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      form.append('unit_index', '0');
+      await upload(`/scenes/${encodeURIComponent(scene)}/voice-track/upload`, form);
+      bindVideoNotice = 'Studio voice track uploaded for this scene.';
+      await load();
+    } catch (e) {
+      error = errorMessage(e);
+    } finally {
+      uploadingVoice = false;
     }
   }
   async function checkProviderAgain() {
@@ -485,6 +554,158 @@
    placeholder="Gentle piano that warms as Pip finds Mama"></textarea></label><p
      class="text-xs text-muted-foreground">Leave empty for dialogue and ambience only. For music spanning several clips, add one continuous track in the editor.</p>{/if}
  </div></details>
+ {#if settings}
+ <details ontoggle={e => { if ((e.currentTarget as HTMLDetailsElement).open) void loadVideoAssets(); }}>
+  <summary class="min-h-11 cursor-pointer py-2">Model, resolution &amp; prompt overrides</summary>
+  <div class="space-y-3 pb-2 text-xs">
+    <div class="grid grid-cols-2 gap-2">
+      <label class="block">Provider override <span class="text-muted-foreground">(optional)</span>
+        <input
+          aria-label="Provider override"
+          class="mt-1 min-h-10 w-full rounded-md border border-input bg-background px-2"
+          placeholder="Default routing"
+          value={settings.provider ?? ''}
+          oninput={e => { settings!.provider = e.currentTarget.value.trim() || undefined; changed(); }}
+        />
+      </label>
+      <label class="block">Model override <span class="text-muted-foreground">(optional)</span>
+        <input
+          aria-label="Model override"
+          class="mt-1 min-h-10 w-full rounded-md border border-input bg-background px-2"
+          placeholder="Default model"
+          value={settings.model ?? ''}
+          oninput={e => { settings!.model = e.currentTarget.value.trim() || undefined; changed(); }}
+        />
+      </label>
+    </div>
+    <div class="grid grid-cols-2 gap-2">
+      <label class="block">Resolution
+        <select
+          aria-label="Scene resolution"
+          class="mt-1 min-h-10 w-full rounded-md border border-input bg-background px-2"
+          value={settings.resolution ?? ''}
+          onchange={e => { settings!.resolution = e.currentTarget.value || undefined; changed(); }}
+        >
+          <option value="">Brief / global default</option>
+          <option value="auto">Model default</option>
+          <option value="480p">480p</option>
+          <option value="720p">720p</option>
+          <option value="1080p">1080p HD</option>
+          <option value="4k">4K UHD</option>
+        </select>
+      </label>
+      <label class="block">Seed <span class="text-muted-foreground">(optional)</span>
+        <input
+          aria-label="Seed"
+          type="number"
+          class="mt-1 min-h-10 w-full rounded-md border border-input bg-background px-2"
+          placeholder="Random"
+          value={settings.seed ?? ''}
+          oninput={e => {
+            const v = e.currentTarget.value.trim();
+            settings!.seed = v === '' ? undefined : Math.trunc(Number(v));
+            changed();
+          }}
+        />
+      </label>
+    </div>
+    <label class="block">Prompt language mode
+      <select
+        aria-label="Prompt language mode"
+        class="mt-1 min-h-10 w-full rounded-md border border-input bg-background px-2"
+        value={settings.prompt_language ?? ''}
+        onchange={e => { settings!.prompt_language = e.currentTarget.value || undefined; changed(); }}
+      >
+        <option value="">Automatic (match model/story)</option>
+        <option value="en">Force English prompt</option>
+        <option value="zh">Force Chinese prompt</option>
+        <option value="verbatim">Verbatim custom prompt</option>
+      </select>
+    </label>
+    <label class="flex items-center gap-2">
+      <input
+        type="checkbox"
+        checked={!!settings.lock_prompt}
+        onchange={e => { settings!.lock_prompt = e.currentTarget.checked; changed(); }}
+      />
+      Lock exact prompt (skip AI rewriting)
+    </label>
+    {#if settings.lock_prompt || settings.prompt_language === 'verbatim'}
+      <label class="block">Custom locked video prompt
+        <textarea
+          aria-label="Custom locked video prompt"
+          rows="3"
+          maxlength="4000"
+          class="mt-1 w-full rounded-md border border-input bg-background p-2"
+          placeholder="Exact prompt sent to the video model…"
+          value={settings.custom_prompt ?? ''}
+          oninput={e => { settings!.custom_prompt = e.currentTarget.value; changed(); }}
+        ></textarea>
+      </label>
+    {/if}
+    <div class="flex flex-wrap gap-4">
+      <label class="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={!!settings.allow_brand_text}
+          onchange={e => { settings!.allow_brand_text = e.currentTarget.checked; changed(); }}
+        />
+        Allow on-screen brand text / logos
+      </label>
+      <label class="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={!!settings.style_locked}
+          onchange={e => { settings!.style_locked = e.currentTarget.checked; changed(); }}
+        />
+        Lock scene style (skip project style propagation)
+      </label>
+    </div>
+    <div class="flex flex-wrap items-center gap-2 border-t border-border pt-2">
+      <Button type="button" size="sm" variant="outline" disabled={dirty || previewLoading} onclick={previewPrompt}>
+        {previewLoading ? 'Loading prompt…' : 'Preview compiled prompt'}
+      </Button>
+      <input
+        bind:this={voiceFileInput}
+        type="file"
+        accept=".wav,.mp3,.m4a,.flac,.ogg,.opus,audio/*"
+        class="hidden"
+        onchange={e => { void uploadVoiceTrackFile(e.currentTarget.files?.[0]); e.currentTarget.value = ''; }}
+      />
+      <Button type="button" size="sm" variant="outline" disabled={uploadingVoice} onclick={() => voiceFileInput?.click()}>
+        {uploadingVoice ? 'Uploading VO…' : 'Upload studio VO track'}
+      </Button>
+    </div>
+    {#if previewErr}<p role="alert" class="text-destructive">{previewErr}</p>{/if}
+    {#if previewClips.length}
+      <div class="space-y-1.5 rounded-md border border-border bg-muted/30 p-2">
+        {#each previewClips as pc (pc.unit_index)}
+          <div>
+            <p class="font-medium">Clip {pc.unit_index + 1} · {pc.duration}s ({pc.writer})</p>
+            <pre class="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap text-[11px]">{pc.prompt}</pre>
+          </div>
+        {/each}
+      </div>
+    {/if}
+    <div class="flex flex-wrap items-center gap-2 border-t border-border pt-2">
+      <select
+        aria-label="Bind uploaded video asset"
+        class="min-h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-2"
+        bind:value={selectedVideoAsset}
+      >
+        <option value="">{loadingVideos ? 'Loading uploaded videos…' : 'Bind uploaded video as scene take…'}</option>
+        {#each videoAssets as va (va.id)}
+          <option value={va.id}>{va.name}</option>
+        {/each}
+      </select>
+      <Button type="button" size="sm" variant="outline" disabled={!selectedVideoAsset || bindingVideo} onclick={bindVideoTake}>
+        {bindingVideo ? 'Binding…' : 'Use as take'}
+      </Button>
+    </div>
+    {#if bindVideoNotice}<p role="status" class="text-emerald-700 dark:text-emerald-300">{bindVideoNotice}</p>{/if}
+  </div>
+ </details>
+ {/if}
  {#if plan.units.length>1&&settings.audio_mode==='native'&&plan.lines?.length}<div class="space-y-2"><p
    class="text-xs text-muted-foreground">Assign each line to one clip so it is not repeated in every clip. Save the strategy first if you changed the grouping.</p>{#each plan.lines as line (line.id)}{#if line.from_script}<p
    class="text-xs">{line.text}<span class="block text-muted-foreground">{clipOfShot(line.shot_id)} · shot chosen in the spoken script</span></p>{:else}<label

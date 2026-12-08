@@ -72,6 +72,15 @@ func (d *DB) migrateLegacySchema() error {
 			}
 		}
 	}
+	var authCol int
+	if err := d.conn.QueryRow(`SELECT count(*) FROM pragma_table_info('characters') WHERE name='authorized_talent'`).Scan(&authCol); err != nil {
+		return err
+	}
+	if authCol == 0 {
+		if _, err := d.conn.Exec(`ALTER TABLE characters ADD COLUMN authorized_talent INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
 	return d.backfillMediaProviderDefaults()
 }
 

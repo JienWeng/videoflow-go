@@ -147,6 +147,8 @@ func (s *Server) imageURL(asset *models.Asset) (string, error) {
 	return media.ImageDataURL(s.cfg.StorageRoot, asset.FilePath)
 }
 
+type rawPromptKey struct{}
+
 func (s *Server) stylePrompt(projectID *string) string {
 	if projectID != nil {
 		if style, err := s.database.GetStyleGuide(*projectID); err == nil {
@@ -158,10 +160,13 @@ func (s *Server) stylePrompt(projectID *string) string {
 
 func (s *Server) generateAssets(ctx context.Context, projectID *string, characterID *string, sceneID, name, kind, prompt, aspect string, references []string) ([]models.Asset, error) {
 	descriptionPrompt := prompt
-	if notes, ok := ctx.Value(storyboardShotsKey{}).(string); ok {
-		prompt += notes
+	rawPrompt, _ := ctx.Value(rawPromptKey{}).(bool)
+	if !rawPrompt {
+		if notes, ok := ctx.Value(storyboardShotsKey{}).(string); ok {
+			prompt += notes
+		}
+		prompt += presets.Prompt(presets.From(ctx), "image")
 	}
-	prompt += presets.Prompt(presets.From(ctx), "image")
 	sceneRevision := ""
 	if sceneID != "" {
 		if frozen, ok := ctx.Value(sceneInputKey{}).(sceneInputSnapshot); ok && frozen.ID == sceneID {
@@ -184,10 +189,10 @@ func (s *Server) generateAssets(ctx context.Context, projectID *string, characte
 	}
 	prompt += identityNotes
 	modelKind := "image"
-	if characterID != nil || kind == "prop" {
+	if characterID != nil || isPropLikeType(kind) {
 		modelKind = "reference"
 	}
-	if !strings.Contains(prompt, "Visual style:") {
+	if !rawPrompt && !strings.Contains(prompt, "Visual style:") {
 		direction := s.stylePrompt(projectID)
 		if sceneID != "" {
 			if scene, e := s.database.GetScene(sceneID); e == nil {
@@ -221,7 +226,7 @@ func (s *Server) generateAssets(ctx context.Context, projectID *string, characte
 		if err = client.ValidateImage(ctx, payload); err != nil {
 			return nil, err
 		}
-		if provider != "openai" {
+		if provider != "openai" && !rawPrompt {
 			system := "Write a precise image-generation prompt from the brief. Preserve the characters, reference consistency, composition and visual style. Return prompt only as JSON."
 			if _, isEdit := ctx.Value(storyboardEditKey{}).(storyboardEditSpec); isEdit {
 				subject := "image"

@@ -164,6 +164,9 @@ func mediaCatalog(provider, modality string) []Model {
 				m.Durations = append(m.Durations, n)
 			}
 			m.Resolutions = []string{"480p", "720p"}
+			if id == BytePlusVideoModel || strings.Contains(id, "seedance-2.5") || id == "bytedance/seedance-2.0/image-to-video" {
+				m.Resolutions = append(m.Resolutions, "1080p")
+			}
 			m.GenerateAudio = true
 			if frames {
 				m.FrameImages = []string{"first_frame", "last_frame"}

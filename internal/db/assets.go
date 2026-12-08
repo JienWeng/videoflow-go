@@ -13,14 +13,14 @@ import (
 	"github.com/google/uuid"
 )
 
-const characterColumns = `id, project_id, name, description, appearance, personality, visual_rules_json, voice_rules_json, sample_dialogue, reference_asset_ids_json, created_at, updated_at`
+const characterColumns = `id, project_id, name, description, appearance, personality, visual_rules_json, voice_rules_json, sample_dialogue, reference_asset_ids_json, authorized_talent, created_at, updated_at`
 
 func scanCharacter(row rowScanner) (models.Character, error) {
 	var c models.Character
 	var vr, vor, ra string
 	if err := row.Scan(
 		&c.ID, &c.ProjectID, &c.Name, &c.Description, &c.Appearance, &c.Personality,
-		&vr, &vor, &c.SampleDialogue, &ra, &c.CreatedAt, &c.UpdatedAt,
+		&vr, &vor, &c.SampleDialogue, &ra, &c.AuthorizedTalent, &c.CreatedAt, &c.UpdatedAt,
 	); err != nil {
 		return c, err
 	}
@@ -66,9 +66,9 @@ func insertCharacter(conn sqlExecutor, c *models.Character) error {
 	c.CreatedAt = now
 	c.UpdatedAt = now
 	_, err := conn.Exec(`
-		INSERT INTO characters (id, project_id, name, description, appearance, personality, visual_rules_json, voice_rules_json, sample_dialogue, reference_asset_ids_json, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, c.ID, c.ProjectID, c.Name, c.Description, c.Appearance, c.Personality, jsonOr(c.VisualRulesJSON, "[]"), jsonOr(c.VoiceRulesJSON, "[]"), c.SampleDialogue, jsonOr(c.ReferenceAssetIDsJSON, "[]"), now, now)
+		INSERT INTO characters (id, project_id, name, description, appearance, personality, visual_rules_json, voice_rules_json, sample_dialogue, reference_asset_ids_json, authorized_talent, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, c.ID, c.ProjectID, c.Name, c.Description, c.Appearance, c.Personality, jsonOr(c.VisualRulesJSON, "[]"), jsonOr(c.VoiceRulesJSON, "[]"), c.SampleDialogue, jsonOr(c.ReferenceAssetIDsJSON, "[]"), c.AuthorizedTalent, now, now)
 	return err
 }
 
@@ -78,9 +78,9 @@ func (d *DB) UpdateCharacter(c *models.Character) error {
 	c.UpdatedAt = now
 	result, err := d.conn.Exec(`
 		UPDATE characters
-		SET name = ?, description = ?, appearance = ?, personality = ?, visual_rules_json = ?, voice_rules_json = ?, sample_dialogue = ?, reference_asset_ids_json = ?, updated_at = ?
+		SET name = ?, description = ?, appearance = ?, personality = ?, visual_rules_json = ?, voice_rules_json = ?, sample_dialogue = ?, reference_asset_ids_json = ?, authorized_talent = ?, updated_at = ?
 		WHERE id = ? AND updated_at = ?
-	`, c.Name, c.Description, c.Appearance, c.Personality, jsonOr(c.VisualRulesJSON, "[]"), jsonOr(c.VoiceRulesJSON, "[]"), c.SampleDialogue, jsonOr(c.ReferenceAssetIDsJSON, "[]"), now, c.ID, expected)
+	`, c.Name, c.Description, c.Appearance, c.Personality, jsonOr(c.VisualRulesJSON, "[]"), jsonOr(c.VoiceRulesJSON, "[]"), c.SampleDialogue, jsonOr(c.ReferenceAssetIDsJSON, "[]"), c.AuthorizedTalent, now, c.ID, expected)
 	if err != nil {
 		return err
 	}

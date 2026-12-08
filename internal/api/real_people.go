@@ -122,6 +122,10 @@ func (s *Server) makeStandIns(ctx context.Context, project string, cast []models
 	}
 	facts := []castFact{}
 	for _, c := range cast {
+		if c.AuthorizedTalent {
+			done[c.ID] = true
+			continue
+		}
 		if !done[c.ID] {
 			facts = append(facts, castFact{c.ID, c.Name, clip(c.Description, 600), clip(c.Appearance, 600)})
 		}

@@ -3,11 +3,14 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -534,5 +537,74 @@ func TestBuildRenderPayloadPreservesVoiceTrack(t *testing.T) {
 	}
 	if payload["voice_track"] != "voicetrack_abc123" {
 		t.Fatalf("expected voice_track preserved in payload, got %#v", payload["voice_track"])
+	}
+}
+
+func TestWorkerSequentialUnitDependsOnPredecessorTailFrame(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/ffmpeg"); err != nil {
+		if _, err2 := exec.LookPath("ffmpeg"); err2 != nil {
+			t.Skip("ffmpeg unavailable")
+		}
+	}
+	var mu sync.Mutex
+	submissions := []map[string]any{}
+	worker, job1 := workerFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/videos/models" {
+			w.Write([]byte(`{"data":[{"id":"test/video","supported_durations":[4],"supported_aspect_ratios":["16:9"],"supported_frame_images":["first_frame"]}]}`))
+			return
+		}
+		if r.URL.Path == "/videos" {
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			mu.Lock()
+			submissions = append(submissions, payload)
+			n := len(submissions)
+			mu.Unlock()
+			w.WriteHeader(202)
+			w.Write([]byte(fmt.Sprintf(`{"id":"up-%d"}`, n)))
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/videos/up-") && !strings.HasSuffix(r.URL.Path, "/content") {
+			w.Write([]byte(`{"status":"completed"}`))
+			return
+		}
+		// Return a tiny valid MP4 so ExtractTailFramePNG succeeds cleanly.
+		tmp := filepath.Join(t.TempDir(), "clip.mp4")
+		if out, err := exec.Command("ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=red:s=64x64:r=24:d=1", "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", tmp).CombinedOutput(); err != nil {
+			http.Error(w, string(out), 500)
+			return
+		}
+		b, _ := os.ReadFile(tmp)
+		w.Write(b)
+	})
+	pid, _ := worker.database.GetActiveProjectID()
+	job1.ProjectID = &pid
+	worker.database.UpdateRenderJob(job1)
+	job2 := &models.RenderJob{
+		ProjectID:   &pid,
+		Provider:    "openrouter",
+		Model:       "test/video",
+		Status:      models.StatusPending,
+		RequestJSON: json.RawMessage(fmt.Sprintf(`{"prompt":"Continuation unit","duration":4,"aspect_ratio":"16:9","depends_on_job_id":%q}`, job1.ID)),
+	}
+	if err := worker.database.CreateRenderJob(job2); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := worker.processJob(job1.ID); err != nil {
+		t.Fatalf("predecessor job1 failed: %v", err)
+	}
+	if err := worker.processJob(job2.ID); err != nil {
+		t.Fatalf("dependent job2 failed: %v", err)
+	}
+	if len(submissions) != 2 {
+		t.Fatalf("expected 2 submissions, got %d", len(submissions))
+	}
+	if submissions[1]["depends_on_job_id"] != nil {
+		t.Fatalf("depends_on_job_id must not leak to provider payload")
+	}
+	frames, _ := submissions[1]["frame_images"].([]any)
+	if len(frames) == 0 {
+		t.Fatalf("expected extracted tail frame bound as first_frame on job2 submission, got %+v", submissions[1])
 	}
 }

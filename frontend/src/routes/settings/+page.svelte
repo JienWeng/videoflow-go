@@ -40,6 +40,7 @@
   type AppSettings = {
     all_text_local?: boolean;
     default_aspect_ratio: string;
+    default_resolution?: string;
     default_video_provider: string;
     default_image_provider: string;
     default_scene_duration: number;
@@ -233,7 +234,7 @@
   };
 
   // -------------------------------------------------------------- options
-  const ASPECT_RATIOS = ['9:16', '16:9', '1:1', '21:9', '4:3', '3:4'];
+  const ASPECT_RATIOS = ['9:16', '16:9', '1:1', '4:5', '21:9', '4:3', '3:4'];
   // The backend writes the language name into prompts, so save names; `code` reads older saves.
   const DIALOGUE_LANGUAGES = [
     { value: 'Chinese', code: 'zh', label: 'Chinese' },
@@ -833,6 +834,24 @@
                   {#each ASPECT_RATIOS as r (r)}
                     <option value={r}>{r}</option>
                   {/each}
+                </select>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-3">
+                <div class="min-w-[180px] flex-1 text-sm font-medium">Default resolution</div>
+                <select
+                  aria-label="Default resolution"
+                  class="w-48 rounded-md border border-input bg-background px-2 py-1.5 text-sm"
+                  disabled={busy === 'app'}
+                  value={app.default_resolution ?? 'auto'}
+                  onchange={(e) =>
+                    saveApp({ default_resolution: (e.currentTarget as HTMLSelectElement).value })}
+                >
+                  <option value="auto">Model default</option>
+                  <option value="480p">480p</option>
+                  <option value="720p">720p</option>
+                  <option value="1080p">1080p HD</option>
+                  <option value="4k">4K UHD</option>
                 </select>
               </div>
 

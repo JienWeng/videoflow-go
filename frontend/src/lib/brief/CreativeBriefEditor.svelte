@@ -195,12 +195,12 @@
    value={value.aspect_ratio}
    onchange={e=>change({aspect_ratio:e.currentTarget.value})}><option value="">Choose format…</option><option
      value="9:16">Portrait · 9:16</option><option value="16:9">Landscape · 16:9</option><option
-     value="1:1">Square · 1:1</option><option value="3:4">Portrait · 3:4</option><option
+     value="1:1">Square · 1:1</option><option value="4:5">Social portrait · 4:5</option><option value="3:4">Portrait · 3:4</option><option
      value="4:3">Landscape · 4:3</option><option value="21:9">Ultrawide · 21:9</option></select></label><label class="grid gap-1 text-sm">Video size<select
    class={inputClass}
    value={value.resolution}
    onchange={e=>change({resolution:e.currentTarget.value})}><option value="">Choose size…</option><option
-     value="720p">720p</option><option value="480p">480p</option><option value="auto">Model default</option></select></label></div>
+     value="4k">4K UHD</option><option value="1080p">1080p HD</option><option value="720p">720p</option><option value="480p">480p</option><option value="auto">Model default</option></select></label></div>
  <p class="text-xs text-muted-foreground">Shorts, Reels and TikTok usually use portrait. Size support depends on the video model.</p>
  <BriefChoice
    label="Spoken language"

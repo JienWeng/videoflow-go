@@ -30,6 +30,7 @@ export type Character = {
   voice_rules_json?: string[] | null;
   sample_dialogue: string;
   reference_asset_ids_json?: string[] | null;
+  authorized_talent?: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -695,6 +696,15 @@ export type ProductionSettings = {
   transition?: '' | 'last_frame' | 'storyboard';
   end_transition?: '' | 'next_storyboard' | 'asset';
   end_frame_asset_id?: string;
+  provider?: string;
+  model?: string;
+  resolution?: string;
+  seed?: number | null;
+  lock_prompt?: boolean;
+  custom_prompt?: string;
+  prompt_language?: string;
+  allow_brand_text?: boolean;
+  style_locked?: boolean;
 };
 
 /** GET/PUT /scenes/{id}/production */

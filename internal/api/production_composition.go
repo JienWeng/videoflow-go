@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"sort"
+	"strings"
 	"videoflow-go/internal/composition"
 	"videoflow-go/internal/models"
 )
@@ -19,6 +20,8 @@ func (s *Server) sceneCompositionDraft(ctx context.Context, scene *models.Scene)
 		m.Width, m.Height = 1280, 720
 	case "1:1":
 		m.Width, m.Height = 720, 720
+	case "4:5":
+		m.Width, m.Height = 720, 900
 	case "4:3":
 		m.Width, m.Height = 960, 720
 	case "3:4":
@@ -26,9 +29,26 @@ func (s *Server) sceneCompositionDraft(ctx context.Context, scene *models.Scene)
 	case "21:9":
 		m.Width, m.Height = 1680, 720
 	}
-	if sceneBrief(scene).Resolution == "480p" {
-		m.Width = int(math.Round(float64(m.Width)*480/720/2)) * 2
-		m.Height = int(math.Round(float64(m.Height)*480/720/2)) * 2
+	res := strings.ToLower(strings.TrimSpace(sceneProduction(scene).Resolution))
+	if res == "" || res == "auto" {
+		if br := strings.ToLower(strings.TrimSpace(sceneBrief(scene).Resolution)); br != "" && br != "auto" {
+			res = br
+		} else {
+			res = strings.ToLower(strings.TrimSpace(s.routes().Setting("default_resolution", "")))
+		}
+	}
+	scaleTarget := 0.0
+	switch res {
+	case "480p":
+		scaleTarget = 480.0 / 720.0
+	case "1080p":
+		scaleTarget = 1080.0 / 720.0
+	case "4k":
+		scaleTarget = 2160.0 / 720.0
+	}
+	if scaleTarget > 0 {
+		m.Width = int(math.Round(float64(m.Width)*scaleTarget/2)) * 2
+		m.Height = int(math.Round(float64(m.Height)*scaleTarget/2)) * 2
 	}
 	paths, _, err := s.compositionSources(*scene.ProjectID)
 	if err != nil {
@@ -304,11 +324,21 @@ func (s *Server) buildScriptCompositionDraftForScenes(ctx context.Context, proje
 			result = draft
 			continue
 		}
-		if result.Width != draft.Width || result.Height != draft.Height {
-			return composition.Manifest{}, 409, fmt.Errorf("scene formats differ; match scene formats before assembling the story")
-		}
+		normalizeAspect := result.Width != draft.Width || result.Height != draft.Height
 		for _, clip := range draft.Clips {
 			clip.Start += result.Duration
+			if normalizeAspect && clip.Adjustments == nil {
+				clip.Adjustments = &composition.Adjustments{
+					Fit:        "cover",
+					Scale:      1,
+					X:          50,
+					Y:          50,
+					Brightness: 1,
+					Contrast:   1,
+					Saturation: 1,
+					Opacity:    1,
+				}
+			}
 			result.Clips = append(result.Clips, clip)
 		}
 		for _, audio := range draft.Audio {

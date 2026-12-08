@@ -35,6 +35,7 @@ type Character struct {
 	VoiceRulesJSON        json.RawMessage `json:"voice_rules_json"`
 	SampleDialogue        string          `json:"sample_dialogue"`
 	ReferenceAssetIDsJSON json.RawMessage `json:"reference_asset_ids_json"`
+	AuthorizedTalent      bool            `json:"authorized_talent"`
 	CreatedAt             time.Time       `json:"created_at"`
 	UpdatedAt             time.Time       `json:"updated_at"`
 }

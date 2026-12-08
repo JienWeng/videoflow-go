@@ -88,6 +88,7 @@ func (s *Server) effectiveProviderKey(name string) (key string, baseURL *string,
 func (s *Server) handleGetAppSettings(w http.ResponseWriter, r *http.Request) {
 	appSettings := map[string]interface{}{
 		"default_aspect_ratio":   "9:16",
+		"default_resolution":     "auto",
 		"default_video_provider": "fal",
 		"default_image_provider": "fal",
 		"default_scene_duration": 5.0,
@@ -159,6 +160,24 @@ func (s *Server) handlePutAppSettings(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Scene duration must be an integer between 1 and 120 seconds", 400)
 			return
 		}
+	}
+	if raw, ok := body["default_resolution"]; ok {
+		value, valid := raw.(string)
+		if !valid {
+			http.Error(w, "default_resolution must be a string", 400)
+			return
+		}
+		trimmed := strings.ToLower(strings.TrimSpace(value))
+		if trimmed == "" {
+			trimmed = "auto"
+		}
+		switch trimmed {
+		case "auto", "480p", "720p", "1080p", "4k":
+		default:
+			http.Error(w, "default_resolution must be auto, 480p, 720p, 1080p, or 4k", 400)
+			return
+		}
+		body["default_resolution"] = trimmed
 	}
 	if raw, ok := body["render_negatives"]; ok {
 		values, valid := raw.([]any)

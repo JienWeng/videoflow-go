@@ -56,8 +56,8 @@ export function missingBriefFields(value: CreativeBrief): string[] {
   for (const [key, label] of Object.entries(fields)) {
     if (!String(record[key] ?? '').trim()) missing.push(label);
   }
-  if (!['9:16', '16:9', '1:1', '3:4', '4:3', '21:9'].includes(value.aspect_ratio)) missing.push('Supported format');
-  if (!['auto', '480p', '720p'].includes(value.resolution)) missing.push('Supported video size');
+  if (!['9:16', '16:9', '1:1', '4:5', '3:4', '4:3', '21:9'].includes(value.aspect_ratio)) missing.push('Supported format');
+  if (!['auto', '480p', '720p', '1080p', '4k'].includes(value.resolution)) missing.push('Supported video size');
   if (!['dialogue', 'narration', 'silent'].includes(value.conversation_mode)) missing.push('Speech choice');
   if (!Number.isInteger(value.scene_count) || value.scene_count < 1 || value.scene_count > 20) {
     missing.push('Scene count (1–20)');

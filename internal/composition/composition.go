@@ -98,6 +98,7 @@ type Clip struct {
 	FadeIn             float64      `json:"fade_in,omitempty"`
 	FadeOut            float64      `json:"fade_out,omitempty"`
 	Muted              bool         `json:"muted,omitempty"`
+	Role               string       `json:"role,omitempty"`
 	Adjustments        *Adjustments `json:"adjustments,omitempty"`
 	HasAudio           bool         `json:"has_audio"`
 	ID                 string       `json:"id"`
@@ -226,6 +227,12 @@ func ValidateManifest(m *Manifest) error {
 			}
 			if c.Volume != nil && !(*c.Volume >= 0 && *c.Volume <= 1) {
 				return fmt.Errorf("clip %s audio volume %.3g must be between 0 and 1", c.ID, *c.Volume)
+			}
+			switch strings.ToLower(strings.TrimSpace(c.Role)) {
+			case "", "dialogue", "voiceover", "sfx", "ambience", "music":
+				c.Role = strings.ToLower(strings.TrimSpace(c.Role))
+			default:
+				return fmt.Errorf("clip %s has unsupported role %q", c.ID, c.Role)
 			}
 			if !(c.FadeIn >= 0 && c.FadeOut >= 0 && c.FadeIn+c.FadeOut <= c.Duration+0.002) {
 				return fmt.Errorf("clip %s fades (fade_in %.3gs + fade_out %.3gs) must be >= 0 and fit within duration %.3gs", c.ID, c.FadeIn, c.FadeOut, c.Duration)
