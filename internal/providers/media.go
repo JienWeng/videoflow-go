@@ -223,6 +223,7 @@ func mediaCatalog(provider, modality string) []Model {
 	}
 	return models
 }
+
 // ValidCustomModelSlug reports whether a user-supplied model ID is syntactically safe for
 // building provider request paths without path traversal or retired-model bypasses.
 func ValidCustomModelSlug(id string) bool {

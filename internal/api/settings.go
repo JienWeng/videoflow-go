@@ -88,17 +88,17 @@ func (s *Server) effectiveProviderKey(name string) (key string, baseURL *string,
 
 func (s *Server) handleGetAppSettings(w http.ResponseWriter, r *http.Request) {
 	appSettings := map[string]interface{}{
-		"default_aspect_ratio":    "9:16",
-		"default_resolution":      "auto",
-		"default_video_provider":  "fal",
-		"default_image_provider":  "fal",
-		"default_scene_duration":  5.0,
-		"dialogue_language":       "English",
-		"self_check_mode":         "balanced",
-		"image_model":             s.cfg.OpenRouterImageModel,
-		"ref_image_model":         s.cfg.OpenRouterImageModel,
-		"video_model":             s.cfg.OpenRouterVideoModel,
-		"render_negatives":        []string{"blurry", "low quality", "distorted", "watermark"},
+		"default_aspect_ratio":     "9:16",
+		"default_resolution":       "auto",
+		"default_video_provider":   "fal",
+		"default_image_provider":   "fal",
+		"default_scene_duration":   5.0,
+		"dialogue_language":        "English",
+		"self_check_mode":          "balanced",
+		"image_model":              s.cfg.OpenRouterImageModel,
+		"ref_image_model":          s.cfg.OpenRouterImageModel,
+		"video_model":              s.cfg.OpenRouterVideoModel,
+		"render_negatives":         []string{"blurry", "low quality", "distorted", "watermark"},
 		"video_fallback_providers": []string{},
 	}
 

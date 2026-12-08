@@ -96,6 +96,7 @@ func (c *BytePlusClient) GetVideo(ctx context.Context, id string) (string, []str
 		return "", nil, fmt.Errorf("unknown BytePlus task status %q", res.Status)
 	}
 }
+
 // CancelVideo requests deletion/cancellation of a BytePlus ModelArk video task.
 func (c *BytePlusClient) CancelVideo(ctx context.Context, id string) error {
 	if id == "" || strings.ContainsAny(id, "/\\?#") {
