@@ -1,7 +1,6 @@
 <script lang="ts">
   import { errorMessage } from '../errors';
   import { onMount } from 'svelte';
-  import ConversationHistory from './ConversationHistory.svelte';
   import SessionReferences from './SessionReferences.svelte';
   import { get, post, put } from '$lib/api';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
@@ -247,13 +246,6 @@
       </DropdownMenu.Content>
     </DropdownMenu.Root>
 
-    <ConversationHistory
-      disabled={busy || !loaded}
-      oncontinue={async id => {
-        await post(`/director/sessions/${encodeURIComponent(id)}/select`, {});
-        await refresh();
-        window.dispatchEvent(new Event('videoflow-session-changed'));
-      }} />
   </div>
 
   {#if loaded && !selected && !error}

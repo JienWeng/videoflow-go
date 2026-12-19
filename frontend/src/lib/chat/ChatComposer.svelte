@@ -620,18 +620,20 @@
                   {...props}
                   type="button"
                   size="sm"
-                  aria-label={`Autonomy mode: ${MODE_LABEL[mode]}. ${MODE_HELP[mode]}`}
-                  title={MODE_HELP[mode]}
-                  class={mode === 'full' ? 'bg-primary text-primary-foreground hover:bg-primary/90' : mode === 'auto' ? 'bg-secondary' : ''}
+                  aria-label={reviewMode ? 'Specialist review mode' : `Autonomy mode: ${MODE_LABEL[mode]}. ${MODE_HELP[mode]}`}
+                  title={reviewMode ? 'Specialist review: feedback only, changes nothing' : MODE_HELP[mode]}
+                  class={!reviewMode && mode === 'full' ? 'bg-primary text-primary-foreground hover:bg-primary/90' : !reviewMode && mode === 'auto' ? 'bg-secondary' : ''}
                 >
-                  {#if mode === 'full'}
+                  {#if reviewMode}
+                    <SearchCheck class="size-3.5" />
+                  {:else if mode === 'full'}
                     <Rocket class="size-3.5" />
                   {:else if mode === 'auto'}
                     <Zap class="size-3.5" />
                   {:else}
                     <Hand class="size-3.5" />
                   {/if}
-                  <span class="max-[380px]:sr-only">{MODE_LABEL[mode]}</span>
+                  <span class="max-[380px]:sr-only">{reviewMode ? 'Review' : MODE_LABEL[mode]}</span>
                   <ChevronDown class="size-3" />
                 </InputGroup.Button>
               {/snippet}
@@ -681,56 +683,34 @@
                   </span>
                 </DropdownMenu.Item>
               {/if}
+              <DropdownMenu.Separator />
+              <DropdownMenu.Item
+                role="menuitemcheckbox"
+                aria-checked={reviewMode}
+                disabled={!specialistSupported}
+                onclick={() => (reviewMode = !reviewMode)}
+                class="items-start py-2"
+              >
+                <span class="flex w-full items-start gap-2">
+                  <span class="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border border-border {reviewMode ? 'bg-primary text-primary-foreground border-primary' : ''}">
+                    {#if reviewMode}<Check class="size-3" />{/if}
+                  </span>
+                  <span class="grid gap-0.5">
+                    <span class="flex items-center gap-1.5 font-medium">
+                      <SearchCheck class="size-3.5" />
+                      Specialist review
+                    </span>
+                    <span class="text-xs leading-snug text-muted-foreground">
+                      {specialistSupported
+                        ? 'Feedback only — makes no changes'
+                        : 'Connect an AI session first'}
+                    </span>
+                  </span>
+                </span>
+              </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Root>
         {/if}
-        <DropdownMenu.Root>
-          <DropdownMenu.Trigger>
-            {#snippet child({ props })}
-              <InputGroup.Button {...props} type="button" size="sm" aria-label="Assistant mode" disabled={busy}>
-                {#if reviewMode}
-                  <SearchCheck class="size-3.5" />
-                {:else}
-                  <MessageSquare class="size-3.5" />
-                {/if}
-                <span class="max-[380px]:sr-only">{reviewMode ? 'Review' : 'Chat'}</span>
-                <ChevronDown class="size-3.5" />
-              </InputGroup.Button>
-            {/snippet}
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Content align="start" side="top" class="w-64 max-w-[calc(100vw-2rem)]">
-            <DropdownMenu.RadioGroup
-              value={reviewMode ? 'specialists' : 'assistant'}
-              onValueChange={value => (reviewMode = value === 'specialists')}
-            >
-              <DropdownMenu.RadioItem value="assistant">
-                <span class="grid">
-                  <span>Chat</span>
-                  <span class="text-xs text-muted-foreground">Plan, change and fix your story</span>
-                </span>
-              </DropdownMenu.RadioItem>
-              <DropdownMenu.RadioItem value="specialists" disabled={!specialistSupported}>
-                <span class="grid">
-                  <span>Specialist review</span>
-                  <span class="text-xs text-muted-foreground">
-                    {specialistSupported
-                      ? 'Get story and continuity feedback; changes nothing'
-                      : 'Needs a connected AI session in AI setup below'}
-                  </span>
-                </span>
-                {#if !specialistSupported}
-                  <span class="ml-auto text-xs text-muted-foreground">Unavailable</span>
-                {/if}
-              </DropdownMenu.RadioItem>
-            </DropdownMenu.RadioGroup>
-            <DropdownMenu.Separator />
-            <DropdownMenu.Item>
-              {#snippet child({ props })}
-                <a {...props} href="/settings#ai">AI setup</a>
-              {/snippet}
-            </DropdownMenu.Item>
-          </DropdownMenu.Content>
-        </DropdownMenu.Root>
         {#if busy}
           <div class="ml-auto flex items-center gap-1">
             {#if input.trim()}

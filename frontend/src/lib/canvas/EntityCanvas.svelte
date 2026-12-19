@@ -744,14 +744,6 @@
         <div class="flex flex-wrap items-center gap-2">
           <span class="mr-auto text-sm font-semibold">Story canvas <span
             class="font-normal text-muted-foreground">{loaded ? `· ${entityNodes.length}` : ''}</span></span>
-          <Button
-            bind:ref={finderButton}
-            variant="ghost"
-            size="sm"
-            aria-label="Find canvas items"
-            aria-expanded={finderOpen}
-            aria-controls="canvas-finder"
-            onclick={()=>{finderOpen=!finderOpen;closeAddMenu();}}><Search class="size-4" />Find</Button>
           <div class="relative" bind:this={addEl}>
             <Button
               variant="ghost"
@@ -821,6 +813,7 @@
           </div>
 
         </div>
+        {#if entityNodes.length > 0}
         <div class="mt-1 flex flex-wrap items-center gap-1 border-t border-border pt-1">
           <Button
             variant="ghost"
@@ -835,7 +828,7 @@
             onclick={autoArrange}
             title="Organize items cleanly by episode and stage"><LayoutGrid class="size-3.5" />Arrange</Button>
           {#if previousLayout}<Button variant="ghost" size="sm" aria-label="Undo arrange" onclick={undoArrange}><Undo2 class="size-3.5" />Undo</Button>{/if}
-          <Button variant="ghost" size="sm" aria-expanded={legendOpen} onclick={()=>legendOpen=!legendOpen}>Guide</Button>
+          <Button variant="ghost" size="sm" aria-expanded={legendOpen} onclick={()=>legendOpen=!legendOpen}>Legend</Button>
           {#if canvasEpisodes.length > 1 && canvasEpisodes.length <= 5}
             <div class="flex flex-wrap items-center gap-0.5 rounded-md border border-border/70 bg-muted/30 p-0.5" role="group" aria-label="Filter by episode">
               <button
@@ -895,6 +888,7 @@
             Clean wires
           </button>
         </div>
+        {/if}
 
         {#if graphError}<div
           role="alert"

@@ -453,7 +453,7 @@
         role="alert"
         class="absolute inset-x-4 top-20 rounded-xl border border-destructive bg-background p-4 text-sm"><p>Could not load your story.</p><p
           class="mt-1 text-xs text-muted-foreground">{error}</p><Button variant="outline" class="mt-3" onclick={refresh}>Retry</Button></div>
-      {:else if nodeCount===0}<div
+      {:else if nodeCount===0 && !showWorkbench}<div
         class="pointer-events-none absolute inset-0 flex items-center justify-center p-5"><div
         class="pointer-events-auto max-w-sm text-center"><h2
         class="text-sm font-medium text-muted-foreground">Your story starts here</h2><p
