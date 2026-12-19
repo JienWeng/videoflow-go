@@ -2425,14 +2425,16 @@
         class="text-sm text-muted-foreground">Choose a session above, or set up Codex, Claude Code or Gemini (AGY) to start planning.</p><Button
         variant="outline" href="/settings#ai">Open AI setup</Button></div>
       {:else if isEmpty}
-        <div class="flex flex-col gap-4 py-3">
-          <h3 class="text-lg font-semibold">{editing?'Shape your edit':selected?`Let’s work on ${selected.label}`:'Start with an idea'}</h3>
-          <p class="text-sm leading-relaxed text-muted-foreground">{editing
-              ? 'Select a clip, describe a change, then apply the proposal.'
-              : selected
-                ? 'Describe a change. You’ll review it before it runs.'
-                : 'What story would you like to tell?'}</p>
-          <div class="flex flex-wrap gap-2" aria-label="Conversation starters">
+        <div class="my-auto flex flex-col items-center justify-center gap-5 px-4 py-12 text-center">
+          <div class="space-y-1.5">
+            <h3 class="text-lg font-semibold tracking-tight">{editing ? 'Shape your edit' : selected ? `Edit ${selected.label}` : 'What video are we making?'}</h3>
+            <p class="max-w-xs text-sm text-muted-foreground">{editing
+                ? 'Select a clip and describe what to change.'
+                : selected
+                  ? 'Describe your change — you’ll review it first.'
+                  : 'Describe an idea, paste a script, or pick a quick start.'}</p>
+          </div>
+          <div class="flex flex-wrap justify-center gap-2" aria-label="Conversation starters">
             {#each editing
                 ? [
                     { title: 'Tighten the opening', prompt: 'Shorten the opening while keeping the story clear.' },
@@ -2454,14 +2456,14 @@
                       }
                     ]
                   : [
-                      { title: 'Build a story', prompt: 'Help me plan a story about ' },
-                      { title: 'Plan the storyboard', prompt: 'Help me plan storyboard shots for ' },
-                      { title: 'Develop a character', prompt: 'Help me develop a character who ' }
+                      { title: 'Write a story', prompt: 'Help me plan a story about ' },
+                      { title: 'Plan scenes & shots', prompt: 'Help me plan storyboard shots for ' },
+                      { title: 'Create a character', prompt: 'Help me develop a character who ' }
                     ] as starter}
               <button
                 type="button"
-                class="min-h-10 rounded-lg border border-border px-3 py-2 text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                onclick={()=>reusePrompt(starter.prompt)}>{starter.title}</button>
+                class="rounded-xl border border-border/70 bg-muted/30 px-3.5 py-2 text-sm text-foreground/90 transition-colors hover:border-border hover:bg-muted/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                onclick={() => reusePrompt(starter.prompt)}>{starter.title}</button>
             {/each}
           </div>
         </div>

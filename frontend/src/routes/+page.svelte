@@ -527,35 +527,31 @@
             id="assistant-move-help"
             class="sr-only">Drag to float and move, or use arrow keys. Hold Shift for larger moves. Home and End move to workspace corners.</span>
         <div class="min-w-0 flex-1"><SessionSelector minimal /></div>
-        <Button
-          variant={hideChatExtras?'secondary':'ghost'}
-          size="icon"
-          class="size-9 shrink-0"
-          aria-pressed={hideChatExtras}
-          aria-label={hideChatExtras?'Show chat helpers':'Clean chat: hide helpers & collapse older cards'}
-          title={hideChatExtras?'Show helper chips & project notes':'Clean chat: hide helper chips & collapse old cards'}
-          onclick={toggleCleanChat}>{#if hideChatExtras}<Eye class="size-4" />{:else}<EyeOff class="size-4" />{/if}</Button>
-        <Button
-          variant={chatFocus?'secondary':'ghost'}
-          size="icon"
-          class="hidden size-9 shrink-0 md:inline-flex"
-          aria-pressed={chatFocus}
-          aria-label={chatFocus?'Exit full-width chat':'Expand chat to full workspace'}
-          title={chatFocus?'Exit full-width chat (Esc)':'Full-width focus chat'}
-          onclick={toggleChatFocus}>{#if chatFocus}<Shrink class="size-4" />{:else}<Expand class="size-4" />{/if}</Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          class="hidden size-9 shrink-0 {!chatFocus?'md:inline-flex':''}"
-          aria-label={windowMode==='docked'?'Float assistant':'Dock assistant to right'}
-          title={windowMode==='docked'?'Float assistant window':'Dock assistant to the right side'}
-          onclick={toggleWindowMode}>{#if windowMode==='floating'}<PanelRight class="size-4" />{:else}<PanelsTopLeft class="size-4" />{/if}</Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          class="hidden size-9 shrink-0 {!chatFocus?'md:inline-flex':''}"
-          aria-label={panelExpanded?'Restore assistant size':'Expand assistant'}
-          onclick={togglePanelSize}>{#if panelExpanded}<Minimize2 class="size-4" />{:else}<Maximize2 class="size-4" />{/if}</Button>
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger>
+            {#snippet child({ props })}
+              <Button {...props} variant="ghost" size="icon" class="size-9 shrink-0 text-muted-foreground hover:text-foreground" aria-label="View options" title="View options">
+                <MoreHorizontal class="size-4" />
+              </Button>
+            {/snippet}
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Content align="end" class="w-48 rounded-xl p-1">
+            <DropdownMenu.Item onclick={toggleCleanChat} class="gap-2 rounded-lg text-xs">
+              {#if hideChatExtras}<Eye class="size-3.5 text-muted-foreground" />Show chat helpers{:else}<EyeOff class="size-3.5 text-muted-foreground" />Clean view{/if}
+            </DropdownMenu.Item>
+            <DropdownMenu.Item onclick={toggleChatFocus} class="hidden gap-2 rounded-lg text-xs md:flex">
+              {#if chatFocus}<Shrink class="size-3.5 text-muted-foreground" />Exit full screen{:else}<Expand class="size-3.5 text-muted-foreground" />Full screen{/if}
+            </DropdownMenu.Item>
+            {#if !chatFocus}
+              <DropdownMenu.Item onclick={toggleWindowMode} class="hidden gap-2 rounded-lg text-xs md:flex">
+                {#if windowMode === 'floating'}<PanelRight class="size-3.5 text-muted-foreground" />Dock to right{:else}<PanelsTopLeft class="size-3.5 text-muted-foreground" />Float window{/if}
+              </DropdownMenu.Item>
+              <DropdownMenu.Item onclick={togglePanelSize} class="hidden gap-2 rounded-lg text-xs md:flex">
+                {#if panelExpanded}<Minimize2 class="size-3.5 text-muted-foreground" />Normal width{:else}<Maximize2 class="size-3.5 text-muted-foreground" />Wider panel{/if}
+              </DropdownMenu.Item>
+            {/if}
+          </DropdownMenu.Content>
+        </DropdownMenu.Root>
         <Button
           variant="ghost"
           size="icon"

@@ -25,7 +25,7 @@ func (s *Server) registerDirectorEnsureRoute() {
 		// An engine counts as connected unless its CLI clearly says it is signed out.
 		connected := map[string]bool{}
 		preferred := ""
-		engines := []string{"claude", "codex", "agy"}
+		engines := []string{"agy", "claude", "codex"}
 		okEngine := make([]bool, len(engines))
 		var wg sync.WaitGroup
 		for i, name := range engines {

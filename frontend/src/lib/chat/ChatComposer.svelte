@@ -51,7 +51,7 @@
     focusId?: string;
   }
 
-  const MODE_LABEL: Record<ChatMode, string> = { manual: 'Manual', auto: 'Auto · Review', full: 'Full auto' };
+  const MODE_LABEL: Record<ChatMode, string> = { manual: 'Manual', auto: 'Auto', full: 'Full auto' };
   const MODE_HELP: Record<ChatMode, string> = {
     manual: 'Manual: every step waits for your click (planning, images, BG & video).',
     auto: 'Auto · Review images first: AI runs free edits and visual prep with 1-click Undo, then pauses before video credits or deletes.',
@@ -517,7 +517,7 @@
             ? `What should change in ${selected.label}?`
             : attachments.length
               ? 'What should I do with this? e.g. “write a scene about him”'
-              : 'Tell me your idea… (@ to tag scene/character/asset, paste media or link)'}
+              : 'Describe your video idea…'}
         onpaste={oncomposerPaste}
         onkeydown={e => {
           if (mentionsOpen) {

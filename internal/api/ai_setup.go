@@ -50,7 +50,7 @@ func (s *Server) handleAISetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Assistant: the conversation selected in this project. Check all three engines in parallel.
-	engineNames := []string{"claude", "codex", "agy"}
+	engineNames := []string{"agy", "claude", "codex"}
 	engineReady := make([]bool, len(engineNames))
 	engineSignedOut := make([]bool, len(engineNames))
 	var wg sync.WaitGroup

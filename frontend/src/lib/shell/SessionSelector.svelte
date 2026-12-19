@@ -17,7 +17,7 @@
   let sessions: DirectorSession[] = $state([]),
     engines: DirectorStatus['engines'] = $state([]),
     selected = $state(''),
-    engine = $state('codex'),
+    engine = $state('agy'),
     title = $state(''),
     menuOpen = $state(false),
     referencesOpen = $state(false),
