@@ -4,7 +4,7 @@
   import { replaceState } from '$app/navigation';
   import { get } from '$lib/api';
   import { subscribeJobs } from '$lib/sse';
-  import { Users, Images, MapPin } from '@lucide/svelte';
+  import { Users, Images, MapPin, Mic } from '@lucide/svelte';
   import CharacterLibrary from './CharacterLibrary.svelte';
   import LocationLibrary from './LocationLibrary.svelte';
   import AssetLibrary from './AssetLibrary.svelte';
@@ -112,16 +112,16 @@
 </script>
 <svelte:head><title>Library · VideoFlow</title></svelte:head>
 <div class="mx-auto min-h-full w-full max-w-[1600px]">
- <header class="px-4 pt-6 sm:px-8 sm:pt-8"><div class="mb-6"><h1
-   class="text-2xl font-semibold tracking-tight">Library</h1>{#if projectName}<p class="mt-1 text-sm text-muted-foreground">{projectName}</p>{/if}</div>
- <div role="tablist" aria-label="Library collections" class="flex gap-5 border-b border-border">
+ <header class="px-4 pt-6 sm:px-8 sm:pt-8"><div class="mb-5 space-y-1"><h1
+   class="text-2xl font-semibold tracking-tight">Library</h1><p class="text-sm text-muted-foreground">Characters, backgrounds, voices, and uploaded media{projectName ? ` for ${projectName}` : ''}.</p></div>
+ <div role="tablist" aria-label="Library collections" class="flex flex-wrap items-center gap-1.5 border-b border-border/70 pb-3">
  {#each ['characters','locations','media'] as value}{@const count=value==='characters'?characterCount:value==='locations'?locationCount:mediaCount}<button
    id={prefix+'-'+value}
    role="tab"
    aria-selected={tab===value}
    aria-controls={prefix+'-panel-'+value}
    tabindex={tab===value?0:-1}
-   class="flex min-h-12 items-center gap-2 border-b-2 px-1 pb-3 text-sm {tab===value?'border-primary font-semibold':'border-transparent text-muted-foreground hover:text-foreground'}"
+   class="flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm transition-colors {tab===value?'bg-accent font-medium text-foreground shadow-xs':'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}"
    onclick={()=>select(value)}
    onkeydown={e => {
      if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
@@ -136,6 +136,7 @@
    }}>{#if value==='characters'}<Users class="size-4"/>{:else if value==='locations'}<MapPin class="size-4"/>{:else}<Images
      class="size-4"/>{/if}{value==='characters'?'Characters':value==='locations'?'Backgrounds':'Media'}{#if count!==null}<span
      class="rounded-md bg-muted px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground">{count}</span>{/if}</button>{/each}
+ <a href="/voices" class="flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"><Mic class="size-4" />Voices</a>
  </div></header>
  <div
    role="tabpanel"

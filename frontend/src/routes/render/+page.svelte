@@ -450,21 +450,45 @@
 
 <div class="flex h-full flex-col">
   <!-- Page header -->
-  <div class="shrink-0 px-6 pt-6 pb-4">
+  <div class="shrink-0 px-6 pt-6 pb-4 sm:px-8">
     <div class="flex flex-wrap items-start justify-between gap-3">
-      <div><h1 class="text-lg font-semibold">Videos</h1><p
-        class="mt-0.5 text-sm text-muted-foreground">Your scene videos and edited exports. Watch, download, or combine them in the editor.</p></div>
-      <div class="flex flex-wrap gap-2">{#if failedCount}<Button
-        variant="outline"
-        disabled={clearing}
-        onclick={clearFailed}>{clearing ? 'Clearing…' : `Clear ${failedCount} failed`}</Button>{/if}<Button
-          variant="outline"
-          disabled={approving}
-          title="Approve every finished clip whose checks passed. The final video renders only from approved clips."
-          onclick={approveAll}><CheckCheck class="size-4" />{approving ? 'Approving…' : 'Approve all passed clips'}</Button><Button
-          variant="ghost" href="/voices">Voices</Button><Button href={editHref}><Clapperboard class="size-4" />Edit & combine</Button></div>
+      <div class="space-y-1">
+        <h1 class="text-2xl font-semibold tracking-tight">Videos</h1>
+        <p class="text-sm text-muted-foreground">Scene clips and final exports. Watch, download, or combine them in the editor.</p>
+      </div>
+      {#if failedCount || groups.length > 0 || editedVideos.length > 0}
+        <div class="flex flex-wrap gap-2">
+          {#if failedCount}
+            <Button variant="outline" disabled={clearing} onclick={clearFailed}>{clearing ? 'Clearing…' : `Clear ${failedCount} failed`}</Button>
+          {/if}
+          {#if groups.length > 0 || editedVideos.length > 0}
+            <Button
+              variant="outline"
+              disabled={approving}
+              title="Approve every finished clip whose checks passed. The final video renders only from approved clips."
+              onclick={approveAll}><CheckCheck class="size-4" />{approving ? 'Approving…' : 'Approve all passed'}</Button>
+            <Button href={editHref}><Clapperboard class="size-4" />Edit & combine</Button>
+          {/if}
+        </div>
+      {/if}
     </div>
   </div>
+  {#if loaded && !error && groups.length === 0 && editedVideos.length === 0}
+    <div class="flex flex-1 items-center justify-center border-t border-border/70 p-6">
+      <div class="w-full max-w-md rounded-xl border border-border/70 bg-card p-8 text-center shadow-xs">
+        <div class="mx-auto mb-3 flex size-11 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+          <Clapperboard class="size-5" />
+        </div>
+        <h2 class="text-base font-semibold">No videos yet</h2>
+        <p class="mt-1.5 text-sm text-muted-foreground">
+          Describe a story in Studio or render a scene — finished clips and exports will appear here.
+        </p>
+        <div class="mt-5 flex justify-center">
+          <Button href="/">Open Studio</Button>
+        </div>
+      </div>
+    </div>
+  {:else}
   <PaneGroup direction="horizontal" class="flex-1 min-h-0 border-t border-border">
     <!-- LEFT: scenes with render activity (the monitor) -->
     <Pane defaultSize={28} minSize={20} class="min-w-0">
@@ -834,6 +858,7 @@
       </div>
     </Pane>
   </PaneGroup>
+  {/if}
 </div>
 
 <Dialog.Root open={pendingAction !== null} onOpenChange={open => !open && !actionBusy && (pendingAction = null)}>
