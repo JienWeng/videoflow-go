@@ -5,7 +5,7 @@ This guide describes the provider architecture on current source.
 | Task | Fresh-install default | Other supported providers |
 | --- | --- | --- |
 | Story, chat, shot/prompt writing, self-check QA, AI edit | Selected local Claude Code / Codex session | Switch session / engine in Studio |
-| Vision / style-reference analysis | OpenRouter | Named OpenRouter connections |
+| Vision / style-reference analysis | Active local AI session (`Codex`, `Claude Code`, or `Gemini (AGY)`) | Built into the active Studio session |
 | Audio listening (caption word timing) | OpenAI (`whisper-1`) or Google Gemini (`gemini-3.5-transcribe`) | Whichever configured key is present |
 | Characters, props, locations, storyboards | Codex built-in `image_gen` when a Codex session is active | OpenAI Images, Google Gemini (Nano Banana), fal.ai, OpenRouter |
 | Scene/shot video | fal.ai (`bytedance/seedance-2.0/fast/...`) | BytePlus ModelArk, Google Gemini Omni Flash, ArgoLink (`seedance-2.0` / `2.5`), OpenRouter |
@@ -332,6 +332,4 @@ transcription accuracy, and that they cannot be combined with a vocabulary
 hint, so none is sent. It costs about $0.005 per minute of audio (Google's
 estimate of $0.003 in plus $0.002 out).
 
-Looking at pictures still uses OpenRouter. The picture checks rely on
-OpenRouter's structured answers, so moving them to Gemini would need a separate
-change.
+Looking at pictures uses the active local AI session (`Codex`, `Claude Code`, or `Gemini (AGY)`), so no separate OpenRouter vision key is required.

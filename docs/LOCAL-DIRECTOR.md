@@ -1,6 +1,6 @@
 # Local director, voices and editing
 
-Current source routes all planning and writing through your selected local **Codex**, **Claude Code** or **Gemini (AGY)** (`agy`) session. OpenRouter remains the vision/transcription route. fal.ai is the default new image/video route; BytePlus direct video remains selectable. Older published v0.3.2 packages do not contain this integration.
+Current source routes planning, writing, and vision through your selected local **Codex**, **Claude Code** or **Gemini (AGY)** (`agy`) session, and audio transcription through OpenAI (`whisper-1`) or Google Gemini (`gemini-3.5-transcribe`). fal.ai is the default new image/video route; BytePlus direct video remains selectable. Older published v0.3.2 packages do not contain this integration.
 
 ## Set up the local engine
 

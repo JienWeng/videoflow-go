@@ -13,7 +13,7 @@ Start by identifying the stage that failed. Keep the project, scene, operation, 
 | Model/key error | Check the exact agent assignment, provider key, account access, and model ID; test the selected model |
 | Saved key seems impossible to clear | A saved override may fall back to `.env`; clear that source and restart if disconnection is intended |
 | JSON/schema validation fails | Try an output mode supported by the model and inspect its response; a successful key check is not a schema check |
-| OpenRouter fails despite a working test | Vision, image, and video use separate requests; check the configured model's limits and credentials |
+| OpenRouter fails despite a working test | Image and video use separate requests; check the configured model's limits and credentials |
 | Provider selection fails | Choose a configured provider under **Settings → AI setup** (`fal`, `gemini`, `byteplus`, `argolink`, `openrouter`) and verify its key in **AI connections** |
 | Video generated remotely but download fails | Check the OpenRouter render job and local disk/storage errors before resubmitting; retrieval uses the authenticated content endpoint |
 | Too many references, unsupported resolution, or duration error | Open the selected route in Settings → Engines, check its displayed model limits and VideoFlow reference cap, then choose a supported value or reduce references before retrying |
@@ -23,7 +23,7 @@ Start by identifying the stage that failed. Keep the project, scene, operation, 
 | Narrated mode has no narration | A narration-specific stage is not implemented; write and review narration manually |
 | Wrong project label/data | Refresh after switching; do not switch while background work runs or mix projects across tabs |
 | Missing thumbnail or QA | Install FFmpeg and configure a vision-capable QA model; successful render does not guarantee successful QA |
-| Captions fail | Confirm speech exists, FFmpeg has libass, OpenRouter credits and the chosen Whisper model supports verbose JSON timestamps, and timings are valid |
+| Captions fail | Confirm speech exists, FFmpeg has libass, your OpenAI (`whisper-1`) or Google Gemini (`gemini-3.5-transcribe`) key is configured, and timings are valid |
 | Chinese captions show boxes | Install the Noto CJK font in `storage/fonts/` |
 | Custom storage path has broken previews | The frontend currently assumes `storage/` in paths; use the default until URL mapping is fixed |
 | Backend restart interrupted creation | Inspect saved intermediate work; orchestration operations do not resume automatically |

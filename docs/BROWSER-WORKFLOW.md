@@ -26,7 +26,7 @@ Drag the assistant header or grip to undock and move it. Float assistant also op
 
 Local verification uses mocked provider responses plus real FFmpeg. Actual model fidelity, current model availability and the deployed server/browser still require a small, budgeted live check. The SaaS repositories and their cloud deployment are separate from this local workflow.
 
-Provider setup, supported model profiles and legacy migration are in [PROVIDERS.md](PROVIDERS.md). Current source defaults new media routes to fal.ai, keeps OpenRouter text/vision/transcription, and offers direct BytePlus video. Existing explicit OpenRouter selections stay intact.
+Provider setup, supported model profiles and legacy migration are in [PROVIDERS.md](PROVIDERS.md). Current source defaults new media routes to fal.ai, uses your local AI session (Codex, Claude Code, or Gemini AGY) for planning/writing/vision, uses OpenAI or Google Gemini for audio transcription, and offers direct BytePlus video. Existing explicit OpenRouter selections stay intact.
 
 ## Contextual tools
 

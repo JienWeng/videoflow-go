@@ -7,9 +7,9 @@ VideoFlow — start here
    On Linux, mark Start VideoFlow.sh as executable and run it.
    Keep the app's terminal window open while using VideoFlow.
 3. The app opens your browser at http://127.0.0.1:8000.
-4. Open Settings and configure fal.ai for default images/video and OpenRouter
-   for vision/transcription. Install and sign in to Codex, Claude Code, or Gemini (AGY) for
-   text planning; choose an AI session in Studio. BytePlus video is optional.
+4. Open Settings and configure fal.ai (or Gemini/BytePlus/OpenRouter) for images/video,
+   and OpenAI or Google Gemini for audio transcription. Install and sign in to Codex,
+   Claude Code, or Gemini (AGY) for planning, writing, and vision; choose an AI session in Studio. BytePlus video is optional.
    Check configuration is not a paid generation/access test. See PROVIDERS.md.
    You need credits with the selected providers. AI generation costs money.
 5. Create a project and generate your video.
@@ -28,8 +28,8 @@ Back up that user data folder. It contains your saved API key; keep it private.
 
 Everything needed for local media processing is included
 FFmpeg, FFprobe and a caption font are bundled. You do not need to install
-Go, Node.js, Python or FFmpeg separately. Transcription still sends extracted
-audio to OpenRouter and needs your key, credits and internet connection.
+Go, Node.js, Python or FFmpeg separately. Transcription sends extracted
+audio to OpenAI (`whisper-1`) or Google Gemini (`gemini-3.5-transcribe`) and needs a saved key.
 License texts are in licenses/; matching media source code is in media-sources.zip.
 
 This preview is not code-signed. macOS may show a security prompt.

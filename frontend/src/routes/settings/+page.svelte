@@ -449,8 +449,7 @@
   };
   let engineCatalogs = $state<Record<string, string[]>>({
     image: ['openai/gpt-image-2'],
-    video: ['google/veo-3.1-lite'],
-    vision: ['qwen/qwen3-vl-30b-a3b-instruct']
+    video: ['google/veo-3.1-lite']
   });
   let videoCapabilities = $state<VideoCapability[]>([]);
   let catalogError = $state('');
@@ -464,8 +463,8 @@
     catalogBusy = true;
     const failures: string[] = [];
     await Promise.all(
-      ['image', 'video', 'vision'].map(async modality => {
-        const provider = modality === 'image' ? imageProvider : modality === 'video' ? videoProvider : 'openrouter';
+      ['image', 'video'].map(async modality => {
+        const provider = modality === 'image' ? imageProvider : videoProvider;
         if (provider === 'openrouter' && !provCfg.openrouter?.configured) {
           if (sequence === catalogSequence) engineCatalogs = { ...engineCatalogs, [modality]: [] };
           return;
