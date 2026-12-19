@@ -295,59 +295,66 @@
   </div>
 {/snippet}
 
-<div class="report print-area mx-auto w-full max-w-6xl p-4 sm:p-6">
-  <header class="grid gap-4 border-b border-border pb-5">
+<div class="report print-area w-full max-w-4xl p-4 sm:p-8">
+  <header class="grid gap-4 border-b border-border/70 pb-5">
     <div class="flex flex-wrap items-start justify-between gap-3">
-      <div class="grid gap-1">
-        <p class="text-xs font-medium uppercase tracking-wide text-muted-foreground">Cost report</p>
-        <h1 class="text-2xl font-semibold">{title}</h1>
+      <div class="space-y-1">
+        <h1 class="text-2xl font-semibold tracking-tight">Costs</h1>
+        <p class="text-sm text-muted-foreground">{title}{range ? ` · ${range}` : ''}</p>
       </div>
-      <div class="no-print flex flex-wrap gap-2">
+      <div class="no-print flex flex-wrap items-center gap-2">
+        {#if data}
+          <select
+            aria-label="Project scope"
+            class="h-9 rounded-lg border border-border/70 bg-background px-2.5 text-sm font-normal"
+            bind:value={scope}
+            onchange={clear}>
+            <option value="project">{data.project_names[data.project_id] ?? 'This project'}</option>
+            <option value="all">All projects</option>
+          </select>
+          <select
+            aria-label="Time period"
+            class="h-9 rounded-lg border border-border/70 bg-background px-2.5 text-sm font-normal"
+            bind:value={period}
+            onchange={() => (day = '')}>
+            <option value="all">All time</option>
+            <option value="30">Last 30 days</option>
+            <option value="7">Last 7 days</option>
+          </select>
+        {/if}
         <Button
           variant="outline"
           size="sm"
           disabled={!rows.length}
           title={!rows.length ? 'No charges in the current view to download' : undefined}
-          onclick={exportCSV}><Download class="size-4" />Download CSV</Button>
-        <Button variant="outline" size="sm" onclick={() => window.print()}><Printer class="size-4" />Print or save as PDF</Button>
+          onclick={exportCSV}><Download class="size-4" />CSV</Button>
+        <Button variant="outline" size="sm" onclick={() => window.print()}><Printer class="size-4" />PDF</Button>
         <Button
           variant="ghost"
-          size="sm"
+          size="icon-sm"
           disabled={loading}
           onclick={() => load()}
           aria-label="Refresh the report"><RefreshCw class="size-4 {loading ? 'animate-spin motion-reduce:animate-none' : ''}" /></Button>
       </div>
     </div>
     {#if data}
-      <dl class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-4">
+      <dl class="hidden grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-4 print:grid">
         <div><dt class="text-xs text-muted-foreground">Covers</dt><dd>{range || 'No charges yet'}</dd></div>
         <div><dt
           class="text-xs text-muted-foreground">Generated</dt><dd>{new Date(data.generated_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</dd></div>
         <div><dt class="text-xs text-muted-foreground">Prepared by</dt><dd>VideoFlow, from its own record of every paid request</dd></div>
         <div><dt class="text-xs text-muted-foreground">Currency</dt><dd>US dollars, at each service's list price</dd></div>
       </dl>
-      <div class="no-print flex flex-wrap items-end gap-3">
-        <label class="grid gap-1 text-xs font-medium">Show
-          <select class="h-9 rounded-md border border-input bg-background px-2 text-sm font-normal" bind:value={scope} onchange={clear}>
-            <option value="project">{data.project_names[data.project_id] ?? 'This project'}</option><option value="all">All projects</option>
-          </select>
-        </label>
-        <label class="grid gap-1 text-xs font-medium">Period
-          <select class="h-9 rounded-md border border-input bg-background px-2 text-sm font-normal" bind:value={period} onchange={() => (day = '')}>
-            <option value="all">All time</option><option value="30">Last 30 days</option><option value="7">Last 7 days</option>
-          </select>
-        </label>
-        {#if filtered}
-          <div class="flex flex-wrap items-center gap-2 pb-1">
-            <span class="text-xs text-muted-foreground">Filtered to</span>
-            {#if day}<Badge variant="secondary">{shortDay(day)}</Badge>{/if}
-            {#if kind}<Badge variant="secondary">{kinds[kind] ?? kind}</Badge>{/if}
-            {#if service}<Badge variant="secondary">{serviceName(service)}</Badge>{/if}
-            {#if group}<Badge variant="secondary">{groupName(group)}</Badge>{/if}
-            <Button variant="ghost" size="sm" onclick={clear}><X class="size-4" />Clear filters</Button>
-          </div>
-        {/if}
-      </div>
+      {#if filtered}
+        <div class="no-print flex flex-wrap items-center gap-2">
+          <span class="text-xs text-muted-foreground">Filtered to</span>
+          {#if day}<Badge variant="secondary">{shortDay(day)}</Badge>{/if}
+          {#if kind}<Badge variant="secondary">{kinds[kind] ?? kind}</Badge>{/if}
+          {#if service}<Badge variant="secondary">{serviceName(service)}</Badge>{/if}
+          {#if group}<Badge variant="secondary">{groupName(group)}</Badge>{/if}
+          <Button variant="ghost" size="sm" onclick={clear}><X class="size-4" />Clear filters</Button>
+        </div>
+      {/if}
     {/if}
   </header>
 
@@ -359,17 +366,9 @@
   {:else if !data}
     <div class="mt-6 grid gap-4"><Skeleton class="h-28 w-full" /><Skeleton class="h-56 w-full" /></div>
   {:else}
-    <div class="mt-6 grid gap-8 lg:grid-cols-[11rem_minmax(0,1fr)]">
-      <nav aria-label="Report sections" class="no-print hidden content-start gap-1 self-start text-sm lg:sticky lg:top-6 lg:grid">
-        <p class="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Contents</p>
-        {#each sections as [id, name]}<a
-          class="rounded-md px-2 py-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-          href={'#' + id}>{name}</a>{/each}
-      </nav>
-
-      <div class="grid min-w-0 gap-10">
-        <section id="summary" class="grid scroll-mt-6 gap-4" aria-labelledby="summary-h">
-          <h2 id="summary-h" class="text-lg font-semibold">Summary</h2>
+    <div class="mt-6 grid min-w-0 gap-5">
+        <section id="summary" class="grid scroll-mt-6 gap-4 rounded-xl border border-border/70 bg-card p-5" aria-labelledby="summary-h">
+          <h2 id="summary-h" class="text-base font-semibold">Summary</h2>
           <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div class="rounded-lg border border-border p-4"><p
               class="text-xs text-muted-foreground">Total spent</p><p
@@ -398,7 +397,8 @@
           {/if}
         </section>
 
-        <section id="over-time" class="grid scroll-mt-6 gap-3" aria-labelledby="time-h">
+        {#if paid.length > 0 || filtered}
+        <section id="over-time" class="grid scroll-mt-6 gap-3 rounded-xl border border-border/70 bg-card p-5" aria-labelledby="time-h">
           <div><h2 id="time-h" class="text-lg font-semibold">Spend over time</h2><p
             class="text-sm text-muted-foreground">Dollars spent each day. Click a day to see only its charges.</p></div>
           {#if byDay.length === 0}
@@ -437,7 +437,7 @@
           {/if}
         </section>
 
-        <section id="breakdown" class="grid scroll-mt-6 gap-4" aria-labelledby="break-h">
+        <section id="breakdown" class="grid scroll-mt-6 gap-4 rounded-xl border border-border/70 bg-card p-5" aria-labelledby="break-h">
           <div><h2 id="break-h" class="text-lg font-semibold">Where the money went</h2><p
             class="text-sm text-muted-foreground">Click any bar to narrow the whole report to it. Click it again to undo.</p></div>
           <div class="grid gap-8 lg:grid-cols-3">
@@ -462,7 +462,7 @@
           {/if}
         </section>
 
-        <section id="charges" class="grid scroll-mt-6 gap-3" aria-labelledby="charges-h">
+        <section id="charges" class="grid scroll-mt-6 gap-3 rounded-xl border border-border/70 bg-card p-5" aria-labelledby="charges-h">
           <div class="flex flex-wrap items-end justify-between gap-2">
             <div><h2 id="charges-h" class="text-lg font-semibold">Every charge</h2><p
               class="text-sm text-muted-foreground">{rows.length} {rows.length === 1 ? 'row' : 'rows'}{filtered ? ' with the current filters' : ''} · {usd(total)} paid</p></div>
@@ -498,20 +498,26 @@
           {/if}
         </section>
 
-        <section id="no-charge" class="grid scroll-mt-6 gap-3" aria-labelledby="free-h">
-          <div><h2 id="free-h" class="text-lg font-semibold">No extra charge</h2><p
-            class="text-sm text-muted-foreground">Work in the open project covered by your Claude Code, Codex or Gemini (AGY) account, so nothing is billed per use.</p></div>
-          {#if data.included.length}
-            <ul class="grid gap-1 text-sm">{#each data.included as g (g.key)}<li
-              class="flex justify-between gap-4 border-b border-border py-2"><span>{g.label}</span><span
-              class="tabular-nums text-muted-foreground">{g.count}</span></li>{/each}</ul>
-          {:else}<p class="text-sm text-muted-foreground">Nothing yet.</p>{/if}
-        </section>
+        {/if}
 
-        <div id="services" class="no-print scroll-mt-6 border-t border-border pt-8"><VideoServices /></div>
+        <details id="no-charge" class="rounded-xl border border-border/70 bg-card px-5 py-1">
+          <summary class="cursor-pointer py-3 text-sm font-medium text-muted-foreground hover:text-foreground">Included with AI session ({data.included.length})</summary>
+          <div class="grid gap-3 pb-4 pt-1">
+            <p class="text-sm text-muted-foreground">Work covered by your Claude Code, Codex, or Gemini (AGY) account — not billed per use.</p>
+            {#if data.included.length}
+              <ul class="grid gap-1 text-sm">{#each data.included as g (g.key)}<li
+                class="flex justify-between gap-4 border-b border-border/60 py-2 last:border-b-0"><span>{g.label}</span><span
+                class="tabular-nums text-muted-foreground">{g.count}</span></li>{/each}</ul>
+            {:else}<p class="text-sm text-muted-foreground">Nothing yet.</p>{/if}
+          </div>
+        </details>
+
+        <details id="services" class="no-print rounded-xl border border-border/70 bg-card px-5 py-1">
+          <summary class="cursor-pointer py-3 text-sm font-medium text-muted-foreground hover:text-foreground">Video service prices</summary>
+          <div class="pb-4 pt-1"><VideoServices /></div>
+        </details>
 
         <p class="text-xs text-muted-foreground">Amounts are worked out from each service's published price and what was made. Your invoice can differ slightly through discounts, tax or price changes.</p>
-      </div>
     </div>
   {/if}
 </div>
