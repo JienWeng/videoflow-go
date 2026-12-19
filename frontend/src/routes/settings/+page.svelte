@@ -547,9 +547,10 @@
 
 <svelte:head><title>Settings · VideoFlow</title></svelte:head>
 
-<div class="settings-page mx-auto max-w-6xl p-4 sm:p-8">
-  <div class="mb-4">
+<div class="settings-page mx-auto max-w-5xl p-4 sm:p-8">
+  <div class="mb-6 space-y-1">
     <h1 class="text-2xl font-semibold tracking-tight">Settings</h1>
+    <p class="text-sm text-muted-foreground">Configure AI models, provider keys, and studio defaults.</p>
   </div>
 
   {#if error}
@@ -578,38 +579,33 @@
         class="h-40 w-full motion-reduce:animate-none" /></div>
     </div>
   {:else if !error}
-    <div class="grid gap-6 md:grid-cols-[200px_minmax(0,1fr)]">
-      <nav aria-label="Settings sections" class="grid grid-cols-2 gap-2 self-start md:sticky md:top-8 md:block md:space-y-2">
+    <div class="grid gap-8 md:grid-cols-[220px_minmax(0,1fr)]">
+      <nav aria-label="Settings sections" class="grid grid-cols-2 gap-1.5 self-start md:sticky md:top-8 md:block md:space-y-1">
         {#each [
-            { id: 'ai', label: 'AI setup', hint: 'Which AI does each job' },
-            { id: 'general', label: 'General', hint: 'Video defaults & appearance' },
-            { id: 'connections', label: 'AI connections', hint: 'Service keys' },
-            { id: 'presets', label: 'Creative presets', hint: 'Styles & community packs' },
-            { id: 'advanced', label: 'Advanced', hint: 'Troubleshooting' }
+            { id: 'ai', label: 'AI & Models', hint: 'Which AI handles each task' },
+            { id: 'connections', label: 'API Keys', hint: 'fal.ai, Gemini, ArgoLink…' },
+            { id: 'general', label: 'General', hint: 'Video defaults & theme' },
+            { id: 'presets', label: 'Styles & Presets', hint: 'Visual styles & packs' },
+            { id: 'advanced', label: 'Advanced', hint: 'Recovery & diagnostics' }
           ] as section}
           <button
             type="button"
             aria-label={section.label}
             aria-current={tab===section.id?'page':undefined}
             onclick={()=>chooseSection(section.id)}
-            class="min-h-11 flex-1 rounded-lg px-3 py-2 text-left md:w-full {tab===section.id?'bg-accent font-semibold':'hover:bg-accent text-muted-foreground'}"><span
-              class="block text-sm">{section.label}</span><span class="hidden text-xs font-normal md:block">{section.hint}</span></button>
+            class="min-h-11 flex-1 rounded-lg px-3 py-2 text-left transition-colors md:w-full {tab===section.id?'bg-accent font-medium text-foreground shadow-xs':'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}"><span
+              class="block text-sm">{section.label}</span><span class="hidden text-xs font-normal text-muted-foreground md:block">{section.hint}</span></button>
         {/each}
       </nav>
       <div class="min-w-0 space-y-6" data-testid="settings-content">
-        <div
-          class="space-y-1 text-sm text-muted-foreground"><p>{tab === 'ai'
-              ? ''
-              : tab === 'connections'
-                ? 'Save each provider key before checking its connection.'
-                : tab === 'presets'
-                  ? 'Preview a pack before installing it.'
-                  : tab === 'advanced'
-                    ? 'These are for troubleshooting. Most people never need them.'
-                    : 'Preferences save automatically when changed.'}</p><p
-            role="status"
-            aria-live="polite"
-            class="min-h-5 text-foreground">{saveStatus}</p></div>
+        {#if saveStatus}
+          <div class="flex items-center">
+            <span
+              role="status"
+              aria-live="polite"
+              class="inline-flex items-center rounded-full bg-accent px-3 py-1 text-xs font-medium text-foreground">{saveStatus}</span>
+          </div>
+        {/if}
       {#if tab === 'ai'}<AISetup onopen={chooseSection} />{/if}
       {#if tab === 'presets'}<CreativePresetManager />{/if}
       <!-- ============================================ APPEARANCE -->
@@ -622,27 +618,29 @@
         <Card>
           <CardHeader>
             <CardTitle role="heading" aria-level={2} class="flex items-center gap-2 text-base">
-              <Plug class="size-4" />AI connections
+              <Plug class="size-4" />API Keys
             </CardTitle>
             <CardDescription>
-              Add a key for each service you have an account with: fal.ai, OpenAI or OpenRouter for pictures and video, any of the video services (ArgoLink, BytePlus) to compare prices, and Fish Audio or ElevenLabs for voices. Planning and writing use your Claude Code, Codex or Gemini (AGY) session. Keys stay on the backend and are never shown again after saving.
+              Keys are stored securely on the server and never shown again after saving.
             </CardDescription>
           </CardHeader>
-          <CardContent class="space-y-5">
+          <CardContent class="space-y-3">
             {#each orderedProviders as p (p.name)}
               {@const cfg = provCfg[p.name]}
               {@const test = provTest[p.name]}
               <details
+                class="rounded-xl border border-border/70 bg-background/40 px-4 py-1 transition-colors open:border-border open:bg-background/80"
                 open={providerOpen[p.name] ?? (p.name === app?.default_image_provider || p.name === app?.default_video_provider)}
                 ontoggle={e=>providerOpen[p.name]=e.currentTarget.open}>
-                <summary class="cursor-pointer rounded-md py-2 text-sm font-medium">
-                  {providerLabels[p.name] ?? p.name}
+                <summary class="flex cursor-pointer list-none items-center justify-between gap-2 py-2.5 text-sm font-medium">
+                  <span>{providerLabels[p.name] ?? p.name}</span>
                   {#if cfg?.key_check?.state === 'rejected'}<span
-                    class="ml-2 text-xs font-normal text-destructive">Key rejected</span>{:else if cfg?.key_check?.state === 'no_credit'}<span
-                    class="ml-2 text-xs font-normal text-destructive">No balance</span>{:else}<span
-                    class="ml-2 text-xs font-normal text-muted-foreground">{cfg?.configured ? 'Configured' : 'Not configured'}</span>{/if}
+                    class="rounded-full bg-destructive/15 px-2.5 py-0.5 text-xs font-medium text-destructive">Key rejected</span>{:else if cfg?.key_check?.state === 'no_credit'}<span
+                    class="rounded-full bg-destructive/15 px-2.5 py-0.5 text-xs font-medium text-destructive">No balance</span>{:else if cfg?.configured}<span
+                    class="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-500">Connected</span>{:else}<span
+                    class="rounded-full bg-muted px-2.5 py-0.5 text-xs font-normal text-muted-foreground">Not set</span>{/if}
                 </summary>
-              <div data-provider={p.name}>
+              <div class="pb-3 pt-1" data-provider={p.name}>
                 {#if cfg?.configured}
                   <p class="settings-help mb-2">{cfg.from_db ? cfg.masked_key : 'Provided by the server environment'}</p>
                 {/if}
@@ -1029,17 +1027,10 @@
   }
 
   .settings-page :global([data-slot='card']) {
-    border-radius: 0;
-    box-shadow: none;
-    border-width: 0 0 1px;
-    border-color: var(--border);
-    background: transparent;
-    padding-bottom: 1.5rem;
-  }
-  .settings-page :global([data-slot='card-header']),
-  .settings-page :global([data-slot='card-content']) {
-    padding-left: 0;
-    padding-right: 0;
+    border-radius: 0.75rem;
+    border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
+    background: var(--card);
+    box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.04);
   }
   .settings-page :global(select) {
     max-width: 100%;
