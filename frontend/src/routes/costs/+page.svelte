@@ -295,7 +295,7 @@
   </div>
 {/snippet}
 
-<div class="report print-area w-full max-w-4xl p-4 sm:p-8">
+<div class="report print-area mx-auto w-full max-w-5xl p-4 sm:p-8">
   <header class="grid gap-4 border-b border-border/70 pb-5">
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="space-y-1">

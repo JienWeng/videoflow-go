@@ -239,7 +239,7 @@
    class="text-destructive"
    onclick={()=>deleteTarget=p}>Delete project</DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Root>
 {/snippet}
-<div class="w-full max-w-4xl p-4 sm:p-8">
+<div class="mx-auto w-full max-w-5xl p-4 sm:p-8">
  <header class="mb-8 flex flex-wrap items-center justify-between gap-4"><div><h1
    class="text-2xl font-semibold tracking-tight">Projects</h1><p
    class="mt-1 text-sm text-muted-foreground">{loaded?`${projects.length} project${projects.length===1?'':'s'}`:'Loading projects…'}</p></div><div

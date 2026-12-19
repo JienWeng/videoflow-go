@@ -547,7 +547,7 @@
 
 <svelte:head><title>Settings · VideoFlow</title></svelte:head>
 
-<div class="settings-page max-w-4xl p-4 sm:p-8">
+<div class="settings-page mx-auto max-w-5xl p-4 sm:p-8">
   <div class="mb-6 space-y-1">
     <h1 class="text-2xl font-semibold tracking-tight">Settings</h1>
     <p class="text-sm text-muted-foreground">Configure AI models, provider keys, and studio defaults.</p>
