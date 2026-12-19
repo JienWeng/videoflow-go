@@ -230,7 +230,7 @@
  <DropdownMenu.Root><DropdownMenu.Trigger
    aria-label={`Actions for ${p.name}`}
    disabled={!!busy}
-   class="inline-flex size-11 shrink-0 items-center justify-center rounded-md hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"><Ellipsis
+   class="inline-flex size-8 shrink-0 items-center justify-center rounded-lg hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"><Ellipsis
      class="size-4"/></DropdownMenu.Trigger><DropdownMenu.Content align="end"><DropdownMenu.Item
      onclick={()=>detailId=p.id}>Look &amp; details</DropdownMenu.Item><DropdownMenu.Item
      onclick={()=>activate(p)}>Open in Studio</DropdownMenu.Item><DropdownMenu.Item
@@ -239,7 +239,7 @@
    class="text-destructive"
    onclick={()=>deleteTarget=p}>Delete project</DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Root>
 {/snippet}
-<div class="mx-auto w-full max-w-[1600px] p-4 sm:p-8">
+<div class="w-full max-w-5xl p-4 sm:p-8">
  <header class="mb-8 flex flex-wrap items-center justify-between gap-4"><div><h1
    class="text-2xl font-semibold tracking-tight">Projects</h1><p
    class="mt-1 text-sm text-muted-foreground">{loaded?`${projects.length} project${projects.length===1?'':'s'}`:'Loading projects…'}</p></div><div
@@ -254,29 +254,31 @@
    onclick={()=>importInput?.click()}><Upload class="size-4"/>{busy==='import'?'Importing…':'Import'}</Button><Button
    disabled={!!busy}
    onclick={()=>changeCreateOpen(true)}><FolderPlus class="size-4"/>New project</Button></div></header>
- <div class="mb-6 flex flex-wrap items-center gap-3"><input
+ {#if projects.length >= 3 || search.trim()}
+ <div class="mb-6 flex flex-wrap items-center gap-2.5"><input
    type="search"
    aria-label="Search projects"
    placeholder="Search projects…"
    bind:value={search}
-   class="min-h-11 min-w-0 flex-1 basis-60 rounded-md border border-input bg-background px-3 text-sm"/><select
+   class="h-9 min-w-0 flex-1 basis-60 rounded-lg border border-border/70 bg-background px-3 text-sm"/><select
    aria-label="Sort projects"
    bind:value={sort}
-   class="min-h-11 rounded-md border border-input bg-background px-3 text-sm"><option
+   class="h-9 rounded-lg border border-border/70 bg-background px-2.5 text-sm"><option
      value="updated">Recently updated</option><option value="created">Newest first</option><option value="name">Name A–Z</option></select><div
    role="group"
    aria-label="Project view"
-   class="flex rounded-md border border-border p-1"><Button
-   size="icon"
+   class="flex rounded-lg border border-border/70 p-0.5"><Button
+   size="icon-sm"
    variant={view==='folders'?'secondary':'ghost'}
    aria-label="Folder view"
    aria-pressed={view==='folders'}
    onclick={()=>setView('folders')}><LayoutGrid class="size-4"/></Button><Button
-   size="icon"
+   size="icon-sm"
    variant={view==='table'?'secondary':'ghost'}
    aria-label="Table view"
    aria-pressed={view==='table'}
    onclick={()=>setView('table')}><List class="size-4"/></Button></div></div>
+ {/if}
  {#if error}<div
    role="alert"
    class="mb-4 rounded-md border border-destructive p-4 text-sm"><p>{error}</p><Button variant="outline"
@@ -298,17 +300,17 @@
    onclick={()=>search=''}>Clear search</Button></div>
  {:else if view==='folders'}<section
    aria-label="Project folders"
-   class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">{#each filtered as p (p.id)}<article
-     class="group relative flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card transition hover:border-foreground/30 {p.is_active?'ring-1 ring-primary/50':''}"><div
-     class="relative aspect-[16/9] bg-muted">{#if p.cover}<img
+   class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{#each filtered as p (p.id)}<article
+     class="group relative flex min-w-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-card transition-colors hover:border-border"><div
+     class="relative aspect-[16/9] bg-gradient-to-br from-muted/70 to-muted/20">{#if p.cover}<img
    src={thumbUrl(p.cover,480)??mediaUrl(p.cover)??''}
    alt=""
    class="absolute inset-0 size-full object-cover"
    loading="lazy"/>{:else}<div
-     class="flex size-full items-center justify-center text-muted-foreground"><Folder
-     class="size-9"/></div>{/if}<div
-     class="absolute right-2 top-2 z-10 rounded-md bg-background/85 shadow-sm">{@render actions(p)}</div>{#if p.is_active}<Badge
-     class="absolute left-2 top-2">Open now</Badge>{/if}</div><div class="flex flex-1 flex-col p-4"><button
+     class="flex size-full items-center justify-center text-muted-foreground/60"><Folder
+     class="size-8"/></div>{/if}<div
+     class="absolute right-2 top-2 z-10 rounded-lg bg-background/80 backdrop-blur-xs">{@render actions(p)}</div>{#if p.is_active}<span
+     class="absolute left-2.5 top-2.5 inline-flex items-center gap-1.5 rounded-full bg-background/85 px-2.5 py-0.5 text-xs font-medium text-emerald-500 backdrop-blur-xs"><span class="size-1.5 rounded-full bg-emerald-500"></span>Active</span>{/if}</div><div class="flex flex-1 flex-col p-4"><button
        type="button"
        onclick={()=>detailId=p.id}
        class="break-words text-left text-base font-semibold underline-offset-4 after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-ring">{p.name}</button>{#if p.description}<p
@@ -324,7 +326,14 @@
    variant="outline"
    class="relative z-10"
    disabled={!!busy}
-   onclick={()=>activate(p)}>Open</Button>{/if}</div></div></article>{/each}</section>
+   onclick={()=>activate(p)}>Open</Button>{/if}</div></div></article>{/each}<button
+     type="button"
+     disabled={!!busy}
+     onclick={() => changeCreateOpen(true)}
+     class="flex min-h-52 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border/70 bg-card/30 p-6 text-sm text-muted-foreground transition-colors hover:border-border hover:bg-card/60 hover:text-foreground">
+     <FolderPlus class="size-6" />
+     <span class="font-medium">New project</span>
+   </button></section>
  {:else}
  <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard focus enables horizontal table scrolling on small screens.) -->
  <div
