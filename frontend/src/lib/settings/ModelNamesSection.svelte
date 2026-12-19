@@ -62,7 +62,7 @@
           <Sparkles class="size-4" />Exact model names
         </CardTitle>
         <CardDescription>
-          The exact model each service is asked for. The service itself is chosen in AI setup.
+          The exact model each service is asked for. The service itself is chosen in AI & Models.
         </CardDescription>
       </CardHeader>
       <CardContent class="settings-section">

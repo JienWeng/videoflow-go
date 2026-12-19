@@ -547,7 +547,7 @@
 
 <svelte:head><title>Settings · VideoFlow</title></svelte:head>
 
-<div class="settings-page mx-auto max-w-5xl p-4 sm:p-8">
+<div class="settings-page max-w-4xl p-4 sm:p-8">
   <div class="mb-6 space-y-1">
     <h1 class="text-2xl font-semibold tracking-tight">Settings</h1>
     <p class="text-sm text-muted-foreground">Configure AI models, provider keys, and studio defaults.</p>
@@ -561,13 +561,10 @@
   {/if}
 
   {#if !loaded}
-    <div role="status" aria-busy="true" aria-label="Loading settings" class="grid gap-6 md:grid-cols-[200px_minmax(0,1fr)]">
-
-      <div
+    <div role="status" aria-busy="true" aria-label="Loading settings" class="space-y-6">
+      <div aria-hidden="true" class="flex flex-wrap gap-2 border-b border-border/70 pb-3">{#each Array(5) as _, i (i)}<Skeleton
         aria-hidden="true"
-        class="grid grid-cols-2 gap-2 self-start md:block md:space-y-2">{#each Array(4) as _, i (i)}<Skeleton
-        aria-hidden="true"
-        class="h-12 motion-reduce:animate-none" />{/each}</div>
+        class="h-9 w-28 rounded-lg motion-reduce:animate-none" />{/each}</div>
       <div class="space-y-6"><Skeleton
         aria-hidden="true"
         class="h-8 w-36 motion-reduce:animate-none" /><Skeleton
@@ -579,22 +576,21 @@
         class="h-40 w-full motion-reduce:animate-none" /></div>
     </div>
   {:else if !error}
-    <div class="grid gap-8 md:grid-cols-[220px_minmax(0,1fr)]">
-      <nav aria-label="Settings sections" class="grid grid-cols-2 gap-1.5 self-start md:sticky md:top-8 md:block md:space-y-1">
+    <div class="space-y-6">
+      <nav aria-label="Settings sections" class="flex flex-wrap gap-1 border-b border-border/70 pb-3">
         {#each [
-            { id: 'ai', label: 'AI & Models', hint: 'Which AI handles each task' },
-            { id: 'connections', label: 'API Keys', hint: 'fal.ai, Gemini, ArgoLink…' },
-            { id: 'general', label: 'General', hint: 'Video defaults & theme' },
-            { id: 'presets', label: 'Styles & Presets', hint: 'Visual styles & packs' },
-            { id: 'advanced', label: 'Advanced', hint: 'Recovery & diagnostics' }
+            { id: 'ai', label: 'AI & Models' },
+            { id: 'connections', label: 'API Keys' },
+            { id: 'general', label: 'General' },
+            { id: 'presets', label: 'Styles & Presets' },
+            { id: 'advanced', label: 'Advanced' }
           ] as section}
           <button
             type="button"
             aria-label={section.label}
             aria-current={tab===section.id?'page':undefined}
             onclick={()=>chooseSection(section.id)}
-            class="min-h-11 flex-1 rounded-lg px-3 py-2 text-left transition-colors md:w-full {tab===section.id?'bg-accent font-medium text-foreground shadow-xs':'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}"><span
-              class="block text-sm">{section.label}</span><span class="hidden text-xs font-normal text-muted-foreground md:block">{section.hint}</span></button>
+            class="rounded-lg px-3.5 py-2 text-sm transition-colors {tab===section.id?'bg-accent font-medium text-foreground shadow-xs':'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}">{section.label}</button>
         {/each}
       </nav>
       <div class="min-w-0 space-y-6" data-testid="settings-content">
@@ -606,7 +602,32 @@
               class="inline-flex items-center rounded-full bg-accent px-3 py-1 text-xs font-medium text-foreground">{saveStatus}</span>
           </div>
         {/if}
-      {#if tab === 'ai'}<AISetup onopen={chooseSection} />{/if}
+      {#if tab === 'ai'}
+        <AISetup onopen={chooseSection} />
+        <details class="rounded-xl border border-border/70 bg-card px-4 py-1">
+          <summary class="cursor-pointer py-2.5 text-sm font-medium text-muted-foreground hover:text-foreground">Advanced model overrides</summary>
+          <div class="pb-3 pt-1">
+        <ModelNamesSection
+          mode="models"
+          {app}
+          {busy}
+          {catalogBusy}
+          {catalogError}
+          {providerLabels}
+          bind:engineCustomOpen
+          bind:engineCustomVal
+          customToken={CUSTOM}
+          {videoModelHint}
+          {engineOptions}
+          onloadCatalogs={loadEngineCatalogs}
+          onengineSelect={onEngineSelect}
+          oncommitCustom={commitEngineCustom}
+          onaddNegative={addNegative}
+          onremoveNegative={removeNegative}
+        />
+          </div>
+        </details>
+      {/if}
       {#if tab === 'presets'}<CreativePresetManager />{/if}
       <!-- ============================================ APPEARANCE -->
       {#if tab === 'general'}
@@ -943,24 +964,6 @@
       <!-- ============================================ MODEL NAMES -->
       {#if tab === 'advanced'}
         <ModelNamesSection
-          mode="models"
-          {app}
-          {busy}
-          {catalogBusy}
-          {catalogError}
-          {providerLabels}
-          bind:engineCustomOpen
-          bind:engineCustomVal
-          customToken={CUSTOM}
-          {videoModelHint}
-          {engineOptions}
-          onloadCatalogs={loadEngineCatalogs}
-          onengineSelect={onEngineSelect}
-          oncommitCustom={commitEngineCustom}
-          onaddNegative={addNegative}
-          onremoveNegative={removeNegative}
-        />
-        <ModelNamesSection
           mode="negatives"
           {app}
           {busy}
@@ -977,6 +980,9 @@
           onaddNegative={addNegative}
           onremoveNegative={removeNegative}
         />
+        <details class="rounded-xl border border-border/70 bg-card px-4 py-1">
+          <summary class="cursor-pointer py-2.5 text-sm font-medium text-muted-foreground hover:text-foreground">Custom API base URLs (advanced)</summary>
+          <div class="pb-3 pt-1">
         <EndpointsSection
           {orderedProviders}
           {providerLabels}
@@ -996,6 +1002,8 @@
           onaddConnection={addConnection}
           onsaveProvider={saveProvider}
         />
+          </div>
+        </details>
       {/if}
 
       </div>
@@ -1034,6 +1042,8 @@
   }
   .settings-page :global(select) {
     max-width: 100%;
+    height: 2.25rem;
+    border-radius: 0.5rem;
   }
   .settings-page :global(summary) {
     min-height: 2.75rem;

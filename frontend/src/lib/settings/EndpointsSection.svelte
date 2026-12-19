@@ -58,7 +58,7 @@
     <CardHeader>
       <CardTitle role="heading" aria-level={2} class="text-base">Connection details</CardTitle>
       <CardDescription>
-        The address each service is reached at, and extra named connections. Keys are saved in AI connections.
+        The address each service is reached at, and extra named connections. Keys are saved in API Keys.
       </CardDescription>
     </CardHeader>
     <CardContent class="space-y-3">
