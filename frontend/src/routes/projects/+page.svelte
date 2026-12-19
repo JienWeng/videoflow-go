@@ -239,7 +239,7 @@
    class="text-destructive"
    onclick={()=>deleteTarget=p}>Delete project</DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Root>
 {/snippet}
-<div class="w-full max-w-5xl p-4 sm:p-8">
+<div class="w-full max-w-4xl p-4 sm:p-8">
  <header class="mb-8 flex flex-wrap items-center justify-between gap-4"><div><h1
    class="text-2xl font-semibold tracking-tight">Projects</h1><p
    class="mt-1 text-sm text-muted-foreground">{loaded?`${projects.length} project${projects.length===1?'':'s'}`:'Loading projects…'}</p></div><div
@@ -298,42 +298,49 @@
    variant="outline"
    class="mt-3"
    onclick={()=>search=''}>Clear search</Button></div>
- {:else if view==='folders'}<section
-   aria-label="Project folders"
-   class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{#each filtered as p (p.id)}<article
-     class="group relative flex min-w-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-card transition-colors hover:border-border"><div
-     class="relative aspect-[16/9] bg-gradient-to-br from-muted/70 to-muted/20">{#if p.cover}<img
-   src={thumbUrl(p.cover,480)??mediaUrl(p.cover)??''}
-   alt=""
-   class="absolute inset-0 size-full object-cover"
-   loading="lazy"/>{:else}<div
-     class="flex size-full items-center justify-center text-muted-foreground/60"><Folder
-     class="size-8"/></div>{/if}<div
-     class="absolute right-2 top-2 z-10 rounded-lg bg-background/80 backdrop-blur-xs">{@render actions(p)}</div>{#if p.is_active}<span
-     class="absolute left-2.5 top-2.5 inline-flex items-center gap-1.5 rounded-full bg-background/85 px-2.5 py-0.5 text-xs font-medium text-emerald-500 backdrop-blur-xs"><span class="size-1.5 rounded-full bg-emerald-500"></span>Active</span>{/if}</div><div class="flex flex-1 flex-col p-4"><button
-       type="button"
-       onclick={()=>detailId=p.id}
-       class="break-words text-left text-base font-semibold underline-offset-4 after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-ring">{p.name}</button>{#if p.description}<p
-     class="mt-2 line-clamp-2 text-sm text-muted-foreground">{p.description}</p>{/if}<p
-     class="mt-3 text-xs text-muted-foreground">{countsLine(p)}</p><div
-     class="mt-auto flex items-center justify-between gap-2 pt-3"><p
-     class="text-xs text-muted-foreground">Updated {fmtDate(p.updated_at||p.created_at)}</p>{#if p.is_active}<Button
-   size="sm"
-   variant="outline"
-   class="relative z-10"
-   href="/">Go to Studio</Button>{:else}<Button
-   size="sm"
-   variant="outline"
-   class="relative z-10"
-   disabled={!!busy}
-   onclick={()=>activate(p)}>Open</Button>{/if}</div></div></article>{/each}<button
-     type="button"
-     disabled={!!busy}
-     onclick={() => changeCreateOpen(true)}
-     class="flex min-h-52 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border/70 bg-card/30 p-6 text-sm text-muted-foreground transition-colors hover:border-border hover:bg-card/60 hover:text-foreground">
-     <FolderPlus class="size-6" />
-     <span class="font-medium">New project</span>
-   </button></section>
+ {:else if view==='folders'}
+ <section aria-label="Project folders" class="grid gap-3">
+   {#each filtered as p (p.id)}
+     <article class="group relative flex flex-wrap items-center gap-4 rounded-xl border border-border/70 bg-card p-4 transition-colors hover:border-border sm:flex-nowrap">
+       <div class="relative size-14 shrink-0 overflow-hidden rounded-lg bg-gradient-to-br from-muted/80 to-muted/30">
+         {#if p.cover}
+           <img src={thumbUrl(p.cover, 160) ?? mediaUrl(p.cover) ?? ''} alt="" class="size-full object-cover" loading="lazy" />
+         {:else}
+           <div class="flex size-full items-center justify-center text-muted-foreground/70">
+             <Folder class="size-5" />
+           </div>
+         {/if}
+       </div>
+       <div class="min-w-0 flex-1">
+         <div class="flex flex-wrap items-center gap-2">
+           <button
+             type="button"
+             onclick={() => (detailId = p.id)}
+             class="truncate text-left text-base font-semibold underline-offset-4 after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-ring">{p.name}</button>
+           {#if p.is_active}
+             <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-500">
+               <span class="size-1.5 rounded-full bg-emerald-500"></span>Active
+             </span>
+           {/if}
+         </div>
+         {#if p.description}
+           <p class="mt-0.5 truncate text-sm text-muted-foreground">{p.description}</p>
+         {/if}
+         <p class="mt-1 text-xs text-muted-foreground">
+           {countsLine(p)} · Updated {fmtDate(p.updated_at || p.created_at)}
+         </p>
+       </div>
+       <div class="relative z-10 flex shrink-0 items-center gap-1.5">
+         {#if p.is_active}
+           <Button size="sm" variant="outline" href="/">Go to Studio</Button>
+         {:else}
+           <Button size="sm" variant="outline" disabled={!!busy} onclick={() => activate(p)}>Open</Button>
+         {/if}
+         {@render actions(p)}
+       </div>
+     </article>
+   {/each}
+ </section>
  {:else}
  <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard focus enables horizontal table scrolling on small screens.) -->
  <div
@@ -361,9 +368,6 @@
      class="px-4 py-4 tabular-nums">{p.counts?.assets??'—'}</td><td
      class="whitespace-nowrap px-4 py-4 text-muted-foreground">{fmtDate(p.updated_at||p.created_at)}</td><td
      class="px-3 py-2">{@render actions(p)}</td></tr>{/each}</tbody></table></div>{/if}
- <details class="mt-8 text-xs text-muted-foreground"><summary
-   class="min-h-11 cursor-pointer py-3">About project files</summary><p
-   class="max-w-prose">JSON includes story data and media references. Media files, render history, voices and AI sessions are not included. Keep your data volume for a full backup.</p></details>
 </div>
 <Dialog.Root
   open={createOpen}
