@@ -165,11 +165,7 @@
   </div>
 {/snippet}
 
-<section class="grid gap-4" aria-labelledby="ai-setup">
-  <div class="grid gap-1">
-    <h2 id="ai-setup" class="text-base font-semibold">AI setup</h2>
-    <p class="text-sm text-muted-foreground">Which AI does each job right now. Changes here save straight away and become the default for new work.</p>
-  </div>
+<section class="grid gap-4" aria-label="AI and model setup">
   {#if error}<p role="alert" class="text-sm text-destructive">{error}</p>{/if}
 
   {#if !setup}
@@ -179,18 +175,18 @@
       aria-label="Loading AI setup"
       class="grid gap-3">{#each Array(5) as _, i (i)}<Skeleton class="h-20 w-full" />{/each}</div>
   {:else}
-    <ul class="grid divide-y divide-border rounded-lg border border-border">
-      <li class="grid gap-3 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] lg:items-center">
+    <ul class="grid divide-y divide-border/70 rounded-xl border border-border/70 bg-card shadow-xs">
+      <li class="grid gap-4 p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] lg:items-start">
         {@render row(MessageSquare, 'Writing and planning', 'The assistant you chat with. It writes stories, plans shots and answers questions.', setup.assistant.ready, setup.assistant.engine ? 'Signed out' : 'No conversation')}
         <div class="grid gap-2">
           {#if setup.assistant.engine}
             <p class="text-sm"><span
               class="font-medium">{engineName[setup.assistant.engine] ?? setup.assistant.engine}</span> <span
               class="text-muted-foreground">· conversation "{setup.assistant.title}"</span></p>
-            <div class="flex flex-wrap gap-2">
+            <div class="grid gap-2.5 sm:grid-cols-2">
               <label class="grid gap-1 text-xs text-muted-foreground">Model
                 <select
-                  class={select}
+                  class={select + ' w-full'}
                   disabled={busy === 'assistant'}
                   value={setup.assistant.model ?? ''}
                   onchange={(e) => assistant({ model: e.currentTarget.value })}>
@@ -200,7 +196,7 @@
               </label>
               <label class="grid gap-1 text-xs text-muted-foreground">Thinking effort
                 <select
-                  class={select}
+                  class={select + ' w-full'}
                   disabled={busy === 'assistant'}
                   value={setup.assistant.effort ?? ''}
                   onchange={(e) => assistant({ effort: e.currentTarget.value })}>
@@ -209,19 +205,16 @@
                 </select>
               </label>
             </div>
-            <p class="text-xs text-muted-foreground">Applies to the open conversation. To use another AI instead, start a new conversation from the picker above the chat. Its characters and reference pictures are chosen there too.</p>
+            <p class="text-xs text-muted-foreground">Applies to the active conversation. Switch AI anytime from the chat header.</p>
           {:else}
             <p class="text-sm text-muted-foreground">Open the chat and start a conversation to choose its AI.</p>
           {/if}
         </div>
-        <details id="connect" bind:open={connectOpen} class="rounded-md border border-border px-3 lg:col-span-2">
-          <summary class="min-h-11 cursor-pointer py-3 text-sm font-medium">Connect Codex, Claude Code or Gemini (AGY) <span
-            class="font-normal text-muted-foreground">· {(tools?.engines ?? [])
-                .map(
-                  e =>
-                    `${engineName[e.engine] ?? e.engine}: ${e.signed_in ? 'connected' : e.installed ? 'not connected' : 'unavailable'}`
-                )
-                .join(' · ') || 'status unavailable'}</span></summary>
+        <details id="connect" bind:open={connectOpen} class="rounded-xl border border-border/70 bg-background/40 px-3.5 lg:col-span-2">
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-2 py-2.5 text-xs font-medium">
+            <span>Connect local AI (Codex, Claude Code, Gemini AGY)</span>
+            <span class="shrink-0 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-500">{(tools?.engines ?? []).filter(e => e.signed_in).map(e => engineName[e.engine] ?? e.engine).join(', ') || 'None connected'}</span>
+          </summary>
           <div class="grid gap-4 pb-4 text-sm">
             <p class="max-w-prose text-muted-foreground">The assistant runs on Codex, Claude Code or Gemini (AGY) with your own account. Connect at least one; you only need to do this once.</p>
             {#if tools?.all_text_local === false}<p role="alert" class="text-destructive">Local planning is disabled in the backend configuration.</p>{/if}
@@ -241,23 +234,23 @@ docker compose exec backend agy acp --login</code></pre>
         </details>
       </li>
 
-      <li class="grid gap-3 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] lg:items-center">
+      <li class="grid gap-4 p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] lg:items-start">
         {@render row(Image, 'Pictures', 'Character, place and storyboard pictures.', setup.pictures.ready, 'Needs a key')}
-        <div class="grid gap-1">
+        <div class="grid gap-2">
           <p class="text-sm"><span class="font-medium">{setup.pictures.service}</span> <span class="text-muted-foreground">· {setup.pictures.model}</span></p>
           {#if setup.pictures.note}<p class="text-xs text-muted-foreground">{setup.pictures.note}</p>{/if}
           {#if setup.picture_service}
           {@const ps = setup.picture_service}
-          <div class="flex flex-wrap items-end gap-2">
+          <div class="grid gap-2.5 sm:grid-cols-2">
             <label class="grid gap-1 text-xs text-muted-foreground">{setup.pictures.service === 'Codex' ? 'Service when Codex is not used' : 'Service'}
-              <select class={select + ' w-64'} disabled={busy === 'pictures'} value={ps.provider} onchange={(e) => pictures(e.currentTarget.value)}>
+              <select class={select + ' w-full'} disabled={busy === 'pictures'} value={ps.provider} onchange={(e) => pictures(e.currentTarget.value)}>
                 {#if !ps.options.some((o) => o.id === ps.provider)}<option value={ps.provider}>{ps.provider} (current)</option>{/if}
                 {#each ps.options as o (o.id)}<option value={o.id}>{o.label}{optionStateLabel(o)}</option>{/each}
               </select>
             </label>
             {#if ps.models?.length}
               <label class="grid gap-1 text-xs text-muted-foreground">Model
-                <select class={select + ' w-64'} disabled={busy === 'pictures'} value={ps.model} onchange={(e) => pictureModel(e.currentTarget.value)}>
+                <select class={select + ' w-full'} disabled={busy === 'pictures'} value={ps.model} onchange={(e) => pictureModel(e.currentTarget.value)}>
                   {#if !ps.models.some((m) => m.id === ps.model)}<option value={ps.model}>{ps.model} (current)</option>{/if}
                   {#each ps.models as m (m.id)}<option value={m.id}>{m.label}{m.per_picture ? ` · about $${m.per_picture.toFixed(3)} each` : ''}</option>{/each}
                 </select>
@@ -265,17 +258,16 @@ docker compose exec backend agy acp --login</code></pre>
             {/if}
           </div>
           {/if}
-          <p class="text-xs text-muted-foreground">Codex makes the pictures when the conversation runs on Codex. Otherwise the service chosen here is used; with an OpenAI key saved and no service chosen, that is OpenAI.</p>
         </div>
       </li>
 
-      <li class="grid gap-3 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] lg:items-center">
+      <li class="grid gap-4 p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] lg:items-start">
         {@render row(Clapperboard, 'Video', 'Turns each scene into a moving clip. This is where most of the money goes.', setup.video.ready, setup.video.key_rejected ? 'Key rejected' : setup.video.no_credit ? 'No balance' : 'Needs a key')}
         <div class="grid gap-2">
           {#if setup.video.key_rejected && setup.video.note}<p class="text-xs text-destructive" role="status">{setup.video.note} <button
             type="button"
             class="underline"
-            onclick={() => onopen?.('connections')}>Open AI connections</button></p>{/if}
+            onclick={() => onopen?.('connections')}>Open API Keys</button></p>{/if}
           {#if setup.video.no_credit && setup.video.note}<p class="text-xs text-destructive" role="status">{setup.video.note} <button
             type="button"
             class="underline"
@@ -284,10 +276,10 @@ docker compose exec backend agy acp --login</code></pre>
           <p class="text-sm"><span class="font-medium">{setup.video.service}</span> <span
             class="text-muted-foreground">· {setup.video.family_label ?? setup.video.model}{setup.video.per_second ? ` · $${setup.video.per_second.toFixed(3)} per second at 720p` : ''}</span></p>
           {#if services}
-            <div class="flex flex-wrap items-end gap-2">
+            <div class="grid gap-2.5 sm:grid-cols-2">
               <label class="grid gap-1 text-xs text-muted-foreground">Model
                 <select
-                  class={select}
+                  class={select + ' w-full'}
                   disabled={busy === 'video'}
                   value={services.model}
                   onchange={(e) => video({ mode: services!.routing === 'cheapest' ? 'cheapest' : 'manual', model: e.currentTarget.value })}>
@@ -296,7 +288,7 @@ docker compose exec backend agy acp --login</code></pre>
               </label>
               <label class="grid gap-1 text-xs text-muted-foreground">Service
                 <select
-                  class={select}
+                  class={select + ' w-full'}
                   disabled={busy === 'video'}
                   value={services.routing === 'cheapest' ? 'cheapest' : (usable.find((s) => s.in_use)?.provider ?? '')}
                   onchange={e =>
@@ -311,16 +303,15 @@ docker compose exec backend agy acp --login</code></pre>
               </label>
             </div>
           {/if}
-          <p class="text-xs text-muted-foreground">Each model lists the services that sell it; add a key to use one. Gemini Omni Flash uses your Google Gemini key. <a
-            class="underline" href="/costs#services">Compare all prices</a></p>
+<p class="text-xs text-muted-foreground">Compare prices in <a class="underline hover:text-foreground" href="/costs#services">Costs</a>.</p>
         </div>
       </li>
 
-      <li class="grid gap-3 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] lg:items-center">
+      <li class="grid gap-4 p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] lg:items-start">
         {@render row(AudioLines, 'Voice', 'Speaks narration and character lines.', setup.voice.ready, 'Needs a key')}
         <div class="grid gap-2">
           <label class="grid gap-1 text-xs text-muted-foreground">Service
-            <select class={select + ' w-64'} disabled={busy === 'voice'} value={setup.voice.provider} onchange={(e) => voice(e.currentTarget.value)}>
+            <select class={select + ' w-full sm:max-w-xs'} disabled={busy === 'voice'} value={setup.voice.provider} onchange={(e) => voice(e.currentTarget.value)}>
               {#each setup.voice.options as o (o.id)}<option value={o.id} disabled={!o.ready}>{o.label}{optionStateLabel(o)}</option>{/each}
             </select>
           </label>
@@ -336,46 +327,45 @@ docker compose exec backend agy acp --login</code></pre>
           </label>
           {#if !setup.voice.ready}
             <p class="text-xs text-muted-foreground">
-              Connect a voice service in <button type="button" class="underline" onclick={() => onopen?.('connections')}>AI connections</button> to enable auto-locking voices.
+              Connect a voice service in <button type="button" class="underline" onclick={() => onopen?.('connections')}>API Keys</button> to enable auto-locking voices.
             </p>
           {/if}
-          <p class="text-xs text-muted-foreground">Automatically picks distinct voices for each character and uses voice-first lip-sync on ArgoLink. Customize voices anytime in <a class="underline" href="/voices">Voices</a>.</p>
+<p class="text-xs text-muted-foreground">Customize per-character voices in <a class="underline hover:text-foreground" href="/voices">Voices</a>.</p>
         </div>
       </li>
 
-      <li class="grid gap-3 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] lg:items-center">
+      <li class="grid gap-4 p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] lg:items-start">
         {@render row(Eye, 'Looking at pictures', 'Checks pictures for mistakes and reads a look from a reference you upload.', setup.vision.ready, 'Needs a key')}
         <div class="grid gap-1">
           <p class="text-sm"><span class="font-medium">{setup.vision.service}</span> <span class="text-muted-foreground">· {setup.vision.model}</span></p>
           {#if setup.vision.note}<p class="text-xs text-muted-foreground">{setup.vision.note}</p>{/if}
           {#if !setup.vision.ready}
-            <button type="button" class="w-fit text-left text-xs text-muted-foreground underline hover:text-foreground" onclick={() => onopen?.('connections')}>Open AI connections</button>
+            <button type="button" class="w-fit text-left text-xs text-muted-foreground underline hover:text-foreground" onclick={() => onopen?.('connections')}>Manage API Keys</button>
           {/if}
         </div>
       </li>
 
-      <li class="grid gap-3 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] lg:items-center">
+      <li class="grid gap-4 p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] lg:items-start">
         {@render row(Mic, 'Listening to audio', 'Turns speech into text for subtitles.', setup.listening.ready, 'Needs a key')}
         <div class="grid gap-1">
           <p class="text-sm"><span class="font-medium">{setup.listening.service}</span> <span class="text-muted-foreground">· {setup.listening.model}</span></p>
           {#if setup.listening_service}
             {@const ls = setup.listening_service}
             <label class="grid gap-1 text-xs text-muted-foreground">Service
-              <select class={select + ' w-64'} disabled={busy === 'listening'} value={ls.provider} onchange={(e) => listener(e.currentTarget.value)}>
+              <select class={select + ' w-full sm:max-w-xs'} disabled={busy === 'listening'} value={ls.provider} onchange={(e) => listener(e.currentTarget.value)}>
                 {#each ls.options as o (o.id)}<option value={o.id} disabled={!o.ready && o.id !== ls.provider}>{o.label}{optionStateLabel(o)}</option>{/each}
               </select>
             </label>
           {/if}
           {#if setup.listening.note}<p class="text-xs text-muted-foreground">{setup.listening.note}</p>{/if}
           {#if !setup.listening.ready}
-            <button type="button" class="w-fit text-left text-xs text-muted-foreground underline hover:text-foreground" onclick={() => onopen?.('connections')}>Open AI connections</button>
+            <button type="button" class="w-fit text-left text-xs text-muted-foreground underline hover:text-foreground" onclick={() => onopen?.('connections')}>Manage API Keys</button>
           {/if}
         </div>
       </li>
     </ul>
     <div class="flex flex-wrap gap-2">
-      <Button variant="outline" size="sm" onclick={() => onopen?.('connections')}>Add or change keys</Button>
-      <Button variant="ghost" size="sm" onclick={() => onopen?.('advanced')}>Exact model names</Button>
+      <Button variant="outline" size="sm" onclick={() => onopen?.('connections')}>Manage API Keys</Button>
     </div>
   {/if}
 </section>
